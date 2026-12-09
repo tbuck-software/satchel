@@ -1976,6 +1976,38 @@ export default {
                 }
             }
         },
+        "notification_reply_target": {
+            "kind": "object",
+            "fields": {
+                "chat": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "messageId": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "text": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "threadId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "oauth_status": {
             "kind": "object",
             "fields": {
@@ -6975,6 +7007,18 @@ export default {
                     }
                 },
                 "notification_reply_undone_message": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "notification_reply_unknown_message": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "notification_reply_unknown_title": {
                     "required": false,
                     "shape": {
                         "kind": "value"

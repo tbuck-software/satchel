@@ -7,6 +7,7 @@ import { useI18n } from 'vue-i18n';
 import { bootstrapPersistence } from '@/persistence/bootstrap';
 import {
   backendConsumePendingMobileNotification,
+  backendNotificationReplyTarget,
   backendDismissMobileNotifications,
   backendGetNotificationPreferences,
   backendImportIcs,
@@ -400,7 +401,8 @@ export function useAppBootstrap(): void {
       const pending = await backendConsumePendingMobileNotification();
       const threadId = pending.threadId?.trim();
       if (threadId) {
-        await handleNotificationAction({ actionId: pending.actionId }, threadId);
+        const { actionId, messageId, chat } = pending;
+        await handleNotificationAction({ actionId, messageId, chat }, threadId);
       }
     })().finally(() => {
       mobileNavigationInFlight = null;
@@ -462,8 +464,29 @@ export function useAppBootstrap(): void {
       return (await threadActions.setRead([threadId], true)) ? 'done' : 'failed';
     }
 
+    let replyToMessageId: string | undefined;
     if (action === MAIL_ACTIONS.reply) {
       await threadsStore.ensureThreadLoaded(threadId);
+      let target: BackendNotificationTarget;
+      try {
+        target = await backendNotificationReplyTarget(
+          threadId,
+          typeof notification.messageId === 'string' ? notification.messageId : null,
+          notification.chat === true,
+          notificationReplyText(notification),
+        );
+      } catch (error) {
+        // It may be a chat: no mail composer without an answer.
+        console.warn('notification reply target unavailable', error);
+        await router.push({ name: 'thread', params: { id: threadId } });
+        return 'failed';
+      }
+      if (target.action === 'chat') {
+        await openNotificationTarget(target);
+        await backendDismissMobileNotifications([threadId]).catch(() => {});
+        return 'done';
+      }
+      replyToMessageId = target.message_id ?? undefined;
     }
     // Reply, or a plain tap on the body: both land in the conversation. The
     // route renders immediately and loads a missing thread by id itself.
@@ -475,6 +498,7 @@ export function useAppBootstrap(): void {
       const opened = await composer.openWithOutcome({
         mode: 'reply',
         threadId,
+        replyToMessageId,
         body: notificationReplyText(notification),
         unsavedBody: true,
       });

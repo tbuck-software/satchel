@@ -70,6 +70,8 @@ const USER_INFO_ACCOUNT_ID: &str = "account_id";
 const USER_INFO_REPLY_TARGET: &str = "reply_target";
 /// Present on a chat's banner.
 const USER_INFO_REPLY_CHAT: &str = "reply_chat";
+/// Present when the chat line was promised encrypted.
+const USER_INFO_REPLY_ENCRYPTED: &str = "reply_encrypted";
 /// Prefix of the request identifier, which names the message on banners
 /// delivered before `message_id` travelled in `userInfo`.
 const REQUEST_ID_PREFIX: &str = "satchel-mail:";
@@ -443,8 +445,10 @@ pub async fn deliver(
         content.setTitle(&NSString::from_str(title));
         content.setBody(&NSString::from_str(body));
         content.setCategoryIdentifier(&NSString::from_str(match reply {
-            BannerReply::Direct | BannerReply::DirectChat => CATEGORY_MAIL,
-            BannerReply::Composer => CATEGORY_MAIL_COMPOSER,
+            BannerReply::Direct | BannerReply::DirectChat | BannerReply::DirectEncryptedChat => {
+                CATEGORY_MAIL
+            }
+            BannerReply::Composer | BannerReply::ChatComposer => CATEGORY_MAIL_COMPOSER,
             BannerReply::Unavailable => CATEGORY_MAIL_NO_REPLY,
         }));
         // One stack per account, as on Android; per-thread stacks flood the notification centre.
@@ -470,8 +474,12 @@ pub async fn deliver(
             keys.push(NSString::from_str(USER_INFO_REPLY_TARGET));
             values.push(NSString::from_str(target));
         }
-        if reply == BannerReply::DirectChat {
+        if reply.is_chat() {
             keys.push(NSString::from_str(USER_INFO_REPLY_CHAT));
+            values.push(NSString::from_str("1"));
+        }
+        if reply == BannerReply::DirectEncryptedChat {
+            keys.push(NSString::from_str(USER_INFO_REPLY_ENCRYPTED));
             values.push(NSString::from_str("1"));
         }
         let keys: Vec<&NSString> = keys.iter().map(|key| &**key).collect();
@@ -699,6 +707,7 @@ fn handle_response(response: &UNNotificationResponse) {
                     account_id,
                     target: reply_target,
                     chat: text_of(USER_INFO_REPLY_CHAT).is_some(),
+                    encrypted: text_of(USER_INFO_REPLY_ENCRYPTED).is_some(),
                 };
                 run_quick_reply(app.clone(), binding, text);
             }
@@ -711,7 +720,8 @@ fn handle_response(response: &UNNotificationResponse) {
                     thread_id,
                     account_id,
                     target: None,
-                    chat: false,
+                    chat: text_of(USER_INFO_REPLY_CHAT).is_some(),
+                    encrypted: false,
                 },
             ),
             // No verifiable message: the click is a plain open.
@@ -859,6 +869,14 @@ fn run_quick_reply(app: AppHandle, binding: ReplyBinding, text: String) {
                     &app,
                     &strings.notification_reply_outbox_title,
                     &strings.notification_reply_outbox_message,
+                );
+                dismiss_threads(vec![thread_id]);
+            }
+            Ok(ReplyOutcome::DeliveryUnknown { thread_id }) => {
+                crate::commands::notifications::show_notification(
+                    &app,
+                    &strings.notification_reply_unknown_title,
+                    &strings.notification_reply_unknown_message,
                 );
                 dismiss_threads(vec![thread_id]);
             }

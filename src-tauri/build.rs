@@ -333,6 +333,7 @@ const COMMANDS: &[&str] = &[
     "open_background_sync_settings",
     "load_message_body",
     "take_pending_notification_thread",
+    "notification_reply_target",
     "consume_pending_mobile_notification",
     "dismiss_mobile_notifications",
     "mobile_notifications_frontend_ready",

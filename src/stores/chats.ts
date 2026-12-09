@@ -72,11 +72,23 @@ export const useChatsStore = defineStore('chats', () => {
     return next;
   }
 
+  /** The replies the composer holds now. */
+  function takenIds(threadId: string): string[] {
+    return [...(taken.get(threadId) ?? [])];
+  }
+
   /** The backend keeps a taken reply until it is sent or cleared. */
-  function discardTaken(threadId: string) {
-    const seen = taken.get(threadId);
+  function discard(replyIds: string[]) {
     // A failed discard only means the line is offered again after a restart.
-    if (seen) void backendDiscardChatReplyDrafts([...seen]).catch(() => {});
+    if (replyIds.length) void backendDiscardChatReplyDrafts(replyIds).catch(() => {});
+  }
+
+  /** Clear what a successful send covered; a reply kept meanwhile stays. */
+  function settleSent(threadId: string, submitted: string, replyIds: string[]) {
+    const now = drafts.get(threadId);
+    if (now === submitted) drafts.delete(threadId);
+    else if (submitted && now?.startsWith(`${submitted}\n`)) drafts.set(threadId, now.slice(submitted.length + 1));
+    discard(replyIds);
   }
 
   function setDraft(threadId: string, text: string) {
@@ -85,7 +97,7 @@ export const useChatsStore = defineStore('chats', () => {
       return;
     }
     drafts.delete(threadId);
-    discardTaken(threadId);
+    discard(takenIds(threadId));
   }
 
   async function send(threadId: string, text: string, choices: ChatSendChoices): Promise<BackendSendMessageResult> {
@@ -110,5 +122,5 @@ export const useChatsStore = defineStore('chats', () => {
     await backendUnlockChatKey(keyId, passphrase);
   }
 
-  return { items, loaded, loading, loadFailed, drafts, load, meta, send, unlockKey, markRead, setDraft, discardTaken };
+  return { items, loaded, loading, loadFailed, drafts, load, meta, send, unlockKey, markRead, setDraft, takenIds, settleSent };
 });

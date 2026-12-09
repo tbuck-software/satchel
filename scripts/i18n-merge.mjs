@@ -57,6 +57,8 @@ const NATIVE_UI_FIELDS = {
   notification_reply_undone_message: 'nativeUi.notifications.replyUndoneMessage',
   notification_reply_outbox_title: 'nativeUi.notifications.replyOutboxTitle',
   notification_reply_outbox_message: 'nativeUi.notifications.replyOutboxMessage',
+  notification_reply_unknown_title: 'nativeUi.notifications.replyUnknownTitle',
+  notification_reply_unknown_message: 'nativeUi.notifications.replyUnknownMessage',
   notification_summary: 'nativeUi.notifications.summary',
   notification_background_sync_channel: 'nativeUi.notifications.backgroundSyncChannel',
   notification_background_sync_description: 'nativeUi.notifications.backgroundSyncDescription',

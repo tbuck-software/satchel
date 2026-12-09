@@ -106,6 +106,8 @@ struct ReplyFields {
     target: Option<String>,
     #[serde(default)]
     chat: bool,
+    #[serde(default)]
+    encrypted: bool,
     text: String,
     empty_subject: String,
 }
@@ -120,6 +122,7 @@ impl From<ReplyFields> for HeadlessReply {
                 account_id: fields.account_id,
                 target: fields.target,
                 chat: fields.chat,
+                encrypted: fields.encrypted,
             },
             text: fields.text,
             empty_subject: fields.empty_subject,
@@ -267,7 +270,7 @@ struct BackgroundMailNotification {
     subject: String,
     preview: String,
     sound: bool,
-    /// `direct`, `chat`, `composer` or `none` (`BannerReply`).
+    /// `BannerReply::as_android`.
     reply: &'static str,
     reply_target: Option<String>,
 }

@@ -163,11 +163,12 @@ class NotificationReplyTest {
   @Test
   @Config(sdk = [26, 30])
   fun belowAndroid12ReplyOpensTheAppAndNoWorkerRuns() {
-    for (mode in listOf("direct", "chat")) {
+    for (mode in listOf("direct", "chat", "chat_encrypted", "chat_composer", "composer")) {
       post(mode, "ann@x.test")
       val action = replyActions().single()
       assertNull(action.remoteInputs)
       assertTrue(shadowOf(action.actionIntent).isActivityIntent)
+      assertCarriesTheTarget(shadowOf(action.actionIntent).savedIntent, mode.startsWith("chat"))
       manager.cancelAll()
     }
     assertFalse(NotificationReplyScheduler.enqueue(context, "r-1"))
@@ -180,16 +181,55 @@ class NotificationReplyTest {
   @Test
   @Config(sdk = [31, 34])
   fun fromAndroid12ReplyAsksForTheUnlock() {
-    for (mode in listOf("direct", "chat")) {
+    for (mode in listOf("direct", "chat", "chat_encrypted")) {
       post(mode, "ann@x.test")
       val action = replyActions().single()
       assertNotNull(action.remoteInputs)
       assertTrue(action.isAuthenticationRequired)
+      val intent = shadowOf(action.actionIntent).savedIntent
+      assertEquals(mode != "direct", intent.getBooleanExtra(SatchelNotifications.EXTRA_REPLY_CHAT, false))
       assertEquals(
-        mode == "chat",
-        shadowOf(action.actionIntent).savedIntent.getBooleanExtra(SatchelNotifications.EXTRA_REPLY_CHAT, false),
+        mode == "chat_encrypted",
+        intent.getBooleanExtra(SatchelNotifications.EXTRA_REPLY_ENCRYPTED, false),
       )
       manager.cancelAll()
     }
+  }
+
+  @Test fun aChatThatCannotBeAnsweredInlineOpensTheChat() {
+    post("chat_composer", "ann@x.test")
+    val action = replyActions().single()
+    assertNull(action.remoteInputs)
+    assertCarriesTheTarget(shadowOf(action.actionIntent).savedIntent, true)
+  }
+
+  /** The tap survives a cold start with its message and whether it is a chat. */
+  private fun assertCarriesTheTarget(intent: Intent, chat: Boolean) {
+    PendingNavigation.capture(context, intent)
+    val expected = PendingNavigation.PendingNotification("thread", "satchel.reply", "message", chat)
+    assertEquals(expected, PendingNavigation.consume(context))
+    assertNull(PendingNavigation.consume(context).threadId)
+  }
+
+  @Test fun anUnreadableReplyIsNeitherAcknowledgedNorRemoved() {
+    pending()
+    val file = context.filesDir.resolve("notification-replies/r-1.json")
+    file.writeText("{")
+    assertEquals(Result.retry(), run("sent"))
+    assertEquals(Result.success(), run("sent", 5))
+    assertTrue(file.exists())
+    assertTrue(ops.isEmpty())
+  }
+
+  @Test fun aReplyAlreadyRemovedIsStillAcknowledged() {
+    assertEquals(Result.success(), run("sent"))
+    assertEquals(listOf("ack"), ops)
+  }
+
+  @Test fun anUnknownDeliveryAsksToCheckSentFirst() {
+    pending()
+    run("delivery_unknown")
+    assertEquals(listOf("Check Sent before retrying"), titles())
+    assertTrue(PendingReplies.ids(context).isEmpty())
   }
 }

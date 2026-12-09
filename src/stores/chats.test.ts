@@ -92,6 +92,22 @@ describe('chats store', () => {
     expect(store.drafts.get('c1')).toBeUndefined();
   });
 
+  it('discards exactly the replies that were sent, keeping one that arrived meanwhile', async () => {
+    vi.mocked(backendGetChatMeta).mockResolvedValue({ reply_drafts: [{ id: 'r1', text: 'first' }] } as never);
+    vi.mocked(backendDiscardChatReplyDrafts).mockResolvedValue(undefined);
+    const store = useChatsStore();
+    await store.meta('c2');
+    const submitted = store.drafts.get('c2')!;
+    const sentIds = store.takenIds('c2');
+    vi.mocked(backendGetChatMeta).mockResolvedValue({
+      reply_drafts: [{ id: 'r1', text: 'first' }, { id: 'r2', text: 'second' }],
+    } as never);
+    await store.meta('c2');
+    store.settleSent('c2', submitted, sentIds);
+    expect(backendDiscardChatReplyDrafts).toHaveBeenCalledExactlyOnceWith(['r1']);
+    expect(store.drafts.get('c2')).toBe('second');
+  });
+
   it('clears the unread count of a chat as soon as it is read', async () => {
     vi.mocked(backendListThreads).mockResolvedValue({ threads: [{ id: 'c1', unread_count: 3 }] } as never);
     const store = useChatsStore();

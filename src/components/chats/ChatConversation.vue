@@ -263,6 +263,7 @@ const RETRY_ERRORS = new Set(['backend.errors.pgpSigningKeyUnavailable', 'backen
 async function send(text: string) {
   const id = threadId.value;
   const submittedDraft = draft.value;
+  const submittedReplies = chatsStore.takenIds(id);
   sending.value = true;
   try {
     let choices = await prepareSend();
@@ -279,8 +280,7 @@ async function send(text: string) {
       if (!choices) return;
       result = await chatsStore.send(id, text, choices);
     }
-    if (chatsStore.drafts.get(id) === submittedDraft) chatsStore.drafts.delete(id);
-    chatsStore.discardTaken(id);
+    chatsStore.settleSent(id, submittedDraft, submittedReplies);
     if (result.status === 'queued' || result.status === 'delivery_unknown') {
       toast.info(t('chats.composer.queued'));
     }

@@ -3214,7 +3214,12 @@ const handlers: Record<string, Handler> = {
     `generated: ${new Date().toISOString()}`,
   ].join('\n'),
   take_pending_notification_thread: () => null,
-  consume_pending_mobile_notification: () => ({ threadId: null, actionId: null }),
+  consume_pending_mobile_notification: () => ({ threadId: null, actionId: null, messageId: null, chat: false }),
+  notification_reply_target: (payload) => ({
+    thread_id: payload.threadId as string,
+    message_id: (payload.messageId as string | null) ?? null,
+    action: payload.chat ? 'chat' : 'reply',
+  }),
   take_pending_share: () => null,
   ack_pending_share: () => undefined,
   // No native notification gate retains responses here.

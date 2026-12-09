@@ -26,6 +26,7 @@ import de.tbuck.satchel.R
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -38,6 +39,7 @@ data class PendingReply(
   val target: String,
   val text: String,
   val chat: Boolean = false,
+  val encrypted: Boolean = false,
 ) {
   fun toJson(): JSONObject = JSONObject()
     .put("replyId", replyId)
@@ -47,6 +49,7 @@ data class PendingReply(
     .put("target", target)
     .put("text", text)
     .put("chat", chat)
+    .put("encrypted", encrypted)
 
   companion object {
     fun fromJson(json: JSONObject) = PendingReply(
@@ -57,6 +60,7 @@ data class PendingReply(
       json.getString("target"),
       json.getString("text"),
       json.optBoolean("chat"),
+      json.optBoolean("encrypted"),
     )
   }
 }
@@ -82,10 +86,17 @@ object PendingReplies {
 
   fun load(context: Context, replyId: String): PendingReply? = runCatching {
     PendingReply.fromJson(JSONObject(file(context, replyId).readText()))
-  }.getOrNull()
+  }.onFailure { if (!isGone(context, replyId)) Log.w(TAG, "Unable to read a notification reply", it) }
+    .getOrNull()
+
+  /** Confirmed absent, as opposed to unreadable. */
+  fun isGone(context: Context, replyId: String): Boolean =
+    Files.notExists(file(context, replyId).toPath())
 
   fun remove(context: Context, replyId: String) {
-    file(context, replyId).delete()
+    if (!file(context, replyId).delete() && !isGone(context, replyId)) {
+      Log.w(TAG, "Unable to remove a notification reply")
+    }
   }
 
   fun ids(context: Context): List<String> =
@@ -159,6 +170,7 @@ internal object NotificationReplyIntake {
     val reply = PendingReply(
       UUID.randomUUID().toString(), messageId, threadId, accountId, target, text,
       intent.getBooleanExtra(SatchelNotifications.EXTRA_REPLY_CHAT, false),
+      intent.getBooleanExtra(SatchelNotifications.EXTRA_REPLY_ENCRYPTED, false),
     )
     if (!PendingReplies.save(context, reply)) {
       NotificationReplyFeedback.failed(context, reply)
@@ -206,7 +218,21 @@ internal fun runNotificationReply(
   attempt: Int,
   native: ReplyNative = nativeReply,
 ): Result {
-  val reply = PendingReplies.load(context, replyId) ?: return Result.success()
+  // Only once the text is gone here may Rust forget that it has it.
+  fun acknowledge() {
+    if (PendingReplies.isGone(context, replyId)) {
+      call(context, native, JSONObject().put("op", "ack").put("replyId", replyId))
+    }
+  }
+  val reply = PendingReplies.load(context, replyId) ?: run {
+    // Gone: an earlier run stopped between removing it and saying so.
+    if (PendingReplies.isGone(context, replyId)) {
+      acknowledge()
+      return Result.success()
+    }
+    // Unreadable for now; the file stays for the next app start.
+    return if (attempt < NotificationReplyFeedback.LAST_ATTEMPT) Result.retry() else Result.success()
+  }
   fun request(op: String) = reply.toJson()
     .put("op", op)
     .put("emptySubject", NativeUiStrings.get(context, NativeUiStrings.REPLY_SUBJECT_FALLBACK))
@@ -218,10 +244,7 @@ internal fun runNotificationReply(
     answer = call(context, native, request("deliver"))
   }
   val result = NotificationReplyFeedback.settle(context, reply, answer?.optString("status"), attempt)
-  // Only once the text is gone here may Rust forget that it has it.
-  if (PendingReplies.load(context, replyId) == null) {
-    call(context, native, JSONObject().put("op", "ack").put("replyId", replyId))
-  }
+  acknowledge()
   return result
 }
 
@@ -239,10 +262,10 @@ internal fun runNotificationReplyUndo(
 /** What the worker leaves on screen; `status` is Rust's `HeadlessOutcome`. */
 internal object NotificationReplyFeedback {
   private const val TAG_REPLY = "satchel.notification-reply"
-  private const val LAST_ATTEMPT = 5
+  const val LAST_ATTEMPT = 5
 
   fun settle(context: Context, reply: PendingReply, status: String?, attempt: Int): Result {
-    val stored = status in listOf("sent", "draft", "undone", "outbox", "pending")
+    val stored = status in listOf("sent", "draft", "undone", "outbox", "pending", "delivery_unknown")
     if ((!stored || status == "pending") && attempt < LAST_ATTEMPT) return Result.retry()
     if (!stored) {
       // The file stays for the next app start.
@@ -259,6 +282,12 @@ internal object NotificationReplyFeedback {
           context,
           if (reply.chat) NativeUiStrings.REPLY_CHAT_DRAFT_MESSAGE else NativeUiStrings.REPLY_DRAFT_MESSAGE,
         ),
+        openChat = reply.chat,
+      )
+      "delivery_unknown" -> show(
+        context, reply,
+        NativeUiStrings.get(context, NativeUiStrings.REPLY_UNKNOWN_TITLE),
+        NativeUiStrings.get(context, NativeUiStrings.REPLY_UNKNOWN_MESSAGE),
       )
       "undone" -> undone(context, reply)
       "outbox", "pending" -> show(
@@ -291,11 +320,22 @@ internal object NotificationReplyFeedback {
     )
   }
 
-  private fun show(context: Context, reply: PendingReply, title: String, message: String) {
+  private fun show(
+    context: Context,
+    reply: PendingReply,
+    title: String,
+    message: String,
+    openChat: Boolean = false,
+  ) {
     SatchelNotifications.ensureChannel(context)
     val open = Intent(context, MainActivity::class.java).apply {
       flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
       putExtra(SatchelNotifications.EXTRA_THREAD_ID, reply.threadId)
+      // The kept line is in the chat's composer.
+      if (openChat) {
+        putExtra(SatchelNotifications.EXTRA_ACTION_ID, SatchelNotifications.ACTION_REPLY)
+        putExtra(SatchelNotifications.EXTRA_REPLY_CHAT, true)
+      }
     }
     val notification = NotificationCompat.Builder(context, SatchelNotifications.CHANNEL_ID)
       .setSmallIcon(R.drawable.ic_notification)

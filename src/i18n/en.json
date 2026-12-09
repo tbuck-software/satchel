@@ -2288,6 +2288,8 @@
       "replySend": "Send",
       "replyUndo": "Undo",
       "replyUndoneMessage": "The reply was not sent. It is in your drafts.",
+      "replyUnknownMessage": "Satchel could not confirm the reply was sent. Check your Sent folder before sending it again.",
+      "replyUnknownTitle": "Check Sent before retrying",
       "sendFailed": "Email could not be sent",
       "summary": "{count} new emails",
       "syncFailed": "Remote sync failed",

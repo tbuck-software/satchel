@@ -49,6 +49,8 @@ export function nativeUiStrings(
     notification_reply_undone_message: t('nativeUi.notifications.replyUndoneMessage'),
     notification_reply_outbox_title: t('nativeUi.notifications.replyOutboxTitle'),
     notification_reply_outbox_message: t('nativeUi.notifications.replyOutboxMessage'),
+    notification_reply_unknown_title: t('nativeUi.notifications.replyUnknownTitle'),
+    notification_reply_unknown_message: t('nativeUi.notifications.replyUnknownMessage'),
     notification_summary: t('nativeUi.notifications.summary', { count: '{count}' }),
     notification_background_sync_channel: t('nativeUi.notifications.backgroundSyncChannel'),
     notification_background_sync_description: t('nativeUi.notifications.backgroundSyncDescription'),

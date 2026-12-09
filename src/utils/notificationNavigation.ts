@@ -4,6 +4,9 @@ export interface NotificationActionPayload {
   actionId?: unknown;
   /** Text typed into a reply action, where the platform offers one. */
   inputValue?: unknown;
+  /** Android: the announced message, and whether its banner was a chat's. */
+  messageId?: unknown;
+  chat?: unknown;
 }
 
 /** Identifiers shared with the Rust side and the registered action type. */

@@ -84,6 +84,7 @@ vi.mock('@/services/backend', async (importOriginal) => {
     backendGetNotificationPreferences: resolving({ enabled: false }),
     backendSetBackgroundSync: resolving(undefined),
     backendConsumePendingMobileNotification: resolving({ threadId: null, actionId: null }),
+    backendNotificationReplyTarget: resolving({ thread_id: 't', message_id: null, action: 'reply' }),
     backendMobileNotificationsFrontendReady: resolving(undefined),
     backendPendingCrashReports: resolving([]),
     backendRuntimeCapabilities: resolving({ platform: 'macos', mobile: false }),

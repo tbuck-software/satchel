@@ -2288,6 +2288,8 @@
       "replySend": "Senden",
       "replyUndo": "Rückgängig",
       "replyUndoneMessage": "Die Antwort wurde nicht gesendet. Der Text liegt in deinen Entwürfen.",
+      "replyUnknownMessage": "Ob die Antwort gesendet wurde, ist nicht bestätigt. Prüfe „Gesendet“, bevor du sie erneut sendest.",
+      "replyUnknownTitle": "Vor erneutem Senden prüfen",
       "sendFailed": "Mail konnte nicht gesendet werden",
       "summary": "{count} neue E-Mails",
       "syncFailed": "Remote-Abgleich fehlgeschlagen",

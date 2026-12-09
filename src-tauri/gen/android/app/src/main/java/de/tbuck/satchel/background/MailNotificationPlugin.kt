@@ -79,7 +79,13 @@ class MailNotificationPlugin(private val activity: Activity) : Plugin(activity) 
   fun consumePendingNotification(invoke: Invoke) {
     try {
       val pending = PendingNavigation.consume(activity)
-      invoke.resolve(JSObject().put("threadId", pending.threadId).put("actionId", pending.actionId))
+      invoke.resolve(
+        JSObject()
+          .put("threadId", pending.threadId)
+          .put("actionId", pending.actionId)
+          .put("messageId", pending.messageId)
+          .put("chat", pending.chat),
+      )
     } catch (error: Exception) {
       invoke.reject("Unable to consume notification navigation")
     }

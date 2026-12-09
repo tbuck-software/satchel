@@ -49,6 +49,9 @@ fn english() -> UiStrings {
         notification_reply_outbox_title: "Reply not sent".into(),
         notification_reply_outbox_message:
             "The reply is in your Outbox. Open it there to retry or edit it.".into(),
+        notification_reply_unknown_title: "Check Sent before retrying".into(),
+        notification_reply_unknown_message:
+            "Satchel could not confirm the reply was sent. Check your Sent folder before sending it again.".into(),
         notification_summary: "{count} new emails".into(),
         notification_background_sync_channel: "Background sync".into(),
         notification_background_sync_description: "Keeps the connection open for new email".into(),
@@ -119,6 +122,9 @@ fn german() -> UiStrings {
         notification_reply_outbox_title: "Antwort nicht gesendet".into(),
         notification_reply_outbox_message:
             "Die Antwort liegt in deinem Postausgang. Öffne sie dort, um es erneut zu versuchen oder sie zu bearbeiten.".into(),
+        notification_reply_unknown_title: "Vor erneutem Senden prüfen".into(),
+        notification_reply_unknown_message:
+            "Ob die Antwort gesendet wurde, ist nicht bestätigt. Prüfe „Gesendet“, bevor du sie erneut sendest.".into(),
         notification_summary: "{count} neue E-Mails".into(),
         notification_background_sync_channel: "Hintergrund-Synchronisierung".into(),
         notification_background_sync_description: "Hält die Verbindung für neue E-Mails offen"
