@@ -50,6 +50,16 @@ async function quit() {
   if (running()) throw new Error(`Quit ${name}, save any open drafts, and retry.`);
 }
 
+/** @param {string} version */
+function refuseDowngrade(version) {
+  if (!existsSync(installed)) return;
+  const receipt = join(installed, 'Contents', 'Resources', 'release.json');
+  const previous = existsSync(receipt)
+    ? JSON.parse(readFileSync(receipt, 'utf8')).version
+    : execFileSync('plutil', ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', join(installed, 'Contents', 'Info.plist')], { encoding: 'utf8' }).trim();
+  if (compareReleaseVersions(version, previous) < 0) throw new Error('The installed app is newer. Refusing to downgrade its database.');
+}
+
 function backup() {
   const db = join(profile, 'satchel.db');
   if (!existsSync(db)) return;
@@ -92,13 +102,7 @@ try {
     throw new Error('The signed app does not match the announced release');
   }
   execFileSync('codesign', ['--verify', '--deep', '--strict', app], { stdio: 'inherit' });
-  if (existsSync(installed)) {
-    const receipt = join(installed, 'Contents', 'Resources', 'release.json');
-    const previous = existsSync(receipt)
-      ? JSON.parse(readFileSync(receipt, 'utf8')).version
-      : execFileSync('plutil', ['-extract', 'CFBundleShortVersionString', 'raw', '-o', '-', join(installed, 'Contents', 'Info.plist')], { encoding: 'utf8' }).trim();
-    if (compareReleaseVersions(manifest.version, previous) < 0) throw new Error('The installed app is newer. Refusing to downgrade its database.');
-  }
+  refuseDowngrade(manifest.version);
   const staged = `${installed}.installing-${process.pid}`;
   const old = `${installed}.previous-${process.pid}`;
   try {
@@ -106,6 +110,8 @@ try {
     // The Tauri signature was checked before extraction; retain the app's own code signature.
     execFileSync('xattr', ['-dr', 'com.apple.quarantine', staged]);
     await quit();
+    // Quitting installs a queued update, which may be newer than this download.
+    refuseDowngrade(manifest.version);
     backup();
     if (existsSync(installed)) renameSync(installed, old);
     renameSync(staged, installed);
