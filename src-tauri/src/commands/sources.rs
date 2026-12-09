@@ -112,9 +112,13 @@ pub struct UpdateSourceInput {
     pub deliver_to_inbox: Option<bool>,
     #[serde(default)]
     pub paused: Option<bool>,
-    /// Allows the feed's current host on the local network, or takes it back.
+    /// Allows the feed to be read from the local network, or takes it back.
     #[serde(default)]
     pub allow_local_network: Option<bool>,
+    /// With `true`: the origin the person confirmed. It has to be the origin
+    /// of the feed's address as stored now.
+    #[serde(default)]
+    pub local_network_origin: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -135,8 +139,9 @@ pub struct FeedPreview {
     pub feed_url: String,
     pub title: Option<String>,
     pub items: Vec<FeedPreviewItem>,
-    /// The feed was read from the local network; subscribing needs to keep that permission.
-    pub local_network: bool,
+    /// Set when `feed_url` is only readable with this local-network permission;
+    /// subscribing passes it on.
+    pub local_network_origin: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -150,9 +155,9 @@ pub struct CreateSourceInput {
     pub color: Option<String>,
     #[serde(default)]
     pub config: serde_json::Value,
-    /// The person confirmed that this address is on their local network.
+    /// The local-network origin the person confirmed for this address.
     #[serde(default)]
-    pub allow_local_network: bool,
+    pub local_network_origin: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -247,7 +252,7 @@ async fn load_source(pool: &SqlitePool, id: &str) -> Result<SourceDto, String> {
 }
 
 const SOURCE_SELECT: &str = "SELECT a.id, a.display_name, a.email AS identity, a.kind, a.provider,
-    a.color, a.config, a.feed_local_host, a.last_sync_at, a.last_sync_error, a.last_sync_error_at,
+    a.color, a.config, a.feed_local_origin, a.last_sync_at, a.last_sync_error, a.last_sync_error_at,
     (SELECT COUNT(*) FROM threads t WHERE t.account_id = a.id
        AND t.workflow_state IN ('inbox', 'todo') AND t.unread_count > 0) AS unread_count,
     (SELECT COUNT(*) FROM threads t WHERE t.account_id = a.id) AS item_count
@@ -262,7 +267,7 @@ struct SourceRow {
     provider: String,
     color: Option<String>,
     config: String,
-    feed_local_host: Option<String>,
+    feed_local_origin: Option<String>,
     last_sync_at: Option<String>,
     last_sync_error: Option<String>,
     last_sync_error_at: Option<String>,
@@ -276,8 +281,8 @@ fn source_dto(row: SourceRow) -> SourceDto {
         .map(|config| feed_settings(&config))
         .unwrap_or_else(|_| feed_settings("{}"));
     let allow_local_network = row
-        .feed_local_host
-        .is_some_and(|host| Some(host) == feed_host_of(&row.identity));
+        .feed_local_origin
+        .is_some_and(|origin| Some(origin) == feed_origin_of(&row.identity));
     SourceDto {
         allow_local_network,
         id: row.id,
@@ -354,12 +359,22 @@ pub async fn create_source(
 
 /// Scheme and literal host of a feed URL. Names are checked again, after
 /// resolution, whenever the feed is fetched.
-pub(crate) fn validate_feed_url(url: &str, allow_local_network: bool) -> Result<(), String> {
+pub(crate) fn validate_feed_url(url: &str, local_origin: Option<&str>) -> Result<(), String> {
     let url = reqwest::Url::parse(url).map_err(|_| FEED_TARGET_REJECTED.to_string())?;
     match public_http::check_feed_address(&url) {
-        Err(PublicTargetError::LocalNetwork) if allow_local_network => Ok(()),
+        Err(PublicTargetError::LocalNetwork)
+            if local_origin.is_some()
+                && local_origin == public_http::feed_origin(&url).as_deref() =>
+        {
+            Ok(())
+        }
         result => result.map_err(feed_target_error),
     }
+}
+
+/// Public or local-network address: what a settings import may bring.
+pub(crate) fn is_importable_feed_url(url: &str) -> bool {
+    validate_feed_url(url, feed_origin_of(url).as_deref()).is_ok()
 }
 
 fn feed_target_error(error: PublicTargetError) -> String {
@@ -371,10 +386,15 @@ fn feed_target_error(error: PublicTargetError) -> String {
     .to_string()
 }
 
-fn feed_host_of(url: &str) -> Option<String> {
+fn feed_origin_of(url: &str) -> Option<String> {
     reqwest::Url::parse(url)
         .ok()
-        .and_then(|url| public_http::feed_host(&url))
+        .and_then(|url| public_http::feed_origin(&url))
+}
+
+/// The permission a confirmation gives for `url`: none unless it names its origin.
+fn confirmed_origin(url: &str, confirmed: Option<&str>) -> Option<String> {
+    feed_origin_of(url).filter(|origin| Some(origin.as_str()) == confirmed)
 }
 
 pub async fn create_source_inner(
@@ -394,11 +414,10 @@ pub async fn create_source_inner(
     if !config.is_object() {
         config = serde_json::json!({});
     }
-    let local_host = (input.kind == "rss" && input.allow_local_network)
-        .then(|| feed_host_of(&identity))
-        .flatten();
+    let local_origin = confirmed_origin(&identity, input.local_network_origin.as_deref())
+        .filter(|_| input.kind == "rss");
     if input.kind == "rss" {
-        validate_feed_url(&identity, input.allow_local_network)?;
+        validate_feed_url(&identity, local_origin.as_deref())?;
         // New feeds stay out of the Inbox unless asked.
         if let Some(object) = config.as_object_mut() {
             object
@@ -413,9 +432,9 @@ pub async fn create_source_inner(
     };
     let folder_name = FEED_FOLDER_NAME;
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
-    sqlx::query("INSERT INTO accounts (id,display_name,email,provider,kind,config,credentials_ref,sync_state,color,is_active,created_at,updated_at,feed_local_host) VALUES (?,?,?,?,?,?,?,'{}',?,1,?,?,?)")
+    sqlx::query("INSERT INTO accounts (id,display_name,email,provider,kind,config,credentials_ref,sync_state,color,is_active,created_at,updated_at,feed_local_origin) VALUES (?,?,?,?,?,?,?,'{}',?,1,?,?,?)")
         .bind(&id).bind(&name).bind(&identity).bind(&input.kind).bind(&input.kind).bind(crate::commands::accounts::encrypt_account_config(&id, &config.to_string())?)
-        .bind(format!("source://{id}")).bind(input.color.as_deref().unwrap_or("#4cd68a")).bind(&now).bind(&now).bind(local_host)
+        .bind(format!("source://{id}")).bind(input.color.as_deref().unwrap_or("#4cd68a")).bind(&now).bind(&now).bind(local_origin)
         .execute(&mut *tx).await.map_err(|e| e.to_string())?;
     sqlx::query("INSERT INTO folders (id,account_id,name,full_path,folder_type,remote_id,message_count,unread_count,sync_enabled,sort_order,created_at,updated_at) VALUES (?,?,?,?,?,?,0,0,1,0,?,?)")
         .bind(&folder_id).bind(&id).bind(folder_name).bind(folder_name).bind(folder_type).bind(&id).bind(&now).bind(&now)
@@ -493,7 +512,7 @@ pub async fn import_opml(
                     "deliver_to_inbox": input.deliver_to_inbox,
                 }),
                 // A file is not the person confirming a local address.
-                allow_local_network: false,
+                local_network_origin: None,
             },
         )
         .await;
@@ -536,6 +555,15 @@ pub async fn update_source_inner(
     .fetch_one(&mut *tx)
     .await
     .map_err(|_| "source not found".to_string())?;
+    // A confirmation for an address the feed no longer has is not one.
+    let grant = match input.allow_local_network {
+        Some(true) if kind == "rss" => Some(Some(
+            confirmed_origin(&identity, input.local_network_origin.as_deref())
+                .ok_or_else(|| FEED_LOCAL_NETWORK.to_string())?,
+        )),
+        Some(false) => Some(None),
+        _ => None,
+    };
     let config = crate::commands::accounts::decrypt_account_config(&input.id, &raw)?;
     let mut value = serde_json::from_str::<serde_json::Value>(&config).unwrap_or_default();
     if !value.is_object() {
@@ -567,10 +595,9 @@ pub async fn update_source_inner(
         .await
         .map_err(|e| e.to_string())?;
     if kind == "rss" {
-        if let Some(allow) = input.allow_local_network {
-            let host = allow.then(|| feed_host_of(&identity)).flatten();
-            sqlx::query("UPDATE accounts SET feed_local_host = ? WHERE id = ?")
-                .bind(host)
+        if let Some(origin) = grant {
+            sqlx::query("UPDATE accounts SET feed_local_origin = ? WHERE id = ?")
+                .bind(origin)
                 .bind(&input.id)
                 .execute(&mut *tx)
                 .await
@@ -612,18 +639,34 @@ pub async fn update_source_inner(
 #[tauri::command]
 pub async fn preview_feed(
     url: String,
-    allow_local_network: Option<bool>,
+    local_network_origin: Option<String>,
 ) -> CommandResult<FeedPreview> {
-    Ok(preview_feed_guarded(url.trim(), allow_local_network == Some(true)).await?)
+    let url = url.trim();
+    let origin = confirmed_origin(url, local_network_origin.as_deref());
+    validate_feed_url(url, origin.as_deref())?;
+    let guard = FeedGuard::new(origin);
+    let guard = &guard;
+    Ok(preview_with_guard(url, guard, &move |target| {
+        guarded_feed_client(guard, target)
+    })
+    .await?)
 }
 
-async fn preview_feed_guarded(url: &str, allow_local_network: bool) -> Result<FeedPreview, String> {
-    validate_feed_url(url, allow_local_network)?;
-    let guard = FeedGuard::new(allow_local_network.then(|| feed_host_of(url)).flatten());
-    let guard = &guard;
-    let mut preview =
-        preview_feed_with(url, &move |target| guarded_feed_client(guard, target)).await?;
-    preview.local_network = guard.stayed_local();
+async fn preview_with_guard<F, Fut>(
+    url: &str,
+    guard: &FeedGuard,
+    client_for: &F,
+) -> Result<FeedPreview, String>
+where
+    F: Fn(reqwest::Url) -> Fut,
+    Fut: std::future::Future<Output = Result<reqwest::Client, String>>,
+{
+    let mut preview = preview_feed_with(url, client_for).await?;
+    // The saved address is `feed_url`. It needs the permission if reading it
+    // did, even when a redirect then led to a public server.
+    preview.local_network_origin =
+        confirmed_origin(&preview.feed_url, feed_origin_of(url).as_deref())
+            .filter(|_| guard.used_local());
     Ok(preview)
 }
 
@@ -651,7 +694,7 @@ where
     }
     entries.sort_by_key(|entry| std::cmp::Reverse(entry_timestamp(entry)));
     Ok(FeedPreview {
-        local_network: false,
+        local_network_origin: None,
         feed_url,
         title: feed_title(&document.body),
         items: entries
@@ -1089,8 +1132,8 @@ async fn poll_rss_with_events(
     initial: bool,
     events: Option<&EventBus>,
 ) -> Result<usize, String> {
-    let local_host: Option<String> =
-        sqlx::query_scalar("SELECT feed_local_host FROM accounts WHERE id=?")
+    let local_origin: Option<String> =
+        sqlx::query_scalar("SELECT feed_local_origin FROM accounts WHERE id=?")
             .bind(source_id)
             .fetch_optional(pool)
             .await
@@ -1099,7 +1142,7 @@ async fn poll_rss_with_events(
                 FEED_STORAGE_FAILED.to_string()
             })?
             .flatten();
-    let guard = FeedGuard::new(local_host);
+    let guard = FeedGuard::new(local_origin);
     let guard = &guard;
     poll_rss_core(pool, source_id, initial, events, &move |target| {
         guarded_feed_client(guard, target)
@@ -1206,10 +1249,10 @@ where
             return Err(FEED_NOT_A_FEED.into());
         }
         effective_url = discovered;
-        // A permission for another host does not move with the address.
-        sqlx::query("UPDATE accounts SET email=?,feed_local_host=CASE WHEN feed_local_host=? THEN feed_local_host END,updated_at=? WHERE id=?")
+        // A permission for another origin does not move with the address.
+        sqlx::query("UPDATE accounts SET email=?,feed_local_origin=CASE WHEN feed_local_origin=? THEN feed_local_origin END,updated_at=? WHERE id=?")
             .bind(&effective_url)
-            .bind(feed_host_of(&effective_url))
+            .bind(feed_origin_of(&effective_url))
             .bind(chrono::Utc::now().to_rfc3339())
             .bind(source_id)
             .execute(pool)
@@ -2154,6 +2197,63 @@ mod tests {
         .err()
         .expect("deadline");
         assert_eq!(error, FEED_TIMED_OUT);
+    }
+
+    #[tokio::test]
+    async fn a_local_feed_that_redirects_to_a_public_one_keeps_its_permission() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let rss = "<rss version=\"2.0\"><channel><title>Public</title></channel></rss>";
+        let responses = [
+            "HTTP/1.1 302 Found\r\nLocation: http://feeds.example.test/rss\r\n\
+             Content-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_string(),
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{rss}",
+                rss.len()
+            ),
+        ];
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for response in responses {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buffer = [0; 2048];
+                assert!(stream.read(&mut buffer).await.unwrap() > 0);
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let url = format!("http://{address}/feed");
+        let origin = format!("http://{address}");
+        let guard = FeedGuard::new(Some(origin.clone()));
+        let preview = preview_with_guard(&url, &guard, &|target: reqwest::Url| {
+            let guard = &guard;
+            async move {
+                if target.host_str() != Some("feeds.example.test") {
+                    return guarded_feed_client(guard, target).await;
+                }
+                // The name does not resolve here: admit a public answer, then
+                // serve it from the test listener.
+                guard
+                    .admit(&target, &["93.184.215.14:80".parse().unwrap()])
+                    .map_err(feed_target_error)?;
+                Ok(reqwest::Client::builder()
+                    .no_proxy()
+                    .resolve("feeds.example.test", address)
+                    .build()
+                    .unwrap())
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(preview.feed_url, url);
+        assert_eq!(
+            preview.local_network_origin.as_deref(),
+            Some(origin.as_str())
+        );
+        assert_eq!(
+            confirmed_origin(&preview.feed_url, preview.local_network_origin.as_deref()),
+            Some(origin)
+        );
     }
 
     #[test]

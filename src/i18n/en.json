@@ -1764,9 +1764,10 @@
     "latest": "Latest articles",
     "loadFailed": "The feeds could not be loaded.",
     "local": {
-      "body": "{host} is on your local network or this device. Satchel will connect there to fetch this feed. Over http the connection is not encrypted.",
+      "body": "{origin} is on your local network or this device. Satchel will connect there to fetch this feed. Over http the connection is not encrypted.",
+      "changed": "The feed’s address changed in the meantime. Nothing was allowed; check it and allow it again.",
       "confirm": "Allow for this feed",
-      "hint": "Only for this feed’s address. Public feeds can never redirect into your network.",
+      "hint": "Only for this server and port. Public feeds can never redirect into your network.",
       "preview": "This feed is read from your local network.",
       "tag": "local network",
       "title": "Read from your local network?",

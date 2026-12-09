@@ -18,6 +18,7 @@ import { useFeedsManagement } from '@/stores/feedsManagement';
 import { useThreadsStore } from '@/stores/threads';
 import { backendErrorKey, translateBackendError } from '@/utils/backendErrors';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
+import { feedOrigin } from '@/utils/feedAddress';
 import { formatMoment } from '@/utils/listTime';
 
 /**
@@ -50,11 +51,11 @@ const deliveryOptions = computed(() => [
 ]);
 
 // ── Local network ──
-/** A local address is read only after a yes, given per feed. */
-function confirmLocalNetwork(address: string): Promise<boolean> {
+/** A local address is read only after a yes, given per feed and for one origin. */
+function confirmLocalNetwork(origin: string): Promise<boolean> {
   return ask({
     title: t('feeds.local.title'),
-    body: t('feeds.local.body', { host: hostOf(address) }),
+    body: t('feeds.local.body', { origin }),
     confirmLabel: t('feeds.local.confirm'),
   });
 }
@@ -67,8 +68,9 @@ async function previewAsking(address: string): Promise<BackendFeedPreview> {
   try {
     return await manage.preview(address);
   } catch (error) {
-    if (!needsLocalNetwork(error) || !(await confirmLocalNetwork(address))) throw error;
-    return manage.preview(address, true);
+    const origin = needsLocalNetwork(error) ? feedOrigin(address) : null;
+    if (!origin || !(await confirmLocalNetwork(origin))) throw error;
+    return manage.preview(address, origin);
   }
 }
 
@@ -130,7 +132,7 @@ async function subscribe() {
       pollMinutes: pollMinutes.value,
       notify: notify.value,
       deliverToInbox: deliver.value === 'inbox',
-      allowLocalNetwork: found.value.local_network,
+      localNetworkOrigin: found.value.local_network_origin ?? undefined,
     });
     await Promise.all([accounts.load(), threads.load()]);
     toast.success(t('feeds.subscribed', { name: feed.display_name }));
@@ -189,10 +191,24 @@ async function fetchNow(feed: BackendSource) {
 }
 
 async function setLocalNetwork(feed: BackendSource, allow: boolean) {
-  if (allow && !(await confirmLocalNetwork(feed.identity))) return;
-  await change(feed, { allowLocalNetwork: allow });
+  if (!allow) return change(feed, { allowLocalNetwork: false });
+  // Taken before the dialog: what it shows is what gets allowed.
+  const origin = feedOrigin(feed.identity);
+  if (!origin || !(await confirmLocalNetwork(origin))) return;
+  let allowed = false;
+  await guarded(feed.id, async () => {
+    try {
+      await manage.update(feed.id, { allowLocalNetwork: true, localNetworkOrigin: origin });
+      allowed = true;
+    } catch (error) {
+      if (!needsLocalNetwork(error)) throw error;
+      // The feed moved while the dialog was open.
+      await feeds.load();
+      toast.warning(t('feeds.local.changed'));
+    }
+  });
   // Clears the recorded refusal right away.
-  if (allow) await fetchNow(feed);
+  if (allowed) await fetchNow(feed);
 }
 
 async function remove(feed: BackendSource) {
@@ -460,7 +476,7 @@ onMounted(() => {
                 <li v-for="item in found.items" :key="item.url ?? item.title">{{ item.title }}</li>
               </ul>
               <span v-else class="setting-hint">{{ $t('feeds.noArticlesYet') }}</span>
-              <span v-if="found.local_network" class="setting-hint">{{ $t('feeds.local.preview') }}</span>
+              <span v-if="found.local_network_origin" class="setting-hint">{{ $t('feeds.local.preview') }}</span>
             </div>
             <label class="field">
               <span class="setting-label">{{ $t('common.name') }}</span>

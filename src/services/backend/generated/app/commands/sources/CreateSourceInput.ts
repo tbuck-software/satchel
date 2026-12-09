@@ -7,7 +7,7 @@ export type CreateSourceInput = {
     color?: string | null;
     config: JsonValue;
     /**
-     * The person confirmed that this address is on their local network.
+     * The local-network origin the person confirmed for this address.
      */
-    allow_local_network: boolean;
+    local_network_origin?: string | null;
 };

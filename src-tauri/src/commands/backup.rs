@@ -1080,12 +1080,11 @@ async fn vet_import_row(
     match table {
         "accounts" => {
             // Allowing a local address is a choice made on this device.
-            row.remove("feed_local_host");
+            row.remove("feed_local_origin");
             if text(row, "kind").as_deref() == Some("rss") {
                 // A LAN feed comes along, but is not read until it is allowed.
-                let valid = text(row, "email").is_some_and(|url| {
-                    crate::commands::sources::validate_feed_url(&url, true).is_ok()
-                });
+                let valid = text(row, "email")
+                    .is_some_and(|url| crate::commands::sources::is_importable_feed_url(&url));
                 if !valid {
                     if let Some(id) = text(row, "id") {
                         skipped.accounts.insert(id);
@@ -3458,19 +3457,16 @@ mod tests {
                 ("kind", Some("rss")),
                 ("config", Some("{}")),
                 ("credentials_ref", Some("")),
-                ("feed_local_host", Some("192.168.1.5")),
+                ("feed_local_origin", Some("http://192.168.1.5")),
                 ("created_at", Some("")),
                 ("updated_at", Some("")),
             ]],
         )]);
         let outcome = apply_platform_export(None, &pool, &export).await.unwrap();
         assert_eq!(outcome.rows, 1);
-        let host: Option<String> =
-            sqlx::query_scalar("SELECT feed_local_host FROM accounts WHERE id = 'nas'")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert_eq!(host, None);
+        let allowed = "SELECT feed_local_origin FROM accounts WHERE id = 'nas'";
+        let origin: Option<String> = sqlx::query_scalar(allowed).fetch_one(&pool).await.unwrap();
+        assert_eq!(origin, None);
     }
 
     #[tokio::test]

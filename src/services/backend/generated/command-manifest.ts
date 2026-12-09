@@ -2100,7 +2100,7 @@ export default {
         "preview_feed": {
             "kind": "object",
             "fields": {
-                "allowLocalNetwork": {
+                "localNetworkOrigin": {
                     "required": false,
                     "shape": {
                         "kind": "optional",
@@ -5816,12 +5816,6 @@ export default {
         "app::commands::sources::CreateSourceInput": {
             "kind": "object",
             "fields": {
-                "allow_local_network": {
-                    "required": false,
-                    "shape": {
-                        "kind": "value"
-                    }
-                },
                 "color": {
                     "required": false,
                     "shape": {
@@ -5847,6 +5841,15 @@ export default {
                     "required": true,
                     "shape": {
                         "kind": "value"
+                    }
+                },
+                "local_network_origin": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
                     }
                 },
                 "name": {
@@ -5920,6 +5923,15 @@ export default {
                     "required": true,
                     "shape": {
                         "kind": "value"
+                    }
+                },
+                "local_network_origin": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
                     }
                 },
                 "name": {

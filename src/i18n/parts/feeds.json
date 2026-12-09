@@ -24,11 +24,12 @@
       "notifyTag": "notifies",
       "local": {
         "title": "Read from your local network?",
-        "body": "{host} is on your local network or this device. Satchel will connect there to fetch this feed. Over http the connection is not encrypted.",
+        "body": "{origin} is on your local network or this device. Satchel will connect there to fetch this feed. Over http the connection is not encrypted.",
         "confirm": "Allow for this feed",
         "toggle": "Allow reading from the local network",
-        "hint": "Only for this feed’s address. Public feeds can never redirect into your network.",
+        "hint": "Only for this server and port. Public feeds can never redirect into your network.",
         "preview": "This feed is read from your local network.",
+        "changed": "The feed’s address changed in the meantime. Nothing was allowed; check it and allow it again.",
         "tag": "local network"
       },
       "pause": "Pause this feed",
@@ -199,11 +200,12 @@
       "notifyTag": "benachrichtigt",
       "local": {
         "title": "Aus deinem lokalen Netzwerk lesen?",
-        "body": "{host} liegt in deinem lokalen Netzwerk oder auf diesem Gerät. Satchel verbindet sich dorthin, um diesen Feed abzurufen. Über http ist die Verbindung unverschlüsselt.",
+        "body": "{origin} liegt in deinem lokalen Netzwerk oder auf diesem Gerät. Satchel verbindet sich dorthin, um diesen Feed abzurufen. Über http ist die Verbindung unverschlüsselt.",
         "confirm": "Für diesen Feed erlauben",
         "toggle": "Lesen aus dem lokalen Netzwerk erlauben",
-        "hint": "Gilt nur für die Adresse dieses Feeds. Öffentliche Feeds können nie in dein Netzwerk weiterleiten.",
+        "hint": "Gilt nur für diesen Server und Port. Öffentliche Feeds können nie in dein Netzwerk weiterleiten.",
         "preview": "Dieser Feed wird aus deinem lokalen Netzwerk gelesen.",
+        "changed": "Die Adresse des Feeds hat sich inzwischen geändert. Es wurde nichts erlaubt; prüfe sie und erlaube sie erneut.",
         "tag": "lokales Netzwerk"
       },
       "pause": "Diesen Feed pausieren",

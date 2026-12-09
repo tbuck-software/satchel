@@ -216,9 +216,11 @@ Die vier Phasen wurden als lokale v1 umgesetzt; E-Mail-Verhalten blieb regressio
   (Standard: aus), ob neue Artikel auch im Posteingang erscheinen; technisch
   ist das der Typ des synthetischen Ordners (`feed` oder `inbox`).
   Benachrichtigungen sind pro Feed einzuschalten. Feeds im eigenen Netz
-  (auch `localhost`) brauchen eine Erlaubnis je Feed, gespeichert als Hostname
-  in `accounts.feed_local_host`; geprüft wird jeder Sprung in
-  `public_http::FeedGuard`. Webhooks (ausgehend) haben
+  (auch `localhost`) brauchen eine Erlaubnis je Feed, gespeichert als Origin
+  (Schema, Host, Port) in `accounts.feed_local_origin`; geprüft wird jeder
+  Sprung in `public_http::FeedGuard`. Öffentliche Feeds brauchen keine
+  Erlaubnis, auch nicht über unverschlüsseltes http (Kompatibilität mit dem
+  Bestand). Webhooks (ausgehend) haben
   einen eigenen Abschnitt; was gesendet wird, steht in `PRIVACY.md`.
 
 Phase 0+1 sind die Fable-5-würdigen Teile (Querschnitt, Regressionsrisiko);

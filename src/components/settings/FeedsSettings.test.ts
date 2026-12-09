@@ -65,9 +65,9 @@ describe('feeds settings', () => {
   }
 
   it('reads a local address only after a confirmation and subscribes with that permission', async () => {
-    backend.backendPreviewFeed.mockImplementation(async (url: string, allow: boolean) => {
-      if (!allow) throw 'backend.errors.feedLocalNetworkRequired';
-      return { feed_url: url, title: 'NAS', items: [], local_network: true };
+    backend.backendPreviewFeed.mockImplementation(async (url: string, origin?: string) => {
+      if (!origin) throw 'backend.errors.feedLocalNetworkRequired';
+      return { feed_url: url, title: 'NAS', items: [], local_network_origin: origin };
     });
     backend.backendCreateSource.mockResolvedValue({ ...source('rss'), allow_local_network: true });
     const dialogs = answerConfirms(true);
@@ -79,7 +79,7 @@ describe('feeds settings', () => {
     expect(wrapper.find('.feed-preview').text()).toContain('local network');
     await wrapper.findAll('button').find((b) => b.text() === 'Subscribe')!.trigger('click');
     await vi.waitFor(() => expect(backend.backendCreateSource).toHaveBeenCalledWith(
-      expect.objectContaining({ identity: 'http://192.168.1.5/feed', allowLocalNetwork: true }),
+      expect.objectContaining({ identity: 'http://192.168.1.5/feed', localNetworkOrigin: 'http://192.168.1.5' }),
     ));
     dialogs.stop();
   });
@@ -110,10 +110,30 @@ describe('feeds settings', () => {
     await toggle.find('input').setValue(true);
 
     await vi.waitFor(() => expect(backend.backendUpdateSource).toHaveBeenCalledWith(
-      { id: 'src-rss', allowLocalNetwork: true },
+      { id: 'src-rss', allowLocalNetwork: true, localNetworkOrigin: 'http://nas.local' },
     ));
     expect(dialogs.asked).toHaveBeenCalledOnce();
+    expect(JSON.stringify(dialogs.asked.mock.calls[0])).toContain('http://nas.local');
     await vi.waitFor(() => expect(backend.backendPollSource).toHaveBeenCalledWith('src-rss'));
+    dialogs.stop();
+  });
+
+  it('reloads and says so when the feed moved while the permission was being asked', async () => {
+    const refused = { ...source('rss'), identity: 'http://nas.local:8080/feed', allow_local_network: false,
+      last_sync_error: 'backend.errors.feedLocalNetworkRequired' };
+    backend.backendListSources.mockResolvedValue([refused]);
+    backend.backendUpdateSource.mockRejectedValue('backend.errors.feedLocalNetworkRequired');
+    const dialogs = answerConfirms(true);
+    const wrapper = mount(FeedsSettings);
+    await vi.waitFor(() => expect(wrapper.text()).toContain('rss source'));
+    await wrapper.findAll('button').find((b) => b.text() === 'Edit')!.trigger('click');
+    const reads = backend.backendListSources.mock.calls.length;
+    const toggle = wrapper.findAll('label').find((l) => l.text() === 'Allow reading from the local network')!;
+    await toggle.find('input').setValue(true);
+
+    await vi.waitFor(() => expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining('Nothing was allowed')));
+    expect(backend.backendListSources.mock.calls.length).toBeGreaterThan(reads);
+    expect(backend.backendPollSource).not.toHaveBeenCalled();
     dialogs.stop();
   });
 

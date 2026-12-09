@@ -1764,9 +1764,10 @@
     "latest": "Neueste Artikel",
     "loadFailed": "Die Feeds konnten nicht geladen werden.",
     "local": {
-      "body": "{host} liegt in deinem lokalen Netzwerk oder auf diesem Gerät. Satchel verbindet sich dorthin, um diesen Feed abzurufen. Über http ist die Verbindung unverschlüsselt.",
+      "body": "{origin} liegt in deinem lokalen Netzwerk oder auf diesem Gerät. Satchel verbindet sich dorthin, um diesen Feed abzurufen. Über http ist die Verbindung unverschlüsselt.",
+      "changed": "Die Adresse des Feeds hat sich inzwischen geändert. Es wurde nichts erlaubt; prüfe sie und erlaube sie erneut.",
       "confirm": "Für diesen Feed erlauben",
-      "hint": "Gilt nur für die Adresse dieses Feeds. Öffentliche Feeds können nie in dein Netzwerk weiterleiten.",
+      "hint": "Gilt nur für diesen Server und Port. Öffentliche Feeds können nie in dein Netzwerk weiterleiten.",
       "preview": "Dieser Feed wird aus deinem lokalen Netzwerk gelesen.",
       "tag": "lokales Netzwerk",
       "title": "Aus deinem lokalen Netzwerk lesen?",

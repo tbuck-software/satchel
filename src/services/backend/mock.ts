@@ -56,6 +56,7 @@ import type { BackendOutboxItem } from '@/types/outbox';
 import type { BackendTopic, BackendTopicTimelineItem } from '@/types/topics';
 import { matchesWorkflowFilter, type WorkflowFilter, type WorkflowState } from '@/types/workflow';
 import { classifySmartBucket } from '@/utils/threadList';
+import { checkFeedAddress, feedOrigin, type FeedAddress } from '@/utils/feedAddress';
 
 export function backendCommandsAvailable(): boolean {
   return true;
@@ -677,8 +678,8 @@ interface MockFeedState {
   notify: boolean;
   deliver_to_inbox: boolean;
   paused: boolean;
-  /** The host allowed on the local network, as `accounts.feed_local_host`. */
-  local_host: string | null;
+  /** The origin allowed on the local network, as `accounts.feed_local_origin`. */
+  local_origin: string | null;
   last_sync_at: string | null;
   last_sync_error: string | null;
   taken: number;
@@ -690,26 +691,28 @@ const FEED_ARTICLES = [
 ];
 
 function feedHost(url: string): string {
-  try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; }
+  try { return new URL(url).hostname; } catch { return url; }
 }
 
-/** Where a feed address leads, as `public_http` sorts it. A `.local` name stands for one that resolves locally. */
-function feedNetwork(raw: string): 'public' | 'local' | 'refused' {
-  let url: URL;
-  try { url = new URL(raw); } catch { return 'refused'; }
-  const host = url.hostname;
-  if (!['http:', 'https:'].includes(url.protocol)) return 'refused';
-  if (host.startsWith('169.254.') || host.startsWith('[fd00:ec2:') || host.startsWith('[fe80:')) return 'refused';
-  return host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')
-    || /^(127|10)\./.test(host) || host.startsWith('192.168.') || /^172\.(1[6-9]|2\d|3[01])\./.test(host)
-    || host === '[::1]' || /^\[f[cd]/.test(host) ? 'local' : 'public';
+/** Where a fetch ends up. A `.local` name stands for one that resolves locally. */
+function feedNetwork(url: string): FeedAddress {
+  const address = checkFeedAddress(url);
+  return address === 'public' && feedHost(url).replace(/\.$/, '').endsWith('.local') ? 'local' : address;
 }
 
-/** The errors of one fetch of `url`, with the local host the feed is allowed to read. */
-function mockCheckFeedFetch(url: string, localHost: string | null): void {
+/** The permission a confirmation gives for `url`: none unless it names its origin. */
+function mockConfirmedOrigin(url: string, confirmed: string | null | undefined): string | null {
+  const origin = feedOrigin(url);
+  return origin === confirmed ? origin : null;
+}
+
+/** The errors of one fetch of `url`, with the local origin the feed is allowed to read. */
+function mockCheckFeedFetch(url: string, localOrigin: string | null): void {
   const network = feedNetwork(url);
-  if (network === 'refused') throw new Error('backend.errors.feedTargetRejected');
-  if (network === 'local' && localHost !== feedHost(url)) throw new Error('backend.errors.feedLocalNetworkRequired');
+  if (network === 'rejected') throw new Error('backend.errors.feedTargetRejected');
+  if (network === 'local' && (localOrigin === null || localOrigin !== feedOrigin(url))) {
+    throw new Error('backend.errors.feedLocalNetworkRequired');
+  }
 }
 
 function feedAccount(id: string): Account | undefined {
@@ -758,7 +761,7 @@ function mockPollFeed(accountId: string): number {
   if (!state || !account) throw new Error('rss source not found');
   state.last_sync_at = new Date().toISOString();
   try {
-    mockCheckFeedFetch(account.email, state.local_host);
+    mockCheckFeedFetch(account.email, state.local_origin);
   } catch (error) {
     state.last_sync_error = (error as Error).message;
     throw error;
@@ -779,15 +782,16 @@ function sourceDto(account: Account): BackendSource {
     id: account.id, display_name: account.displayName, identity: account.email, kind: account.kind,
     provider: account.provider, color: account.color, poll_minutes: state.poll_minutes, notify: state.notify,
     deliver_to_inbox: state.deliver_to_inbox, paused: state.paused, last_sync_at: state.last_sync_at,
-    allow_local_network: state.local_host === feedHost(account.email),
+    allow_local_network: state.local_origin !== null && state.local_origin === feedOrigin(account.email),
     last_sync_error: state.last_sync_error, last_sync_error_at: state.last_sync_error ? state.last_sync_at : null,
     unread_count: own.filter((thread) => ['inbox', 'todo'].includes(thread.workflowState) && thread.unreadCount > 0).length,
     item_count: own.length,
   };
 }
 
-function mockFeedPreview(url: string, allowLocalNetwork: boolean): BackendFeedPreview {
-  mockCheckFeedFetch(url, allowLocalNetwork ? feedHost(url) : null);
+function mockFeedPreview(url: string, confirmed: string | null): BackendFeedPreview {
+  const origin = mockConfirmedOrigin(url, confirmed);
+  mockCheckFeedFetch(url, origin);
   const host = feedHost(url);
   if (host.includes('broken')) throw new Error(JSON.stringify({ key: 'backend.errors.feedHttpStatus', params: { status: 404 } }));
   if (host.includes('nofeed')) throw new Error('backend.errors.feedNotAFeed');
@@ -795,7 +799,7 @@ function mockFeedPreview(url: string, allowLocalNetwork: boolean): BackendFeedPr
   return {
     feed_url: isFeed ? url : `${new URL(url).origin}/feed.xml`,
     title: `${host} blog`,
-    local_network: feedNetwork(url) === 'local',
+    local_network_origin: feedNetwork(url) === 'local' ? origin : null,
     items: (host.includes('quiet') ? [] : FEED_ARTICLES.slice(0, 5)).map((title, index) => ({
       title, url: `${new URL(url).origin}/posts/${index + 1}`,
       published: new Date(Date.now() - (index * 5 + 1) * 3_600_000).toISOString(),
@@ -3215,18 +3219,18 @@ const handlers: Record<string, Handler> = {
   list_sources: () => accounts.filter((account) => account.kind !== 'email').map(sourceDto),
   create_source: ({ input }) => {
     const fields = input as { name?: string; kind?: string; identity?: string; color?: string; config?: unknown;
-      allow_local_network?: boolean };
+      local_network_origin?: string | null };
     const name = String(fields.name ?? '').trim();
     const identity = String(fields.identity ?? '').trim();
     if (!name || name.length > 160) throw new Error('invalid name');
     if (!identity || identity.length > 2048) throw new Error('invalid identity');
     if (!['webhook', 'script', 'rss'].includes(String(fields.kind))) throw new Error('unsupported source kind');
+    const localOrigin = fields.kind === 'rss' ? mockConfirmedOrigin(identity, fields.local_network_origin) : null;
     if (fields.kind === 'rss') {
       // Only literal addresses are refused here; a name is checked when it is fetched.
-      const network = feedNetwork(identity);
-      const literal = !feedHost(identity).endsWith('.local');
-      if (network === 'refused') throw new Error('backend.errors.feedTargetRejected');
-      if (network === 'local' && literal && !fields.allow_local_network) throw new Error('backend.errors.feedLocalNetworkRequired');
+      const address = checkFeedAddress(identity);
+      if (address === 'rejected') throw new Error('backend.errors.feedTargetRejected');
+      if (address === 'local' && !localOrigin) throw new Error('backend.errors.feedLocalNetworkRequired');
     }
     const config = (fields.config && typeof fields.config === 'object' && !Array.isArray(fields.config) ? fields.config : {}) as Record<string, unknown>;
     const id = `src-${++sequence}`;
@@ -3237,7 +3241,7 @@ const handlers: Record<string, Handler> = {
     feedStates.set(id, {
       poll_minutes: Math.min(1440, Math.max(5, Number(config.poll_minutes ?? 30))),
       notify: Boolean(config.notify), deliver_to_inbox: Boolean(config.deliver_to_inbox),
-      local_host: fields.kind === 'rss' && fields.allow_local_network ? feedHost(identity) : null,
+      local_origin: localOrigin,
       paused: false, last_sync_at: null, last_sync_error: null, taken: 0,
     });
     if (fields.kind === 'rss') {
@@ -3249,10 +3253,14 @@ const handlers: Record<string, Handler> = {
   update_source: ({ input }) => {
     const fields = input as { id: string; name?: string | null; color?: string | null; poll_minutes?: number | null;
       notify?: boolean | null; deliver_to_inbox?: boolean | null; paused?: boolean | null;
-      allow_local_network?: boolean | null };
+      allow_local_network?: boolean | null; local_network_origin?: string | null };
     const account = accounts.find((entry) => entry.id === fields.id && entry.kind !== 'email');
     const state = feedStates.get(fields.id);
     if (!account || !state) throw new Error('source not found');
+    const granted = mockConfirmedOrigin(account.email, fields.local_network_origin);
+    if (fields.allow_local_network && account.kind === 'rss' && !granted) {
+      throw new Error('backend.errors.feedLocalNetworkRequired');
+    }
     if (fields.name != null) {
       const name = fields.name.trim();
       if (!name || name.length > 160) throw new Error('invalid name');
@@ -3262,7 +3270,9 @@ const handlers: Record<string, Handler> = {
     if (fields.poll_minutes != null) state.poll_minutes = Math.min(1440, Math.max(5, fields.poll_minutes));
     if (fields.notify != null) state.notify = fields.notify;
     if (fields.paused != null) state.paused = fields.paused;
-    if (fields.allow_local_network != null) state.local_host = fields.allow_local_network ? feedHost(account.email) : null;
+    if (fields.allow_local_network != null && account.kind === 'rss') {
+      state.local_origin = fields.allow_local_network ? granted : null;
+    }
     if (fields.deliver_to_inbox != null) {
       state.deliver_to_inbox = fields.deliver_to_inbox;
     }
@@ -3279,7 +3289,7 @@ const handlers: Record<string, Handler> = {
   },
   // Fetching on demand, like the "Fetch now" button.
   poll_source: ({ sourceId }) => mockPollFeed(String(sourceId)),
-  preview_feed: ({ url, allowLocalNetwork }) => mockFeedPreview(String(url).trim(), allowLocalNetwork === true),
+  preview_feed: ({ url, localNetworkOrigin }) => mockFeedPreview(String(url).trim(), (localNetworkOrigin ?? null) as string | null),
   export_opml: () => accounts.filter((account) => account.kind === 'rss').length,
   import_opml: ({ input }) => {
     const fields = input as { opml: string; poll_minutes?: number; notify?: boolean; deliver_to_inbox?: boolean };

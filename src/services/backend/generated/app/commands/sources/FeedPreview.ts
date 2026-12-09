@@ -11,7 +11,8 @@ export type FeedPreview = {
     title: string | null;
     items: Array<FeedPreviewItem>;
     /**
-     * The feed was read from the local network; subscribing needs to keep that permission.
+     * Set when `feed_url` is only readable with this local-network permission;
+     * subscribing passes it on.
      */
-    local_network: boolean;
+    local_network_origin: string | null;
 };

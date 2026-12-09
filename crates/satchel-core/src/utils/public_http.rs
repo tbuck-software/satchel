@@ -203,56 +203,70 @@ fn feed_network(addresses: &[SocketAddr]) -> Result<(Network, Vec<SocketAddr>), 
     Err(PublicTargetError::Rejected)
 }
 
-/// The form a feed's allowed host is stored and compared in.
-pub fn feed_host(url: &Url) -> Option<String> {
-    url.host_str().map(|host| {
-        host.trim_matches(['[', ']'])
-            .trim_end_matches('.')
-            .to_ascii_lowercase()
-    })
+/// Scheme, host and port of a feed address: what a local-network permission
+/// names. `src/utils/feedAddress.ts` has the same rules, held to one fixture.
+pub fn feed_origin(url: &Url) -> Option<String> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = url.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+    // `port()` is `None` for the scheme's own port.
+    let port = url
+        .port()
+        .map(|port| format!(":{port}"))
+        .unwrap_or_default();
+    Some(format!("{}://{host}{port}", url.scheme()))
 }
 
 /// Scheme and literal host of a feed address, without a lookup. Names are
 /// checked again, after resolution, whenever they are fetched.
+///
+/// Public targets need no permission, over plain http too: such feeds were
+/// readable before the local-network opt-in and stay so.
 pub fn check_feed_address(url: &Url) -> Result<(), PublicTargetError> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err(PublicTargetError::Rejected);
     }
-    let host = feed_host(url).ok_or(PublicTargetError::Rejected)?;
+    let host = url
+        .host_str()
+        .ok_or(PublicTargetError::Rejected)?
+        .trim_matches(['[', ']'])
+        .trim_end_matches('.');
     match host.parse::<IpAddr>() {
         Ok(ip) => match network_of(ip) {
             Network::Public => Ok(()),
             Network::Local => Err(PublicTargetError::LocalNetwork),
             Network::LinkLocalV6 | Network::Forbidden => Err(PublicTargetError::Rejected),
         },
-        Err(_) if is_localhost_name(&host) => Err(PublicTargetError::LocalNetwork),
+        Err(_) if is_localhost_name(host) => Err(PublicTargetError::LocalNetwork),
         Err(_) => Ok(()),
     }
 }
 
 /// The checks of one feed poll or preview, across its redirects and the feed a
 /// page links to. Public targets always pass. A local one passes only for the
-/// host the person allowed, and only while no public server has been asked:
+/// origin the person allowed, and only while no public server has been asked:
 /// what the internet says never leads into the local network.
 #[derive(Debug, Default)]
 pub struct FeedGuard {
-    local_host: Option<String>,
+    local_origin: Option<String>,
     asked: AtomicBool,
     asked_public: AtomicBool,
+    used_local: AtomicBool,
 }
 
 impl FeedGuard {
-    /// `local_host` is a [`feed_host`] the person allowed, if any.
-    pub fn new(local_host: Option<String>) -> Self {
+    /// `local_origin` is a [`feed_origin`] the person allowed, if any.
+    pub fn new(local_origin: Option<String>) -> Self {
         Self {
-            local_host,
+            local_origin,
             ..Self::default()
         }
     }
 
-    /// Whether every request so far stayed on the local network.
-    pub fn stayed_local(&self) -> bool {
-        self.asked.load(Ordering::SeqCst) && !self.asked_public.load(Ordering::SeqCst)
+    /// Whether the permission was needed, wherever the requests went afterwards.
+    pub fn used_local(&self) -> bool {
+        self.used_local.load(Ordering::SeqCst)
     }
 
     /// Client for one hop: http or https, any port. Redirects are off; the
@@ -270,8 +284,10 @@ impl FeedGuard {
         Ok(pinned_client(url, &addresses, timeout, false)?)
     }
 
-    /// The addresses of this hop that may be dialed.
-    fn admit(
+    /// The addresses of this hop that may be dialed. Public for tests that
+    /// cannot resolve a public name.
+    #[doc(hidden)]
+    pub fn admit(
         &self,
         url: &Url,
         addresses: &[SocketAddr],
@@ -282,9 +298,12 @@ impl FeedGuard {
             self.asked_public.store(true, Ordering::SeqCst);
             return Ok(addresses);
         }
-        let allowed = self.local_host.is_some()
-            && self.local_host == feed_host(url)
+        let allowed = self.local_origin.is_some()
+            && self.local_origin == feed_origin(url)
             && !self.asked_public.load(Ordering::SeqCst);
+        if allowed {
+            self.used_local.store(true, Ordering::SeqCst);
+        }
         match (allowed, first) {
             (true, _) => Ok(addresses),
             // The address the person typed: they can be asked about it.
@@ -468,12 +487,12 @@ mod tests {
 
     const PUBLIC: &str = "93.184.215.14";
 
-    fn allowing(host: &str) -> FeedGuard {
-        FeedGuard::new(Some(host.into()))
+    fn allowing(origin: &str) -> FeedGuard {
+        FeedGuard::new(Some(origin.into()))
     }
 
     #[test]
-    fn an_allowed_host_may_be_on_the_local_network() {
+    fn an_allowed_origin_may_be_on_the_local_network() {
         for ip in [
             "192.168.1.5",
             "10.0.0.2",
@@ -485,7 +504,7 @@ mod tests {
             "::ffff:192.168.1.5",
         ] {
             assert!(
-                allowing("nas.lan")
+                allowing("http://nas.lan")
                     .admit(&url("http://nas.lan/feed"), &answers(&[ip]))
                     .is_ok(),
                 "{ip}"
@@ -496,8 +515,8 @@ mod tests {
                 "{ip} without the opt-in"
             );
         }
-        // The permission names one host.
-        assert!(allowing("other.lan")
+        // The permission names one origin.
+        assert!(allowing("http://other.lan")
             .admit(&url("http://nas.lan/feed"), &answers(&["192.168.1.5"]))
             .is_err());
     }
@@ -520,20 +539,20 @@ mod tests {
             "224.0.0.1",
         ] {
             assert_eq!(
-                allowing("nas.lan").admit(&url("http://nas.lan/"), &answers(&[ip])),
+                allowing("http://nas.lan").admit(&url("http://nas.lan/"), &answers(&[ip])),
                 Err(PublicTargetError::Rejected),
                 "{ip}"
             );
         }
         assert_eq!(
-            allowing("169.254.169.254").admit(
+            allowing("http://169.254.169.254").admit(
                 &url("http://169.254.169.254/"),
                 &answers(&["169.254.169.254"])
             ),
             Err(PublicTargetError::Rejected)
         );
         // One metadata answer spoils the set.
-        assert!(allowing("nas.lan")
+        assert!(allowing("http://nas.lan")
             .admit(
                 &url("http://nas.lan/"),
                 &answers(&["192.168.1.5", "169.254.169.254"])
@@ -544,11 +563,11 @@ mod tests {
     #[test]
     fn mixed_public_and_local_answers_are_refused_and_link_local_v6_is_skipped() {
         let nas = url("http://nas.local/");
-        assert!(allowing("nas.local")
+        assert!(allowing("http://nas.local")
             .admit(&nas, &answers(&[PUBLIC, "192.168.1.5"]))
             .is_err());
         assert_eq!(
-            allowing("nas.local").admit(&nas, &answers(&["fe80::1", "192.168.1.5"])),
+            allowing("http://nas.local").admit(&nas, &answers(&["fe80::1", "192.168.1.5"])),
             Ok(answers(&["192.168.1.5"]))
         );
     }
@@ -556,7 +575,7 @@ mod tests {
     #[test]
     fn a_public_server_never_leads_into_the_local_network() {
         // Redirect or discovered link from a public feed, opted in or not.
-        for guard in [FeedGuard::default(), allowing("nas.lan")] {
+        for guard in [FeedGuard::default(), allowing("http://nas.lan")] {
             guard
                 .admit(&url("http://blog.example/"), &answers(&[PUBLIC]))
                 .unwrap();
@@ -569,53 +588,61 @@ mod tests {
             }
         }
         // The same name rebinding between hops: public first, local afterwards.
-        let guard = allowing("feed.example");
+        let guard = allowing("http://feed.example");
         let feed = url("http://feed.example/");
         guard.admit(&feed, &answers(&[PUBLIC])).unwrap();
         assert!(guard.admit(&feed, &answers(&["127.0.0.1"])).is_err());
-        assert!(!guard.stayed_local());
+        assert!(!guard.used_local());
     }
 
     #[test]
-    fn a_local_feed_redirects_only_within_its_own_host() {
-        let guard = allowing("nas.lan");
+    fn a_local_feed_redirects_only_within_its_own_origin() {
+        let guard = allowing("http://nas.lan");
         let local = answers(&["192.168.1.5"]);
         guard.admit(&url("http://nas.lan/feed"), &local).unwrap();
-        assert!(guard.admit(&url("https://NAS.lan./feed"), &local).is_ok());
-        assert!(guard.stayed_local());
-        assert_eq!(
-            guard.admit(&url("http://router.lan/"), &answers(&["192.168.1.1"])),
-            Err(PublicTargetError::Rejected)
-        );
-        // Leaving the network is fine; coming back is not.
+        for same in ["http://NAS.lan./moved", "http://nas.lan:80/feed?page=2"] {
+            assert!(guard.admit(&url(same), &local).is_ok(), "{same}");
+        }
+        for other in [
+            "http://nas.lan:8080/admin",
+            "https://nas.lan/feed",
+            "https://nas.lan:80/feed",
+            "http://router.lan/",
+        ] {
+            assert_eq!(
+                guard.admit(&url(other), &local),
+                Err(PublicTargetError::Rejected),
+                "{other}"
+            );
+        }
+        // Leaving the network is fine; coming back is not. The permission was
+        // still needed for the address that was typed.
         guard
             .admit(&url("http://blog.example/"), &answers(&[PUBLIC]))
             .unwrap();
         assert!(guard.admit(&url("http://nas.lan/feed"), &local).is_err());
+        assert!(guard.used_local());
     }
 
     #[test]
-    fn literal_feed_addresses_are_sorted_without_a_lookup() {
-        for (target, expected) in [
-            ("http://example.com/feed", Ok(())),
-            ("https://93.184.215.14/feed", Ok(())),
-            (
-                "http://192.168.1.5/feed",
-                Err(PublicTargetError::LocalNetwork),
-            ),
-            (
-                "http://[::1]:8080/feed",
-                Err(PublicTargetError::LocalNetwork),
-            ),
-            (
-                "http://localhost./feed",
-                Err(PublicTargetError::LocalNetwork),
-            ),
-            ("http://169.254.169.254/", Err(PublicTargetError::Rejected)),
-            ("http://[fd00:ec2::254]/", Err(PublicTargetError::Rejected)),
-            ("ftp://192.168.1.5/feed", Err(PublicTargetError::Rejected)),
-        ] {
-            assert_eq!(check_feed_address(&url(target)), expected, "{target}");
+    fn feed_addresses_match_the_fixture_the_frontend_uses() {
+        let cases: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../../tests/fixtures/feed_addresses.json")).unwrap();
+        assert!(cases.len() > 30);
+        for case in cases {
+            let target = case["url"].as_str().unwrap();
+            let parsed = Url::parse(target).ok();
+            let address = match parsed.as_ref().map(check_feed_address) {
+                Some(Ok(())) => "public",
+                Some(Err(PublicTargetError::LocalNetwork)) => "local",
+                _ => "rejected",
+            };
+            assert_eq!(case["address"], address, "{target}");
+            assert_eq!(
+                case["origin"].as_str(),
+                parsed.as_ref().and_then(feed_origin).as_deref(),
+                "{target}"
+            );
         }
     }
 

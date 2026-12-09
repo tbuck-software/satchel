@@ -50,9 +50,10 @@ Feeds are fetched by Satchel itself, directly from the address you subscribed
 to; that server sees your IP address and the feed address. Feed notifications
 are off until you switch them on per feed. A feed on your local network or this
 device is read only after you allow it for that feed; the permission covers that
-one host name and is not taken from an imported settings file. A public server
-can never redirect Satchel into your network, and cloud metadata and link-local
-addresses are refused in every case.
+one server and port (scheme, host name and port), and importing settings never
+brings or keeps it. A public feed needs no permission, over unencrypted http
+too. It can never redirect Satchel into your network, and cloud metadata and
+link-local addresses are refused in every case.
 
 Webhooks are outbound only and sent only to addresses you add. A request is a
 JSON POST carrying event metadata: for a new message the event name, account,
