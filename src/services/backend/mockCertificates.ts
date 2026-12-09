@@ -138,3 +138,52 @@ export function mockConnectAccount(accountId: string): void {
     mockHandshake(`account:${accountId}`, server);
   }
 }
+
+type Override = { host: string; port: number; security?: string | null } | null | undefined;
+interface DiscoveryInput {
+  email: string;
+  password?: string;
+  protocol?: string | null;
+  imap?: Override;
+  pop3?: Override;
+  smtp?: Override;
+  setup_id?: string | null;
+}
+
+/**
+ * The discovery command as the backend answers it: the incoming server is
+ * checked first (a local one may refuse with a certificate to confirm), the
+ * outgoing one next (its refusal rides along as `smtp_certificate`). A local
+ * incoming server never gets guessed outgoing hosts.
+ */
+export function mockDiscoverAccount(input: DiscoveryInput) {
+  const domain = input.email.split('@')[1] ?? '';
+  const incoming: Protocol = input.protocol === 'pop3' ? 'pop3' : 'imap';
+  const typed = incoming === 'pop3' ? input.pop3 : input.imap;
+  const server = typed ?? { host: `${incoming === 'pop3' ? 'pop' : 'imap'}.${domain}`, port: incoming === 'pop3' ? 995 : 993 };
+  const local = isLoopback(server.host);
+  const outgoing = input.smtp ?? (local ? { host: server.host, port: 1025 } : { host: `smtp.${domain}`, port: 587 });
+  const owner = input.setup_id ? `setup:${input.setup_id}` : null;
+
+  mockHandshake(owner, { protocol: incoming, host: server.host, port: server.port });
+  let smtpCertificate: string | null = null;
+  try {
+    mockHandshake(owner, { protocol: 'smtp', host: outgoing.host, port: outgoing.port });
+  } catch (refusal) {
+    smtpCertificate = JSON.stringify(refusal);
+  }
+  const block = (target: { host: string; port: number }) => ({ host: target.host, port: target.port, tls: true, username: input.email, password: input.password ?? '' });
+  const smtpFound = smtpCertificate === null;
+  const service = (kind: string, target: { host: string; port: number }, connected: boolean) => ({
+    kind, status: connected ? 'connected' : 'needs_input', label: `onboarding.services.${kind}`,
+    host: target.host, port: target.port, security: null, collections: null,
+  });
+  return {
+    ready: smtpFound,
+    username: input.email,
+    config: { [incoming]: block(server), ...(smtpFound ? { smtp: { ...block(outgoing), from_address: input.email } } : {}) },
+    warnings: [],
+    smtp_certificate: smtpCertificate,
+    services: [service('mail', server, true), service('smtp', outgoing, smtpFound)],
+  };
+}

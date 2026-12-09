@@ -53,6 +53,7 @@ import {
   mockAdoptCertificatePins,
   mockConnectAccount,
   mockDiscardCertificateSetup,
+  mockDiscoverAccount,
   mockHandshake,
   mockListCertificatePins,
   mockMailServers,
@@ -2143,12 +2144,16 @@ const handlers: Record<string, Handler> = {
   /* --- accounts ------------------------------------------------------- */
   list_accounts: () => accounts.map(accountDto),
   add_account: ({ input }) => {
-    const next = input as { display_name: string; label: string | null; email: string; provider: Account['provider'] };
+    const next = input as {
+      display_name: string; label: string | null; email: string; provider: Account['provider'];
+      config?: Record<string, unknown>; setup_id?: string | null;
+    };
     const account: Account = {
       id: nextId('acc'), displayName: next.label ?? next.display_name, label: next.label,
       senderName: next.display_name, email: next.email, provider: next.provider, kind: 'email', color: '#4cd68a',
     };
     accounts.push(account);
+    mockAdoptCertificatePins(next.setup_id, account.id, mockMailServers(next.config ?? {}));
     return accountDto(account);
   },
   deactivate_account: ({ accountId }) => {
@@ -2167,16 +2172,7 @@ const handlers: Record<string, Handler> = {
     const step = permissionSteps.get(String(payload.state));
     if (step && step.account_id === payload.accountId) permissionSteps.delete(step.state);
   },
-  discover_account: ({ input }) => {
-    const { email } = input as { email: string };
-    const domain = email.split('@')[1] ?? '';
-    return {
-      ready: true, username: email, config: {}, warnings: [],
-      services: [['mail', `imap.${domain}`, 993], ['smtp', `smtp.${domain}`, 587]].map(([kind, host, port]) => ({
-        kind, status: 'connected', label: `onboarding.services.${kind}`, host, port, security: null, collections: null,
-      })),
-    };
-  },
+  discover_account: ({ input }) => mockDiscoverAccount(input as Parameters<typeof mockDiscoverAccount>[0]),
   upsert_signature: ({ input }) => {
     const next = input as Omit<BackendSignature, 'id' | 'assets' | 'is_default'> & { id: string | null; is_default: boolean };
     const signature: BackendSignature = { ...next, id: next.id ?? nextId('sig'), assets: [],
@@ -2270,15 +2266,6 @@ const handlers: Record<string, Handler> = {
       mockHandshake(input.setup_id ? `setup:${input.setup_id}` : null, server);
     }
     return { ok: true, folders: 3, folder_sample: ['INBOX', 'Sent', 'Archive'] };
-  },
-  add_account: ({ input: raw }) => {
-    const input = raw as {
-      display_name: string; email: string; provider: Account['provider']; config?: Record<string, unknown>; setup_id?: string | null;
-    };
-    const id = `acc-added-${accounts.length + 1}`;
-    accounts.push({ ...accounts[0]!, id, displayName: input.display_name, email: input.email, provider: input.provider });
-    mockAdoptCertificatePins(input.setup_id, id, mockMailServers(input.config ?? {}));
-    return accountDto(accounts.at(-1)!);
   },
   // Keyed by kind (and "pop3"), like `capabilities_for`: feeds read and triage locally only.
   get_source_capabilities: () => {
