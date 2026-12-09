@@ -62,6 +62,7 @@ const COMMANDS: &[&str] = &[
     "message_eml_attachments",
     "search_message_hits",
     "server_search",
+    "cancel_server_search",
     "fetch_server_search_hit",
     "send_message",
     "list_contacts",

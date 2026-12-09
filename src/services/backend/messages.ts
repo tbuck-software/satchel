@@ -177,10 +177,16 @@ export async function backendFetchServerSearchHit(input: {
 export async function backendServerSearch(input: {
   accountId: string;
   query: string;
+  /** Names the search for `backendCancelServerSearch`. */
+  searchId: string;
 }): Promise<BackendServerSearchResult> {
   return invoke<BackendServerSearchResult>('server_search', {
-    input: { account_id: input.accountId, query: input.query },
+    input: { account_id: input.accountId, query: input.query, search_id: input.searchId },
   });
+}
+
+export async function backendCancelServerSearch(searchId: string): Promise<void> {
+  return invoke<void>('cancel_server_search', { searchId });
 }
 
 

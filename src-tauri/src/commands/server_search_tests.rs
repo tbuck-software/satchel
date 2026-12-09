@@ -572,6 +572,7 @@ async fn conditions_the_provider_cannot_check_are_reported_without_a_request() {
         &ServerSearchInput {
             account_id: "acc-1".into(),
             query: "is:read list:dev invoice".into(),
+            search_id: "s-1".into(),
         },
     )
     .await
@@ -582,9 +583,11 @@ async fn conditions_the_provider_cannot_check_are_reported_without_a_request() {
 
 type SeenPaths = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
 
-/// A Gmail API answering each request path with `respond`. Returns its base
-/// URL and the paths it saw.
-async fn fake_gmail(respond: impl Fn(&str) -> String + Send + 'static) -> (String, SeenPaths) {
+/// A Gmail API answering each request path with `respond`'s status and body.
+/// Returns its base URL and the paths it saw.
+async fn fake_gmail(
+    respond: impl Fn(&str) -> (u16, String) + Send + 'static,
+) -> (String, SeenPaths) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -604,10 +607,10 @@ async fn fake_gmail(respond: impl Fn(&str) -> String + Send + 'static) -> (Strin
             }
             let request = String::from_utf8_lossy(&request).into_owned();
             let path = request.split(' ').nth(1).unwrap_or_default().to_string();
-            let body = respond(&path);
+            let (status, body) = respond(&path);
             log.lock().unwrap().push(path);
             let response = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
             );
             stream.write_all(response.as_bytes()).await.unwrap();
@@ -618,40 +621,71 @@ async fn fake_gmail(respond: impl Fn(&str) -> String + Send + 'static) -> (Strin
 
 const LABELS: &str = r#"{"labels":[{"id":"Label_7","name":"Satchel/Done"},{"id":"Label_9","name":"Satchel/Snoozed"}]}"#;
 
-fn listing(ids: &[String], next: Option<&str>) -> String {
+fn ok(body: impl Into<String>) -> (u16, String) {
+    (200, body.into())
+}
+
+fn listing(ids: &[String], next: Option<&str>) -> (u16, String) {
     let messages: Vec<_> = ids
         .iter()
         .map(|id| serde_json::json!({ "id": id }))
         .collect();
-    serde_json::json!({ "messages": messages, "nextPageToken": next }).to_string()
+    ok(serde_json::json!({ "messages": messages, "nextPageToken": next }).to_string())
 }
 
-fn hit_ids(hits: Vec<crate::commands::server_search::ServerSearchHit>) -> Vec<String> {
-    hits.into_iter().map(|h| h.remote_id).collect()
+/// A search against the fake API. The token keys the quota pacer, so each
+/// test uses its own.
+async fn search(
+    base: &str,
+    token: &str,
+    requests: &[satchel_core::db::messages::RemoteRequest],
+) -> Result<(Vec<String>, Vec<String>), String> {
+    use crate::commands::server_search::GmailSearch;
+
+    let provider = crate::providers::gmail::GmailProvider::from_account_config(
+        &crate::commands::accounts::AccountConfig::default(),
+    );
+    let gmail = GmailSearch {
+        provider: &provider,
+        token,
+        api_base: base,
+    };
+    let (hits, left_local) = gmail.run(requests).await?;
+    Ok((hits.into_iter().map(|h| h.remote_id).collect(), left_local))
+}
+
+fn label_request(
+    labels: &[&'static str],
+    excluded_labels: &[&'static str],
+) -> satchel_core::db::messages::RemoteRequest {
+    satchel_core::db::messages::RemoteRequest {
+        query: String::new(),
+        labels: labels.to_vec(),
+        excluded_labels: excluded_labels.to_vec(),
+    }
+}
+
+fn count(seen: &SeenPaths, prefix: &str) -> usize {
+    let seen = seen.lock().unwrap();
+    seen.iter().filter(|path| path.starts_with(prefix)).count()
 }
 
 #[tokio::test]
 async fn gmail_workflow_conditions_use_label_ids() {
-    use crate::commands::server_search::gmail_search;
-    use satchel_core::db::messages::RemoteRequest;
-
     let (base, seen) = fake_gmail(|path| {
         if path.starts_with("/labels") {
-            r#"{"labels":[{"id":"Label_7","name":"Satchel/Done"}]}"#.into()
+            ok(r#"{"labels":[{"id":"Label_7","name":"Satchel/Done"}]}"#)
         } else if path.starts_with("/messages?") {
             listing(&["done".into()], None)
         } else {
-            "{}".into()
+            ok("{}")
         }
     })
     .await;
 
-    let required = RemoteRequest {
-        query: "invoice".into(),
-        labels: vec!["Satchel/Done"],
-        excluded_labels: vec![],
-    };
-    gmail_search(&base, "token", &[required]).await.unwrap();
+    let mut required = label_request(&["Satchel/Done"], &[]);
+    required.query = "invoice".into();
+    search(&base, "labels", &[required]).await.unwrap();
     let list = seen
         .lock()
         .unwrap()
@@ -664,94 +698,210 @@ async fn gmail_workflow_conditions_use_label_ids() {
 
     // No mail carries a label the mailbox does not have.
     seen.lock().unwrap().clear();
-    let missing = RemoteRequest {
-        labels: vec!["Satchel/Snoozed"],
-        ..Default::default()
-    };
-    assert!(gmail_search(&base, "token", &[missing])
-        .await
-        .unwrap()
-        .is_empty());
+    let missing = label_request(&["Satchel/Snoozed"], &[]);
+    let found = search(&base, "labels", &[missing]).await.unwrap();
+    assert_eq!(found, (vec![], vec![]));
     assert_eq!(seen.lock().unwrap().as_slice(), ["/labels"]);
 }
 
 #[tokio::test]
 async fn gmail_exclusions_page_until_a_match_is_found() {
-    use crate::commands::server_search::gmail_search;
-    use satchel_core::db::messages::RemoteRequest;
-
     // Every candidate of page one is Done, one of them only on page two of the
     // Done listing. The open message is on candidate page two.
     let (base, seen) = fake_gmail(|path| {
-        let second = path.contains("pageToken=");
+        let done = path.contains("labelIds=Label_7");
         if path.starts_with("/labels") {
-            LABELS.into()
-        } else if path.starts_with("/messages?") && path.contains("labelIds=Label_7") {
-            if second {
-                listing(&["done-2".into()], None)
-            } else {
-                listing(&["done-1".into()], Some("d2"))
-            }
-        } else if path.starts_with("/messages?") {
-            if second {
-                listing(&["open".into()], None)
-            } else {
-                listing(&["done-1".into(), "done-2".into()], Some("c2"))
-            }
+            ok(LABELS)
+        } else if !path.starts_with("/messages?") {
+            ok("{}")
+        } else if done && path.contains("pageToken=d2") {
+            listing(&["done-2".into()], None)
+        } else if done {
+            listing(&["done-1".into()], Some("d2"))
+        } else if path.contains("pageToken=c2") {
+            listing(&["open".into()], None)
         } else {
-            "{}".into()
+            listing(&["done-1".into(), "done-2".into()], Some("c2"))
         }
     })
     .await;
 
-    let excluded = RemoteRequest {
-        excluded_labels: vec!["Satchel/Done"],
-        ..Default::default()
+    let excluded = label_request(&[], &["Satchel/Done"]);
+    let found = search(&base, "pages", &[excluded]).await.unwrap();
+    assert_eq!(found, (vec!["open".to_string()], vec![]));
+    let seen = seen.lock().unwrap();
+    // Each listing followed its own token.
+    let token_of = |done: bool| {
+        seen.iter()
+            .filter(|path| path.starts_with("/messages?"))
+            .filter(|path| path.contains("labelIds=Label_7") == done)
+            .filter_map(|path| path.split("pageToken=").nth(1))
+            .collect::<Vec<_>>()
     };
-    let hits = gmail_search(&base, "token", &[excluded]).await.unwrap();
-    assert_eq!(hit_ids(hits), ["open"]);
+    assert_eq!(token_of(true), ["d2"]);
+    assert_eq!(token_of(false), ["c2"]);
     // Excluded messages are not even fetched.
-    assert!(!seen
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|path| path.starts_with("/messages/done")));
+    assert!(!seen.iter().any(|path| path.starts_with("/messages/done")));
 }
 
 #[tokio::test]
 async fn gmail_alternatives_share_one_limit() {
-    use crate::commands::server_search::gmail_search;
-    use satchel_core::db::messages::RemoteRequest;
-
     let (base, seen) = fake_gmail(|path| {
         let page = |prefix: &str| {
             let ids: Vec<String> = (0..30).map(|n| format!("{prefix}-{n}")).collect();
             listing(&ids, None)
         };
         if path.starts_with("/labels") {
-            LABELS.into()
-        } else if path.starts_with("/messages?") && path.contains("labelIds=Label_7") {
+            ok(LABELS)
+        } else if !path.starts_with("/messages?") {
+            ok("{}")
+        } else if path.contains("labelIds=Label_7") {
             page("done")
-        } else if path.starts_with("/messages?") {
-            page("snoozed")
         } else {
-            "{}".into()
+            page("snoozed")
         }
     })
     .await;
 
-    let requests = ["Satchel/Done", "Satchel/Snoozed"].map(|label| RemoteRequest {
-        labels: vec![label],
-        ..Default::default()
-    });
-    let ids = hit_ids(gmail_search(&base, "token", &requests).await.unwrap());
+    let requests = [
+        label_request(&["Satchel/Done"], &[]),
+        label_request(&["Satchel/Snoozed"], &[]),
+    ];
+    let (ids, _) = search(&base, "limit", &requests).await.unwrap();
     assert_eq!(ids.len(), 30);
     assert_eq!(ids.iter().filter(|id| id.starts_with("done-")).count(), 15);
-    let fetched = seen
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|path| path.starts_with("/messages/"))
-        .count();
-    assert_eq!(fetched, 30);
+    assert_eq!(count(&seen, "/messages/"), 30);
+}
+
+#[tokio::test]
+async fn gmail_leaves_an_unfinished_exclusion_to_the_local_search() {
+    // The Done listing never ends.
+    let (base, seen) = fake_gmail(|path| {
+        if path.starts_with("/labels") {
+            ok(LABELS)
+        } else if !path.starts_with("/messages?") {
+            ok("{}")
+        } else if path.contains("labelIds=Label_7") {
+            listing(&["done".into()], Some("more"))
+        } else {
+            listing(&["snoozed".into()], None)
+        }
+    })
+    .await;
+
+    // The exclusion comes first in the query and still goes last.
+    let requests = [
+        label_request(&[], &["Satchel/Done"]),
+        label_request(&["Satchel/Snoozed"], &[]),
+    ];
+    let found = search(&base, "budget", &requests).await.unwrap();
+    assert_eq!(
+        found,
+        (vec!["snoozed".to_string()], vec!["-is:done".to_string()])
+    );
+    // One budget for both, and no candidates read against half a Done set.
+    assert_eq!(count(&seen, "/messages?"), 9);
+    assert_eq!(count(&seen, "/messages/"), 1);
+}
+
+#[tokio::test]
+async fn gmail_reports_candidates_cut_off_by_the_page_budget() {
+    let (base, seen) = fake_gmail(|path| {
+        if path.starts_with("/labels") {
+            ok(LABELS)
+        } else if path.contains("labelIds=Label_7") {
+            listing(&["done".into()], None)
+        } else {
+            listing(&["done".into()], Some("more"))
+        }
+    })
+    .await;
+
+    let excluded = label_request(&[], &["Satchel/Done"]);
+    let found = search(&base, "candidates", &[excluded]).await.unwrap();
+    assert_eq!(found, (vec![], vec!["-is:done".to_string()]));
+    assert_eq!(count(&seen, "/messages?"), 10);
+}
+
+#[tokio::test]
+async fn gmail_skips_only_vanished_messages() {
+    let (base, _) = fake_gmail(|path| {
+        if path.starts_with("/messages?") {
+            listing(&["gone".into(), "here".into()], None)
+        } else if path.starts_with("/messages/gone") {
+            (404, "{}".into())
+        } else {
+            ok("{}")
+        }
+    })
+    .await;
+    let plain = label_request(&[], &[]);
+    let (ids, _) = search(&base, "vanished", std::slice::from_ref(&plain))
+        .await
+        .unwrap();
+    assert_eq!(ids, ["here"]);
+
+    let (base, _) = fake_gmail(|path| {
+        if path.starts_with("/messages?") {
+            listing(&["here".into()], None)
+        } else {
+            (503, "{}".into())
+        }
+    })
+    .await;
+    let error = search(&base, "unavailable", &[plain]).await.unwrap_err();
+    assert!(error.contains("503"), "{error}");
+}
+
+#[tokio::test]
+async fn gmail_search_obeys_the_account_pacer() {
+    let (base, seen) = fake_gmail(|path| {
+        if path.starts_with("/messages?") {
+            listing(&["here".into()], None)
+        } else {
+            (429, "Retry after 2099-01-01T00:00:00Z".into())
+        }
+    })
+    .await;
+    let plain = label_request(&[], &[]);
+    search(&base, "throttled", std::slice::from_ref(&plain))
+        .await
+        .unwrap_err();
+    // The block it earned stops the next search before any request.
+    seen.lock().unwrap().clear();
+    search(&base, "throttled", &[plain]).await.unwrap_err();
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_cancelled_or_overdue_search_drops_its_requests() {
+    use crate::commands::server_search::{bounded, cancel_server_search};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    // The future holds `alive`; it is gone once the search was dropped.
+    let alive = Arc::new(());
+    let pending = |alive: Arc<()>| async move {
+        let _alive = alive;
+        std::future::pending::<Result<Vec<String>, String>>().await
+    };
+    let running = tokio::spawn(bounded(
+        "superseded",
+        Duration::from_secs(60),
+        pending(alive.clone()),
+    ));
+    tokio::task::yield_now().await;
+    cancel_server_search("superseded".into());
+    let result = tokio::time::timeout(Duration::from_secs(5), running).await;
+    assert_eq!(result.unwrap().unwrap(), Ok(vec![]));
+    assert_eq!(Arc::strong_count(&alive), 1);
+
+    // A cancel that overtakes its search still applies.
+    cancel_server_search("early".into());
+    let early = bounded("early", Duration::from_secs(60), pending(alive.clone())).await;
+    assert_eq!(early, Ok(vec![]));
+
+    let late = bounded("slow", Duration::from_millis(10), pending(alive.clone())).await;
+    assert!(late.unwrap_err().contains("deadline"));
+    assert_eq!(Arc::strong_count(&alive), 1);
 }

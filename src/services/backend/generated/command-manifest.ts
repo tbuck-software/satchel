@@ -241,6 +241,17 @@ export default {
             "kind": "object",
             "fields": {}
         },
+        "cancel_server_search": {
+            "kind": "object",
+            "fields": {
+                "searchId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "check_app_update": {
             "kind": "object",
             "fields": {}
@@ -5361,6 +5372,12 @@ export default {
                     }
                 },
                 "query": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "search_id": {
                     "required": true,
                     "shape": {
                         "kind": "value"

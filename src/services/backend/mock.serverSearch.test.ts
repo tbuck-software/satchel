@@ -13,7 +13,7 @@ beforeEach(async () => {
 
 it('keeps evicted-body hits openable, deduplicates cached matches and scopes provider IDs by account', async () => {
   const search = (account_id: string, query = 'needle') =>
-    sendCommand<BackendServerSearchResult>('server_search', { input: { account_id, query } }).then(result => result.hits);
+    sendCommand<BackendServerSearchResult>('server_search', { input: { account_id, query, search_id: 's' } }).then(result => result.hits);
   expect(await search('acc-work')).toHaveLength(2);
   expect(await search('acc-server-other')).toHaveLength(2);
   const opened = await sendCommand<FetchedServerHit>('fetch_server_search_hit', { input: { account_id: 'acc-work', remote_id: 'shared-remote' } });
@@ -32,7 +32,7 @@ it('keeps evicted-body hits openable, deduplicates cached matches and scopes pro
 
 it('runs provider search through the same query language, per account', async () => {
   const search = (account_id: string, query: string) =>
-    sendCommand<BackendServerSearchResult>('server_search', { input: { account_id, query } }).then(result => result.hits.length);
+    sendCommand<BackendServerSearchResult>('server_search', { input: { account_id, query, search_id: 's' } }).then(result => result.hits.length);
   // Words are matched one by one, not as one literal string.
   expect(await search('acc-work', 'needle server')).toBe(2);
   expect(await search('acc-work', 'server needle')).toBe(2);
@@ -52,7 +52,7 @@ it('runs provider search through the same query language, per account', async ()
 
 it('asks no provider for what it cannot state or what dropped a condition', async () => {
   const search = (account_id: string, query: string) =>
-    sendCommand<BackendServerSearchResult>('server_search', { input: { account_id, query } }).then(result => result.hits.length);
+    sendCommand<BackendServerSearchResult>('server_search', { input: { account_id, query, search_id: 's' } }).then(result => result.hits.length);
   // Graph cannot check read state: both alternatives drop, nothing is asked.
   expect(await search('acc-server-other', 'needle (is:read OR is:unread)')).toBe(0);
   // A negated group the expander drops must not widen into plain `needle`.
@@ -65,7 +65,7 @@ it('asks no provider for what it cannot state or what dropped a condition', asyn
 
 it('names what the provider cannot check', async () => {
   const search = (account_id: string, query: string) =>
-    sendCommand<BackendServerSearchResult>('server_search', { input: { account_id, query } });
+    sendCommand<BackendServerSearchResult>('server_search', { input: { account_id, query, search_id: 's' } });
   expect(await search('acc-server-other', 'needle is:read')).toEqual({ hits: [], unsupported: ['is:read'] });
   const partly = await search('acc-server-other', '(needle is:read) OR needle');
   expect(partly.hits).toHaveLength(2);
@@ -76,7 +76,7 @@ it('names what the provider cannot check', async () => {
 it('decides eligibility before the simulated network failure', async () => {
   window.history.replaceState({}, '', '/?mockServerSearch=1&mockServerSearchFailure=acc-server-other');
   const search = (query: string) =>
-    sendCommand<BackendServerSearchResult>('server_search', { input: { account_id: 'acc-server-other', query } }).then(result => result.hits);
+    sendCommand<BackendServerSearchResult>('server_search', { input: { account_id: 'acc-server-other', query, search_id: 's' } }).then(result => result.hits);
   expect(await search('needle account:nowhere')).toEqual([]);
   expect(await search('needle (is:read OR is:unread)')).toEqual([]);
   await expect(search('needle')).rejects.toThrow('network is unreachable');
@@ -85,12 +85,12 @@ it('decides eligibility before the simulated network failure', async () => {
 it('can fail one provider account while the other still returns results', async () => {
   window.history.replaceState({}, '', '/?mockServerSearch=1&mockServerSearchFailure=acc-server-other');
   const responses = await Promise.allSettled(['acc-work', 'acc-server-other'].map(account_id =>
-    sendCommand<BackendServerSearchResult>('server_search', { input: { account_id, query: 'needle' } }),
+    sendCommand<BackendServerSearchResult>('server_search', { input: { account_id, query: 'needle', search_id: 's' } }),
   ));
   expect(responses[0]).toMatchObject({ status: 'fulfilled', value: { hits: expect.any(Array) } });
   expect(responses[1]).toMatchObject({ status: 'rejected' });
   window.history.replaceState({}, '', '/?mockServerSearch=1');
-  expect(await sendCommand('server_search', { input: { account_id: 'acc-server-other', query: 'needle' } }))
+  expect(await sendCommand('server_search', { input: { account_id: 'acc-server-other', query: 'needle', search_id: 's' } }))
     .toMatchObject({ hits: { length: 2 } });
 });
 

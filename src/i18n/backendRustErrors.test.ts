@@ -42,6 +42,8 @@ const INFALLIBLE_COMMANDS = new Map<string, string>([
   // Sets a flag the running import reads between messages. Whether an import
   // is running at all is not this command's business to report.
   ['cancel_import', '()'],
+  // Records an id; a search that already ended has nothing to report.
+  ['cancel_server_search', '()'],
   // Only removes the authenticated caller from a pending shutdown round.
   ['acknowledge_draft_flush', '()'],
   ['get_source_capabilities', 'std::collections::HashMap<String, SourceCapabilities>'],

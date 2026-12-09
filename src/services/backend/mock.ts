@@ -2666,6 +2666,8 @@ const handlers: Record<string, Handler> = {
     }));
     return { hits, unsupported };
   },
+  // The mock answers at once, so there is never a search left to stop.
+  cancel_server_search: () => undefined,
   fetch_server_search_hit: (payload) => {
     const request = input(payload);
     const entry = serverMessages.find(entry => entry.accountId === request.account_id && entry.remoteId === request.remote_id);

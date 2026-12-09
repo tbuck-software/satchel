@@ -1,5 +1,6 @@
-import { computed, ref, watch, type Ref } from 'vue';
+import { computed, getCurrentScope, onScopeDispose, ref, watch, type Ref } from 'vue';
 import {
+  backendCancelServerSearch,
   backendFetchServerSearchHit,
   backendServerSearch,
   backendCommandsAvailable,
@@ -80,7 +81,19 @@ export function useServerSearch(options: {
   // repopulate a fresh query or clear a newer fetch guard.
   let requestId = 0;
   let failedAccountIds = new Set<string>();
+  /** The backend's name for the running search, empty when none is. */
+  let runningSearchId = '';
+  /** Stops the backend's requests, not only our interest in them. */
+  function cancelRunning() {
+    if (!runningSearchId) return;
+    // A failed cancel only means the search runs into its own deadline.
+    void backendCancelServerSearch(runningSearchId).catch(() => {});
+    runningSearchId = '';
+  }
+  if (getCurrentScope()) onScopeDispose(cancelRunning);
+
   function reset() {
+    cancelRunning();
     requestId += 1;
     failedAccountIds.clear();
     serverHits.value = [];
@@ -107,23 +120,24 @@ export function useServerSearch(options: {
     );
     serverLoading.value = true;
     serverError.value = '';
+    const searchId = crypto.randomUUID();
+    runningSearchId = searchId;
     try {
-      const responses = await Promise.allSettled(
-        requestedAccounts.map(account => backendServerSearch({ accountId: account.id, query: raw })),
-      );
-      if (!isCurrentRequest()) return;
       const failures: Array<{ accountId: string; reason: unknown }> = [];
-      responses.forEach((response, index) => {
-        const account = requestedAccounts[index]!;
-        if (response.status === 'fulfilled') {
+      // Each account shows as it answers; a slow one holds nothing back.
+      await Promise.all(requestedAccounts.map(async (account) => {
+        try {
+          const result = await backendServerSearch({ accountId: account.id, query: raw, searchId });
+          if (!isCurrentRequest()) return;
           serverHits.value = serverHits.value.filter(entry => entry.accountId !== account.id)
-            .concat(response.value.hits.map(hit => ({ accountId: account.id, hit })));
-          unsupported.value = { ...unsupported.value, [account.id]: response.value.unsupported };
+            .concat(result.hits.map(hit => ({ accountId: account.id, hit })));
+          unsupported.value = { ...unsupported.value, [account.id]: result.unsupported };
           serverQueried.value = true;
-        } else {
-          failures.push({ accountId: account.id, reason: response.reason });
+        } catch (reason) {
+          failures.push({ accountId: account.id, reason });
         }
-      });
+      }));
+      if (!isCurrentRequest()) return;
       failedAccountIds = new Set(failures.map(failure => failure.accountId));
       if (failures.length) {
         const cause = transportErrorCause(failures[0]!.reason);
@@ -134,7 +148,10 @@ export function useServerSearch(options: {
           : (cause ? t('search.server.failedCause', { cause }) : t('search.server.failed'));
       }
     } finally {
-      if (isCurrentRequest()) serverLoading.value = false;
+      if (isCurrentRequest()) {
+        serverLoading.value = false;
+        runningSearchId = '';
+      }
     }
   }
 

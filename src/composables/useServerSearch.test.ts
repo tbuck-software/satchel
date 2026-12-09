@@ -1,9 +1,10 @@
-import { nextTick, reactive, ref } from 'vue';
+import { effectScope, nextTick, reactive, ref } from 'vue';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ServerHitEntry } from './useServerSearch';
 
 const harness = vi.hoisted(() => ({
   search: vi.fn(),
+  cancel: vi.fn(async (_searchId: string) => {}),
   fetch: vi.fn(),
   native: vi.fn(() => true),
   accounts: { isVisible: (_id: string): boolean => true, accounts: [] as Array<{ id: string; provider: string }> },
@@ -17,6 +18,7 @@ const harness = vi.hoisted(() => ({
 
 vi.mock('@/services/backend', () => ({
   backendServerSearch: harness.search,
+  backendCancelServerSearch: harness.cancel,
   backendFetchServerSearchHit: harness.fetch,
   backendCommandsAvailable: () => harness.native(),
 }));
@@ -90,8 +92,8 @@ describe('useServerSearch', () => {
     await actions.searchServer();
 
     expect(harness.search).toHaveBeenCalledTimes(2);
-    expect(harness.search).toHaveBeenCalledWith({ accountId: 'gmail-1', query: 'invoice' });
-    expect(harness.search).toHaveBeenCalledWith({ accountId: 'outlook-1', query: 'invoice' });
+    expect(harness.search).toHaveBeenCalledWith({ accountId: 'gmail-1', query: 'invoice', searchId: expect.any(String) });
+    expect(harness.search).toHaveBeenCalledWith({ accountId: 'outlook-1', query: 'invoice', searchId: expect.any(String) });
     expect(actions.serverHits.value.map((entry) => entry.accountId)).toEqual([
       'gmail-1',
       'outlook-1',
@@ -106,7 +108,7 @@ describe('useServerSearch', () => {
 
     await actions.searchServer();
     expect(harness.search).toHaveBeenCalledTimes(3);
-    expect(harness.search).toHaveBeenLastCalledWith({ accountId: 'outlook-1', query: 'invoice' });
+    expect(harness.search).toHaveBeenLastCalledWith({ accountId: 'outlook-1', query: 'invoice', searchId: expect.any(String) });
   });
 
   it('keeps resting accounts out of shared server search but allows an explicit account', async () => {
@@ -114,11 +116,11 @@ describe('useServerSearch', () => {
     const { accountFilter, actions } = setup();
     await actions.searchServer();
     expect(harness.search).toHaveBeenCalledTimes(1);
-    expect(harness.search).toHaveBeenCalledWith({ accountId: 'outlook-1', query: 'invoice' });
+    expect(harness.search).toHaveBeenCalledWith({ accountId: 'outlook-1', query: 'invoice', searchId: expect.any(String) });
     accountFilter.value = 'gmail-1';
     await nextTick();
     await actions.searchServer();
-    expect(harness.search).toHaveBeenLastCalledWith({ accountId: 'gmail-1', query: 'invoice' });
+    expect(harness.search).toHaveBeenLastCalledWith({ accountId: 'gmail-1', query: 'invoice', searchId: expect.any(String) });
   });
 
   it('does not call native search when the runtime has no native capability', async () => {
@@ -244,6 +246,45 @@ describe('useServerSearch', () => {
     expect(retry.fetchingHitId.value).toBe('');
   });
 
+  it('shows each account as it answers', async () => {
+    let finishSlow!: (result: ReturnType<typeof found>) => void;
+    harness.search
+      .mockReturnValueOnce(new Promise((resolve) => { finishSlow = resolve; }))
+      .mockResolvedValueOnce(found(hit('fast')));
+    const { actions } = setup();
+
+    const searching = actions.searchServer();
+    await vi.waitFor(() => expect(actions.serverHits.value.map(e => e.hit.remote_id)).toEqual(['fast']));
+    expect(actions.serverLoading.value).toBe(true);
+    finishSlow(found(hit('slow')));
+    await searching;
+    expect(actions.serverHits.value.map(e => e.hit.remote_id)).toEqual(['fast', 'slow']);
+    expect(actions.serverLoading.value).toBe(false);
+  });
+
+  it('cancels the running search in the backend when it is superseded', async () => {
+    const { query, actions } = setup();
+    await actions.searchServer();
+    query.value = 'receipt';
+    // A finished search has nothing to stop.
+    expect(harness.cancel).not.toHaveBeenCalled();
+
+    harness.search.mockReturnValue(new Promise(() => {}));
+    void actions.searchServer();
+    const { searchId } = harness.search.mock.lastCall![0] as { searchId: string };
+    query.value = 'contract';
+    expect(harness.cancel).toHaveBeenCalledExactlyOnceWith(searchId);
+  });
+
+  it('cancels the running search when the view goes away', async () => {
+    harness.search.mockReturnValue(new Promise(() => {}));
+    const scope = effectScope();
+    const { actions } = scope.run(setup)!;
+    void actions.searchServer();
+    scope.stop();
+    expect(harness.cancel).toHaveBeenCalledOnce();
+  });
+
   it('says per account which operators its server could not check', async () => {
     harness.search.mockImplementation(async ({ accountId }: { accountId: string }) => ({
       hits: [],
@@ -282,7 +323,7 @@ describe('useServerSearch', () => {
 
     const searching = actions.searchServer();
     await vi.waitFor(() => {
-      expect(harness.search).toHaveBeenCalledWith({ accountId: 'shared-account', query: 'invoice' });
+      expect(harness.search).toHaveBeenCalledWith({ accountId: 'shared-account', query: 'invoice', searchId: expect.any(String) });
     });
 
     harness.accounts.accounts = [account('shared-account', 'outlook')];
@@ -309,7 +350,7 @@ describe('useServerSearch', () => {
 
     const searching = actions.searchServer();
     await vi.waitFor(() => {
-      expect(harness.search).toHaveBeenCalledWith({ accountId: 'gmail-1', query: 'invoice' });
+      expect(harness.search).toHaveBeenCalledWith({ accountId: 'gmail-1', query: 'invoice', searchId: expect.any(String) });
     });
 
     query.value = 'receipt';
@@ -362,11 +403,12 @@ describe('useServerSearch', () => {
     await oldSearch;
     expect(actions.serverLoading.value).toBe(true);
     expect(actions.serverError.value).toBe('');
-    expect(actions.serverHits.value).toEqual([]);
+    // The newer search's answered account shows; nothing stale does.
+    expect(actions.serverHits.value.map(entry => entry.hit.remote_id)).toEqual(['outlook-1']);
     finishNew(found(hit('current')));
     await newSearch;
     expect(actions.serverLoading.value).toBe(false);
-    expect(actions.serverHits.value[0]!.hit.remote_id).toBe('current');
+    expect(actions.serverHits.value.map(entry => entry.hit.remote_id)).toEqual(['outlook-1', 'current']);
   });
 
   it('does not let a stale hit download clear a newer account-scoped fetch guard', async () => {
