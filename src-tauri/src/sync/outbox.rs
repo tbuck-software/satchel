@@ -31,6 +31,7 @@ use crate::{
     email::build::{build_rfc822, with_bcc_delivery_header},
     providers::{provider_for_stored_account, traits::OutgoingMessage},
     sync::queue::QueuedAction,
+    utils::mailbox::normalized_mailbox,
     AppState,
 };
 
@@ -782,7 +783,10 @@ async fn apply_smime_send_transform(
     )?;
     let signing = match outgoing.smime_sign_with_cert_id.as_deref() {
         Some(cert_id) => {
-            Some(smime::load_private_signing_material(app, state, pool, cert_id).await?)
+            let material = smime::load_private_signing_material(app, state, pool, cert_id).await?;
+            check_smime_signing_sender(&material.1, outgoing, fallback_from_address)
+                .map_err(SyncError::Permanent)?;
+            Some(material)
         }
         None => None,
     };
@@ -891,6 +895,21 @@ fn check_signing_sender(
         Ok(())
     } else {
         Err("backend.errors.pgpSigningKeyNotForSender".to_string())
+    }
+}
+
+/// [`check_signing_sender`] for the S/MIME certificate chosen at queue time.
+fn check_smime_signing_sender(
+    pem_certificate: &str,
+    outgoing: &OutgoingMessage,
+    fallback_from_address: &str,
+) -> Result<(), String> {
+    let sender = normalized_mailbox(&sender_identity(outgoing, fallback_from_address));
+    let named = crate::utils::smime_engine::certificate_mailboxes(pem_certificate);
+    if sender.is_some_and(|sender| named.contains(&sender)) {
+        Ok(())
+    } else {
+        Err("backend.errors.smimeSigningCertNotForSender".to_string())
     }
 }
 
@@ -1130,6 +1149,37 @@ mod tests {
         // Without a From the account address is the sender.
         let bare = OutgoingMessage::default();
         assert!(check_signing_sender(&private, &bare, "alice@example.test").is_ok());
+    }
+
+    #[test]
+    fn a_queued_message_whose_sender_changed_cannot_be_signed_with_the_old_certificate() {
+        let certificate = crate::utils::smime_engine::generate_keypair(
+            &crate::utils::smime_engine::GenerateSmimeRequest {
+                name: "Alice",
+                email: "alice@example.test",
+                passphrase: None,
+            },
+        )
+        .unwrap()
+        .pem_certificate;
+
+        assert_eq!(
+            check_smime_signing_sender(
+                &certificate,
+                &reply_from("bob@example.test"),
+                "alice@example.test"
+            ),
+            Err("backend.errors.smimeSigningCertNotForSender".to_string())
+        );
+        assert!(check_smime_signing_sender(
+            &certificate,
+            &reply_from("Alice@Example.test"),
+            "x@y.test"
+        )
+        .is_ok());
+        // Without a From the account address is the sender.
+        let bare = OutgoingMessage::default();
+        assert!(check_smime_signing_sender(&certificate, &bare, "alice@example.test").is_ok());
     }
 
     #[test]

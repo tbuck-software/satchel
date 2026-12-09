@@ -120,6 +120,14 @@ impl Evidence {
             })
     }
 
+    /// Whether `key` alone opens every collected ciphertext.
+    pub fn is_fully_opened_by(&self, key: &[u8; 32]) -> bool {
+        self.samples.iter().all(|sample| {
+            crypto::decrypt_with_key(&sample.value, key, context(sample.column, &sample.row_id))
+                .is_ok()
+        })
+    }
+
     /// Nothing is sealed, so a new key cannot orphan anything.
     fn is_unsealed(&self) -> bool {
         self.check.is_none() && self.samples.is_empty()

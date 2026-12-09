@@ -209,17 +209,23 @@ pub fn retention_eligible(path: &Path) -> bool {
             .file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| {
-                is_publication_name(name) && verify_completion(path, Some(name)).is_some()
+                is_publication_name(name) && verify_completion(path, Some(name), None).is_some()
             })
 }
 
 /// A document is unpacked under a private temporary name. Its stored
 /// publication name must be valid, but need not equal that temporary name.
-pub fn portable_backup_is_complete(path: &Path) -> bool {
-    verify_completion(path, None).is_some()
+/// `held` names an entry of the document that was never written there, and its
+/// size.
+pub fn portable_backup_is_complete(path: &Path, held: Option<(&str, u64)>) -> bool {
+    verify_completion(path, None, held).is_some()
 }
 
-fn verify_completion(path: &Path, expected_name: Option<&str>) -> Option<()> {
+fn verify_completion(
+    path: &Path,
+    expected_name: Option<&str>,
+    held: Option<(&str, u64)>,
+) -> Option<()> {
     let completion: Completion =
         serde_json::from_slice(&small_regular_file(&path.join(COMPLETED))?).ok()?;
     if completion.version != 1
@@ -238,7 +244,12 @@ fn verify_completion(path: &Path, expected_name: Option<&str>) -> Option<()> {
         }
         || !completion.files.contains_key("satchel.db")
         || !completion.files.contains_key(MASTER_KEY_FILES[0])
-        || inventory(path)? != completion.files
+        || {
+            let mut present = inventory(path)?;
+            let duplicated =
+                held.is_some_and(|(name, size)| present.insert(name.to_string(), size).is_some());
+            duplicated || present != completion.files
+        }
     {
         return None;
     }

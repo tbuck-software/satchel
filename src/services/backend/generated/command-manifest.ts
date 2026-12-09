@@ -2345,6 +2345,15 @@ export default {
         "restore_backup": {
             "kind": "object",
             "fields": {
+                "adoptBackupKey": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
                 "document": {
                     "required": false,
                     "shape": {

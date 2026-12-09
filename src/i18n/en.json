@@ -503,10 +503,11 @@
       "replyContextLoadFailed": "The reply context could not be loaded. The message has not been sent yet.",
       "replyThreadNotFound": "The conversation for this reply is no longer available.",
       "restoreActiveKeyChanged": "The active credential key has changed. Stage the backup again.",
+      "restoreAdoptKeyRequired": "This profile's credential key is missing. Satchel can take over the key from this backup, so its sign-ins and mail keys stay readable. The current database is kept as a copy.",
+      "restoreAdoptPlainKeyRequired": "This profile's credential key is missing. Satchel can take over the key from this backup. The backup stores that key without a passphrase, so anyone who has had that copy can read the stored passwords and mail keys. The current database is kept as a copy.",
       "restoreDatabaseInvalid": "The backup database failed its integrity check.",
       "restoreKeyMismatch": "The backup credentials cannot be decrypted with the supplied keys.",
       "restoreKeyUnavailable": "The active credential key is unavailable. Unlock the system keychain and try again.",
-      "restoreProfileLocked": "This profile is locked because its credential key is missing. Reset the stored credentials first (see the banner in the sidebar), then restore the backup.",
       "restoreRecoveryInProgress": "Restore recovery is in progress. Restart the app to finish it.",
       "restoreSchemaTooNew": "This backup was written by a newer version of Satchel (database schema {backupSchema}; this build knows {appSchema}). Update Satchel before restoring it.",
       "restoreSearchIndexInvalid": "The backup's search index does not match its messages. Make a fresh backup instead of restoring this one.",
@@ -594,6 +595,7 @@
       "smimeRecipientCertificateAmbiguous": "Several equally trusted S/MIME certificates exist for: {recipients}. Delete the outdated one, then send again.",
       "smimeRecipientCertificateMissing": "No S/MIME certificate was found for: {recipients}",
       "smimeRemainingEncryption": "The S/MIME message contains another encrypted layer that could not be opened.",
+      "smimeSigningCertNotForSender": "The S/MIME signing certificate does not name the sender address. Choose another certificate or send unsigned.",
       "smimeUndecodedPart": "The decrypted S/MIME content contains a part that Satchel cannot show.",
       "smimeVerificationFailed": "The S/MIME signature could not be verified.",
       "snapshotMessagesHeld": "{count} messages in {folder} could not be updated from the server for {account} and stay where they are for now. Satchel tries again in a day.",
@@ -1202,7 +1204,8 @@
       "pgpKeyLocked": "The signing key for this sender address is locked. Unlock it in Settings → Encryption.",
       "pgpPreferenceUnknown": "The PGP keys or the signing key choice could not be read, so signing is paused. Retry the security setup above.",
       "pgpUnavailable": "The selected PGP engine is unavailable.",
-      "sign": "Sign"
+      "sign": "Sign",
+      "smimeSignerPending": "Send waits until the signing certificate is confirmed for this sender."
     },
     "discardDraft": "Discard draft",
     "draft": {
@@ -2759,7 +2762,7 @@
       "credentialLock": {
         "keyDetail": "Satchel cannot unlock stored sign-ins, so mail accounts stay locked. Unlock the keychain and restart Satchel. If its entry is gone, for example after the profile moved, restore it from a backup that includes the master key.",
         "keyTitle": "The system keychain is not reachable",
-        "lostDetail": "The system keychain no longer has the key that protects this profile's passwords and keys, so Satchel will not create a new one on its own. Restore the keychain entry if you can. If not, reset the stored credentials first (your mail stays, the sign-ins are lost), then restore a backup to get them back.",
+        "lostDetail": "The system keychain no longer has the key that protects this profile's passwords and keys, so Satchel will not create a new one on its own. Restore the keychain entry if you can, or restore a backup that includes the master key (Backup & export). If you have neither, reset the stored credentials: your mail stays, the sign-ins are lost.",
         "lostTitle": "The key for stored sign-ins is missing",
         "reset": "Reset stored credentials…",
         "resetConfirm": "Reset credentials",
@@ -3026,6 +3029,8 @@
       "accountLabel": "Account",
       "acknowledgeUnprotectedKey": "Write the key unprotected",
       "acknowledgeUnprotectedKeyHint": "Treat this folder like a password file. Anyone who copies it can read every account credential without being asked for anything.",
+      "adoptKeyAction": "Use backup key and restore",
+      "adoptKeyTitle": "Use the key from this backup?",
       "allAccounts": "All accounts",
       "backUpNow": "Back up now",
       "backupDocument": "Satchel backup file",

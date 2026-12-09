@@ -13,4 +13,8 @@ export type SmimeCertificateDto = {
     is_unlocked: boolean;
     created_at: string;
     updated_at: string;
+    /**
+     * Normalized addresses the certificate speaks for.
+     */
+    mailboxes: Array<string>;
 };

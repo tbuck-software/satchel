@@ -93,6 +93,8 @@ export const LAZY_COMMAND_KEYS = {
   'backend.errors.serverRules.scopeMissing': 'src/components/settings/ApiServerRules.vue',
   'backend.errors.serverRules.syncFailed': 'src/components/settings/ApiServerRules.vue',
   'backend.errors.serverRules.unsupported': 'src/components/settings/ApiServerRules.vue',
+  'backend.errors.restoreAdoptKeyRequired': 'src/components/settings/BackupExport.vue',
+  'backend.errors.restoreAdoptPlainKeyRequired': 'src/components/settings/BackupExport.vue',
   'backend.errors.webhookEventInvalid': 'src/components/settings/WebhooksEditor.vue',
   'backend.errors.webhookFilterInvalid': 'src/components/settings/WebhooksEditor.vue',
   'backend.errors.webhookNameInvalid': 'src/components/settings/WebhooksEditor.vue',
