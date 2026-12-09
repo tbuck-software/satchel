@@ -373,6 +373,21 @@ export default {
                 }
             }
         },
+        "confirm_calendar_reminder_shown": {
+            "kind": "object",
+            "fields": {
+                "reminders": {
+                    "required": true,
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "ref",
+                            "name": "app::commands::calendar_reminders::ShownReminder"
+                        }
+                    }
+                }
+            }
+        },
         "confirm_server_forward": {
             "kind": "object",
             "fields": {
@@ -2004,6 +2019,10 @@ export default {
                 }
             }
         },
+        "notification_permission_status": {
+            "kind": "object",
+            "fields": {}
+        },
         "notification_reply_target": {
             "kind": "object",
             "fields": {
@@ -2113,6 +2132,10 @@ export default {
                     }
                 }
             }
+        },
+        "open_notification_settings": {
+            "kind": "object",
+            "fields": {}
         },
         "open_plugins_folder": {
             "kind": "object",
@@ -4287,6 +4310,29 @@ export default {
                     }
                 },
                 "response": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
+        "app::commands::calendar_reminders::ShownReminder": {
+            "kind": "object",
+            "fields": {
+                "log_id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "minutes": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "occurrence_at": {
                     "required": true,
                     "shape": {
                         "kind": "value"
@@ -6933,6 +6979,12 @@ export default {
                     }
                 },
                 "notification_background_sync_text": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "notification_calendar_channel_name": {
                     "required": false,
                     "shape": {
                         "kind": "value"
