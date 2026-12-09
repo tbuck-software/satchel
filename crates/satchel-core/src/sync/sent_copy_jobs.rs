@@ -9,6 +9,7 @@ use chrono::{DateTime, Duration, Utc};
 use futures::future::BoxFuture;
 use sqlx::{SqliteConnection, SqlitePool};
 
+use super::queue::SENT_COPY_HELD_ERROR_KEY;
 use super::remote_mutations::{header_of, ACTION_REMOTE_MUTATION};
 use crate::db::data_repairs::{DataRepair, Prepared};
 
@@ -109,6 +110,15 @@ fn message_ids_block<'c>(
     })
 }
 
+/// A failed, unlabelled job past the cutoff. Copies a restore holds wait for
+/// the user: they may be the only one left of a delivered mail.
+fn expirable() -> String {
+    format!(
+        "status = 'failed' AND julianday(updated_at) < julianday(?)
+         AND last_error IS NOT '{SENT_COPY_HELD_ERROR_KEY}' AND {UNLABELLED}"
+    )
+}
+
 /// End jobs that failed more than [`UNVERIFIABLE_DAYS`] ago and whose message
 /// has no Message-ID. `updated_at` of a failed row is when it failed. Jobs the
 /// repair can still label are left to it.
@@ -117,27 +127,39 @@ pub async fn expire_unverifiable_sent_copies(
     now: DateTime<Utc>,
 ) -> Result<u64, sqlx::Error> {
     let cutoff = (now - Duration::days(UNVERIFIABLE_DAYS)).to_rfc3339();
-    let jobs: Vec<String> = sqlx::query_scalar(&format!(
-        "SELECT id FROM sync_queue
-         WHERE status = 'failed' AND julianday(updated_at) < julianday(?) AND {UNLABELLED}"
-    ))
-    .bind(cutoff)
-    .bind(ACTION_REMOTE_MUTATION)
-    .fetch_all(pool)
-    .await?;
+    let jobs: Vec<String> =
+        sqlx::query_scalar(&format!("SELECT id FROM sync_queue WHERE {}", expirable()))
+            .bind(&cutoff)
+            .bind(ACTION_REMOTE_MUTATION)
+            .fetch_all(pool)
+            .await?;
     let mut connection = pool.acquire().await?;
     let mut removed = 0;
     for id in jobs {
         if queued_message_id(&mut connection, &id).await?.is_some() {
             continue;
         }
-        removed += sqlx::query("DELETE FROM sync_queue WHERE id = ? AND status = 'failed'")
-            .bind(id)
-            .execute(&mut *connection)
-            .await?
-            .rows_affected();
+        removed += remove_expired(&mut connection, &id, &cutoff).await?;
     }
     Ok(removed)
+}
+
+/// Checks again while deleting: a retry may have run or failed anew meanwhile.
+async fn remove_expired(
+    connection: &mut SqliteConnection,
+    id: &str,
+    cutoff: &str,
+) -> Result<u64, sqlx::Error> {
+    let deleted = sqlx::query(&format!(
+        "DELETE FROM sync_queue WHERE id = ? AND {}",
+        expirable()
+    ))
+    .bind(id)
+    .bind(cutoff)
+    .bind(ACTION_REMOTE_MUTATION)
+    .execute(connection)
+    .await?;
+    Ok(deleted.rows_affected())
 }
 
 #[cfg(test)]
@@ -254,6 +276,35 @@ mod tests {
 
         let left: Vec<_> = jobs(&pool).await.into_iter().map(|job| job.0).collect();
         assert_eq!(left, ["labelable", "queued", "young"]);
+    }
+
+    #[tokio::test]
+    async fn restore_held_and_freshly_failed_copies_are_not_removed() {
+        let pool = pool().await;
+        let now: DateTime<Utc> = "2026-03-01T00:00:00Z".parse().unwrap();
+        let bare = "Subject: no id\r\n\r\nbody";
+        legacy_job(&pool, "held", "pending", "2026-01-01T00:00:00+00:00", bare).await;
+        sqlx::raw_sql(include_str!("../backup/hold_sent_copies.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            expire_unverifiable_sent_copies(&pool, now).await.unwrap(),
+            0
+        );
+
+        // Failed anew between the selection and the delete.
+        legacy_job(&pool, "again", "failed", "2026-02-28T00:00:00+00:00", bare).await;
+        let mut connection = pool.acquire().await.unwrap();
+        let cutoff = "2026-01-30T00:00:00+00:00";
+        for id in ["held", "again"] {
+            assert_eq!(
+                remove_expired(&mut connection, id, cutoff).await.unwrap(),
+                0
+            );
+        }
+        drop(connection);
+        assert_eq!(jobs(&pool).await.len(), 2);
     }
 
     #[tokio::test]
