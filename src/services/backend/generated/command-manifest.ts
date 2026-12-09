@@ -847,6 +847,17 @@ export default {
                 }
             }
         },
+        "discard_certificate_setup": {
+            "kind": "object",
+            "fields": {
+                "setupId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "discard_chat_reply_drafts": {
             "kind": "object",
             "fields": {
@@ -6717,6 +6728,12 @@ export default {
                     }
                 },
                 "protocol": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "refusal_id": {
                     "required": true,
                     "shape": {
                         "kind": "value"

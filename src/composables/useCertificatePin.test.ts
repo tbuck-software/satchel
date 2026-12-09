@@ -15,9 +15,9 @@ import { trustRejectedCertificate, useCertificatePin } from './useCertificatePin
 const accepted = {
   protocol: 'smtp', host: '127.0.0.1', port: '1025', fingerprint: 'AA:BB',
   reason: 'pinChanged' as const, subject: null, issuer: null, notBefore: null, notAfter: null,
-  exceptionAllowed: false, pinAllowed: true,
+  exceptionAllowed: false, pinAllowed: true, refusalId: 'refusal-1',
 };
-const shown = { protocol: 'smtp', host: '127.0.0.1', port: 1025, fingerprint: 'AA:BB' };
+const shown = { protocol: 'smtp', host: '127.0.0.1', port: 1025, fingerprint: 'AA:BB', refusal_id: 'refusal-1' };
 
 describe('pinning a local certificate from the dialog', () => {
   beforeEach(() => {
@@ -35,6 +35,17 @@ describe('pinning a local certificate from the dialog', () => {
     await undo();
     expect(undoPin).toHaveBeenCalledWith({ account_id: 'acc-1', ...shown });
     expect(rerun).toHaveBeenLastCalledWith('acc-1');
+  });
+
+  it('connects again when the refusal it answered is no longer current', async () => {
+    trustLocal.mockRejectedValue({ key: 'backend.errors.tlsExceptionNoRejection', params: {} });
+    await expect(useCertificatePin().pin('acc-1', accepted)).rejects.toBeDefined();
+    expect(rerun).toHaveBeenCalledWith('acc-1');
+
+    rerun.mockReset();
+    trustLocal.mockRejectedValue({ key: 'backend.errors.tlsExceptionNotAllowed', params: {} });
+    await expect(useCertificatePin().pin('acc-1', accepted)).rejects.toBeDefined();
+    expect(rerun).not.toHaveBeenCalled();
   });
 
   it('confirms for a setup session before the account exists', async () => {

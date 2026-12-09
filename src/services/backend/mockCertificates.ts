@@ -11,7 +11,8 @@ export interface MockServer { protocol: Protocol; host: string; port: number }
 type Endpoint = MockServer & { owner: string };
 
 const pins = new Map<string, BackendCertificatePin>();
-const refusals = new Map<string, string>();
+/** The refusal on record per endpoint: what was shown, and its single-use id. */
+const refusals = new Map<string, { fingerprint: string; id: string }>();
 /** What each account confirmation replaced, for its undo. */
 const replaced = new Map<string, { pinned: string; previous: BackendCertificatePin | undefined }>();
 const accountServers = new Map<string, MockServer[]>();
@@ -32,7 +33,9 @@ export function mockHandshake(owner: string | null, server: MockServer): void {
   const endpoint = owner ? { owner, ...server } : null;
   const pin = endpoint ? pins.get(keyOf(endpoint)) : undefined;
   if (pin?.fingerprint === presented) return;
-  if (endpoint) refusals.set(keyOf(endpoint), presented);
+  const known = endpoint ? refusals.get(keyOf(endpoint)) : undefined;
+  const id = known?.fingerprint === presented ? known.id : crypto.randomUUID();
+  if (endpoint) refusals.set(keyOf(endpoint), { fingerprint: presented, id });
   throw {
     key: 'backend.errors.tlsCertificateRejected',
     params: {
@@ -47,6 +50,7 @@ export function mockHandshake(owner: string | null, server: MockServer): void {
       fingerprint: presented,
       exceptionAllowed: false,
       pinAllowed: endpoint !== null,
+      refusalId: id,
     },
   };
 }
@@ -61,8 +65,8 @@ export function mockTrustLocalCertificate(input: BackendLocalCertificate): Backe
   const endpoint = endpointOf(input);
   const key = keyOf(endpoint);
   const refused = refusals.get(key);
-  if (!refused) throw new Error('backend.errors.tlsExceptionNoRejection');
-  if (refused !== input.fingerprint) throw new Error('backend.errors.tlsExceptionCertificateChanged');
+  if (!refused || refused.id !== input.refusal_id) throw new Error('backend.errors.tlsExceptionNoRejection');
+  if (refused.fingerprint !== input.fingerprint) throw new Error('backend.errors.tlsExceptionCertificateChanged');
   // One confirmation per refusal.
   refusals.delete(key);
   const pin: BackendCertificatePin = {
@@ -70,10 +74,10 @@ export function mockTrustLocalCertificate(input: BackendLocalCertificate): Backe
     protocol: endpoint.protocol,
     host: endpoint.host,
     port: endpoint.port,
-    fingerprint: refused,
+    fingerprint: refused.fingerprint,
     created_at: now(),
   };
-  if (input.account_id) replaced.set(key, { pinned: refused, previous: pins.get(key) });
+  if (input.account_id) replaced.set(key, { pinned: refused.fingerprint, previous: pins.get(key) });
   pins.set(key, pin);
   return pin;
 }

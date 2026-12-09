@@ -26,6 +26,8 @@ export interface CertificateRejection {
   exceptionAllowed: boolean;
   /** The server is on this computer, so exactly this certificate may be pinned. */
   pinAllowed: boolean;
+  /** Names this refusal; the confirmation spends it. Empty when there is none to spend. */
+  refusalId: string;
 }
 
 function asString(value: unknown): string | null {
@@ -53,6 +55,7 @@ function fromPayload(payload: unknown): CertificateRejection | null {
     fingerprint,
     exceptionAllowed: values.exceptionAllowed === true,
     pinAllowed: values.pinAllowed === true,
+    refusalId: asString(values.refusalId) ?? '',
   };
 }
 

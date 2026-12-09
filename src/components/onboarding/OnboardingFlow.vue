@@ -30,7 +30,7 @@ import {
   type BackendOpenOauthFlow,
   type BackendPendingPermissionStep,
 } from '@/services/backend';
-import { discardCertificateSetup, trustRejectedCertificate } from '@/composables/useCertificatePin';
+import { discardCertificateSetup, isStaleRefusal, trustRejectedCertificate } from '@/composables/useCertificatePin';
 import AppButton from '@/components/ui/AppButton.vue';
 import { useFocusTrap } from '@/composables/useFocusTrap';
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue';
@@ -269,6 +269,8 @@ async function trustLocalCertificate() {
     retryAfterTrust();
   } catch (error) {
     showError(error);
+    // A spent refusal granted nothing; trying again shows the current one.
+    if (isStaleRefusal(error)) retryAfterTrust();
   } finally {
     trusting.value = false;
   }

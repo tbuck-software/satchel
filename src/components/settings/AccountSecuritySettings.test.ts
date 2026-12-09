@@ -92,7 +92,7 @@ describe('the connection security of an existing account', () => {
       key: 'backend.errors.tlsCertificateRejected',
       params: {
         protocol: 'imap', host: '127.0.0.1', port: '1143',
-        reason: 'unknownIssuer', fingerprint: 'AA:BB', exceptionAllowed: false, pinAllowed: true,
+        reason: 'unknownIssuer', fingerprint: 'AA:BB', exceptionAllowed: false, pinAllowed: true, refusalId: 'refusal-1',
       },
     });
     // As `invoke` rejects: a translated message, the command error as cause.
@@ -114,7 +114,7 @@ describe('the connection security of an existing account', () => {
     await wrapper.get('[data-testid="local-certificate-trust"]').trigger('click');
     await flushPromises();
     expect(trustLocal).toHaveBeenCalledWith({
-      account_id: 'acc-1', protocol: 'imap', host: '127.0.0.1', port: 1143, fingerprint: 'AA:BB',
+      account_id: 'acc-1', protocol: 'imap', host: '127.0.0.1', port: 1143, fingerprint: 'AA:BB', refusal_id: 'refusal-1',
     });
     expect(update).toHaveBeenCalledTimes(2);
     expect(wrapper.find('[data-testid="local-certificate-offer"]').exists()).toBe(false);

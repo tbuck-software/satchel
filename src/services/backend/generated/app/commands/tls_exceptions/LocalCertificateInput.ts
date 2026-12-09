@@ -17,4 +17,8 @@ export type LocalCertificateInput = {
      * The fingerprint the person saw and confirmed.
      */
     fingerprint: string;
+    /**
+     * The refusal that was shown. A confirmation spends it.
+     */
+    refusal_id: string;
 };

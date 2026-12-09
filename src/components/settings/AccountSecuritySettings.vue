@@ -12,7 +12,7 @@ import {
   type BackendCertificatePin,
 } from '@/services/backend/certificatePins';
 import { useToast } from '@/composables/useToast';
-import { trustRejectedCertificate } from '@/composables/useCertificatePin';
+import { isStaleRefusal, trustRejectedCertificate } from '@/composables/useCertificatePin';
 import { useConnectionStore } from '@/stores/connection';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import type { CertificateRejection } from '@/utils/certificateRejection';
@@ -128,13 +128,22 @@ async function trustCertificate() {
   const rejection = offer.value;
   if (!rejection || busy.value) return;
   busy.value = true;
+  let failure: unknown;
   try {
     await trustRejectedCertificate(rejection, { accountId: props.accountId });
   } catch (error) {
+    failure = error;
     toast.error(t('certificates.local.trustFailed', { error: backendErrorLabel(error) }));
-    return;
   } finally {
     busy.value = false;
+  }
+  if (failure !== undefined) {
+    // A spent refusal granted nothing; repeating the save shows the current one.
+    if (isStaleRefusal(failure)) {
+      offer.value = null;
+      if (dirty.value) await save();
+    }
+    return;
   }
   offer.value = null;
   await loadPins();

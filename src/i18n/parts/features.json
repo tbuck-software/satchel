@@ -550,6 +550,8 @@
         "senderHint": "Recipients see this as the sender.",
         "later": "Later",
         "connectAuto": "Connect automatically",
+        "enterServerManually": "Enter server settings first",
+        "enterServerManuallyHint": "Nothing is sent to any server until you press Test connection or Check again.",
         "signInSecurely": "Sign in securely",
         "workspaceDetected": "{domain} receives mail through Google Workspace",
         "microsoft365Detected": "{domain} receives mail through Microsoft 365"
@@ -1189,6 +1191,8 @@
         "senderHint": "So sehen Empfänger dich als Absender.",
         "later": "Später",
         "connectAuto": "Automatisch verbinden",
+        "enterServerManually": "Serverdaten zuerst eingeben",
+        "enterServerManuallyHint": "Es wird nichts an einen Server gesendet, bis du auf Verbindung testen oder Erneut prüfen drückst.",
         "signInSecurely": "Sicher anmelden",
         "workspaceDetected": "{domain} empfängt Mail über Google Workspace",
         "microsoft365Detected": "{domain} empfängt Mail über Microsoft 365"

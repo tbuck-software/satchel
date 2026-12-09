@@ -237,7 +237,7 @@ describe('OutboxView', () => {
         reason: 'pinChanged', host: '127.0.0.1', port: '1025', protocol: 'smtp',
         fingerprint: 'AB:CD', subject: 'CN=bridge', issuer: 'CN=bridge',
         notBefore: '2026-01-01T00:00:00Z', notAfter: '2027-01-01T00:00:00Z',
-        exceptionAllowed: false, pinAllowed: true,
+        exceptionAllowed: false, pinAllowed: true, refusalId: 'refusal-1',
       },
     });
     harness.openCertificate.mockReset();

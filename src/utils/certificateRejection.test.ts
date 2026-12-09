@@ -41,6 +41,7 @@ describe('certificateRejection', () => {
       fingerprint: '6D:39:A7:FC',
       exceptionAllowed: true,
       pinAllowed: false,
+      refusalId: '',
     });
   });
 

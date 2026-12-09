@@ -411,7 +411,7 @@ describe('testing a hand-entered mail server', () => {
       key: 'backend.errors.tlsCertificateRejected',
       params: {
         protocol: 'imap', host: '127.0.0.1', port: '1143',
-        reason: 'unknownIssuer', fingerprint: 'AA:BB', exceptionAllowed: false, pinAllowed: true,
+        reason: 'unknownIssuer', fingerprint: 'AA:BB', exceptionAllowed: false, pinAllowed: true, refusalId: 'refusal-1',
       },
     });
     backend.backendTestImapConnection
@@ -433,7 +433,7 @@ describe('testing a hand-entered mail server', () => {
     await wrapper.vm.$nextTick();
     const [{ setupId }] = backend.backendTestImapConnection.mock.calls[0]!;
     expect(trustLocal).toHaveBeenCalledWith({
-      setup_id: setupId, protocol: 'imap', host: '127.0.0.1', port: 1143, fingerprint: 'AA:BB',
+      setup_id: setupId, protocol: 'imap', host: '127.0.0.1', port: 1143, fingerprint: 'AA:BB', refusal_id: 'refusal-1',
     });
     expect(backend.backendTestImapConnection).toHaveBeenCalledTimes(2);
     expect(wrapper.find('[data-testid="local-certificate-offer"]').exists()).toBe(false);
