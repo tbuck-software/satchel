@@ -251,14 +251,7 @@ pub(crate) async fn plan(
                 None => return Err(invalid(TIME_ZONE)),
             };
             let stored = reminders::from_json(event.reminders_json.as_deref()).unwrap_or_default();
-            let mapped = api::written(
-                &event.account_id,
-                &master,
-                calendar_id,
-                &stored,
-                session.own(),
-            )?
-            .event;
+            let mapped = session.mapped(&master, calendar_id, &stored).await?.event;
             let day = event.all_day == 1;
             let shown = (
                 crate::calendar::parse_calendar_time(&event.starts_at, day)?,
@@ -408,6 +401,9 @@ fn failure(error: WriteError) -> Failure {
         WriteError::NotGranted => Failure::Later("write access missing".into()),
         WriteError::Changed | WriteError::Gone => Failure::Refused(CHANGED),
         WriteError::Forbidden => Failure::Refused(READ_ONLY),
+        WriteError::TooManyReminders => {
+            Failure::Refused("backend.errors.calendarReminderGoogleLimit")
+        }
         WriteError::Remote(error) => {
             let refused = error
                 .rsplit_once("status ")
