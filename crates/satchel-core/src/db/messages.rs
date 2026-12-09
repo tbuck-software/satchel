@@ -1265,6 +1265,40 @@ pub async fn account_of_message(
     .await
 }
 
+/// What ingestion decided about a message's authentication.
+#[derive(Debug, Default, FromRow)]
+pub struct StoredAuthentication {
+    pub auth_spf: Option<String>,
+    pub auth_dkim: Option<String>,
+    pub auth_dmarc: Option<String>,
+    /// Ingestion wrote its trust record, so an empty verdict means "judged
+    /// and untrusted", not "never judged".
+    pub trust_recorded: bool,
+}
+
+impl StoredAuthentication {
+    /// Whether a verdict, or the lack of one, was settled when the mail arrived.
+    pub fn settled(&self) -> bool {
+        self.trust_recorded
+            || self.auth_spf.is_some()
+            || self.auth_dkim.is_some()
+            || self.auth_dmarc.is_some()
+    }
+}
+
+pub async fn stored_authentication(
+    conn: &mut sqlx::SqliteConnection,
+    message_id: &str,
+) -> Result<StoredAuthentication, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT auth_spf, auth_dkim, auth_dmarc, trust_metadata IS NOT NULL AS trust_recorded
+         FROM messages WHERE id = ?",
+    )
+    .bind(message_id)
+    .fetch_one(conn)
+    .await
+}
+
 /// What a re-read raw source writes back onto the message row.
 pub struct RawMetadata<'a> {
     pub original_source: &'a [u8],
