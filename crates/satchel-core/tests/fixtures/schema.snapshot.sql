@@ -14,6 +14,7 @@ index idx_calendar_events_remote: CREATE UNIQUE INDEX idx_calendar_events_remote
 index idx_calendar_invites_start: CREATE INDEX idx_calendar_invites_start ON calendar_invites(starts_at, id) WHERE rsvp_status IN ('accepted', 'tentative')
 index idx_calendar_reminder_log_shown: CREATE INDEX idx_calendar_reminder_log_shown ON calendar_reminder_log(shown_at)
 index idx_calendar_sources_account: CREATE INDEX idx_calendar_sources_account ON calendar_sources(account_id, source)
+index idx_chat_reply_drafts_account: CREATE INDEX idx_chat_reply_drafts_account ON chat_reply_drafts(account_id, thread_id)
 index idx_contact_card_emails_email: CREATE INDEX idx_contact_card_emails_email ON contact_card_emails(email)
 index idx_contact_cards_account: CREATE INDEX idx_contact_cards_account ON contact_cards(account_id)
 index idx_contact_cards_create_key: CREATE INDEX idx_contact_cards_create_key ON contact_cards(account_id, create_key) WHERE remote_id IS NULL AND create_key IS NOT NULL
@@ -132,6 +133,7 @@ table calendar_events (id TEXT PK1, account_id TEXT NOT NULL, uid TEXT NOT NULL,
 table calendar_invites (id TEXT PK1, message_id TEXT, account_id TEXT NOT NULL, uid TEXT NOT NULL, organizer_email TEXT, organizer_name TEXT, summary TEXT, description TEXT, location TEXT, starts_at TEXT, ends_at TEXT, all_day INTEGER NOT NULL DEFAULT 0, rsvp_status TEXT NOT NULL DEFAULT 'needs-action', raw_ics TEXT NOT NULL, sequence INTEGER DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, method TEXT, cancelled INTEGER NOT NULL DEFAULT 0, recurrence_id TEXT NOT NULL DEFAULT '', recurring INTEGER NOT NULL DEFAULT 0, recurrence_unbounded INTEGER NOT NULL DEFAULT 0, source_sender TEXT)
 table calendar_reminder_log (event_id TEXT NOT NULL PK1, occurrence_at TEXT NOT NULL PK2, minutes INTEGER NOT NULL PK3, shown_at TEXT NOT NULL, delivered_at TEXT)
 table calendar_sources (account_id TEXT NOT NULL PK1, source TEXT NOT NULL PK2, remote_id TEXT NOT NULL PK3, name TEXT NOT NULL, updated_at TEXT NOT NULL, sync_cursor TEXT)
+table chat_reply_drafts (id TEXT PK1, account_id TEXT NOT NULL, thread_id TEXT NOT NULL, peer TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL)
 table contact_card_addresses (card_id TEXT NOT NULL PK1, position INTEGER NOT NULL PK2, kind TEXT, street TEXT, city TEXT, region TEXT, postal_code TEXT, country TEXT)
 table contact_card_emails (card_id TEXT NOT NULL PK1, position INTEGER NOT NULL PK2, email TEXT NOT NULL, kind TEXT, is_primary INTEGER NOT NULL DEFAULT 0)
 table contact_card_phones (card_id TEXT NOT NULL PK1, position INTEGER NOT NULL PK2, phone TEXT NOT NULL, kind TEXT)

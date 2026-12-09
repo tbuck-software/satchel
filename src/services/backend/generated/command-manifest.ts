@@ -830,6 +830,20 @@ export default {
                 }
             }
         },
+        "discard_chat_reply_drafts": {
+            "kind": "object",
+            "fields": {
+                "ids": {
+                    "required": true,
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                }
+            }
+        },
         "discard_failed_sync_action": {
             "kind": "object",
             "fields": {
@@ -6906,6 +6920,12 @@ export default {
                         "kind": "value"
                     }
                 },
+                "notification_reply_chat_draft_message": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
                 "notification_reply_draft_message": {
                     "required": false,
                     "shape": {
@@ -6943,6 +6963,18 @@ export default {
                     }
                 },
                 "notification_reply_subject_fallback": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "notification_reply_undo": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "notification_reply_undone_message": {
                     "required": false,
                     "shape": {
                         "kind": "value"
