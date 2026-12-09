@@ -1,5 +1,6 @@
 use super::{origin, CommandError, CommandResult, PushDevice, RelayAction, RelayStatus};
 use mdns_sd::{ServiceDaemon, ServiceInfo};
+use satchel_core::db::desktop_push_links as links;
 use satchel_core::utils::crypto::{decrypt_secret, encrypt_secret, SecretContext};
 use serde_json::{json, Value};
 use sqlx::SqlitePool;
@@ -159,12 +160,9 @@ impl Desktop {
         };
         if matches!(action, RelayAction::Remove) {
             let id = id.as_deref().ok_or_else(failed)?;
-            let enc: String =
-                sqlx::query_scalar("SELECT credential FROM desktop_push_links WHERE id=?")
-                    .bind(id)
-                    .fetch_one(&self.pool)
-                    .await
-                    .map_err(|_| failed())?;
+            let enc = links::credential(&self.pool, id)
+                .await
+                .map_err(|_| failed())?;
             let secret =
                 decrypt_secret(&enc, SecretContext::push_link(id)).map_err(|_| failed())?;
             match post(
@@ -178,23 +176,15 @@ impl Desktop {
                 Ok(_) | Err(410) => (),
                 _ => return Err(failed()),
             }
-            sqlx::query("DELETE FROM desktop_push_links WHERE id=?")
-                .bind(id)
-                .execute(&self.pool)
-                .await
-                .map_err(|_| failed())?;
+            links::delete(&self.pool, id).await.map_err(|_| failed())?;
         }
         if let Some(offer) = guard.as_ref() {
             let path = format!("links/{}/", offer.id);
             if matches!(action, RelayAction::Cancel) {
                 // Closing settings after approval must not revoke a completed pairing.
-                let saved: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM desktop_push_links WHERE id=?)",
-                )
-                .bind(&offer.id)
-                .fetch_one(&self.pool)
-                .await
-                .map_err(|_| failed())?;
+                let saved = links::exists(&self.pool, &offer.id)
+                    .await
+                    .map_err(|_| failed())?;
                 if !saved {
                     let _ = post(&self.client, &(path + "remove"), &offer.secret, json!({})).await;
                 }
@@ -225,9 +215,14 @@ impl Desktop {
                             let enc =
                                 encrypt_secret(&offer.secret, SecretContext::push_link(&offer.id))
                                     .map_err(|_| failed())?;
-                            sqlx::query("INSERT OR IGNORE INTO desktop_push_links(id,name,credential) VALUES(?,?,?)")
-                                .bind(&offer.id).bind(state.name.as_deref().unwrap_or("Android")).bind(enc)
-                                .execute(&self.pool).await.map_err(|_| failed())?;
+                            links::insert_ignoring_existing(
+                                &self.pool,
+                                &offer.id,
+                                state.name.as_deref().unwrap_or("Android"),
+                                &enc,
+                            )
+                            .await
+                            .map_err(|_| failed())?;
                             post(
                                 &self.client,
                                 &(path + "approve"),
@@ -239,9 +234,7 @@ impl Desktop {
                             state.phase = "verifying".into();
                             self.mail_arrived();
                         } else if state.phase == "active" {
-                            sqlx::query("UPDATE desktop_push_links SET approved=1 WHERE id=?")
-                                .bind(&offer.id)
-                                .execute(&self.pool)
+                            links::approve(&self.pool, &offer.id)
                                 .await
                                 .map_err(|_| failed())?;
                             guard.take();
@@ -251,12 +244,7 @@ impl Desktop {
                 }
             }
         }
-        let rows: Vec<(String, String)> = sqlx::query_as(
-            "SELECT id,name FROM desktop_push_links WHERE approved=1 ORDER BY name,id",
-        )
-        .fetch_all(&self.pool)
-        .await
-        .map_err(|_| failed())?;
+        let rows = links::approved(&self.pool).await.map_err(|_| failed())?;
         state.devices = rows
             .into_iter()
             .map(|(id, name)| PushDevice {
@@ -272,11 +260,7 @@ impl Desktop {
 async fn deliver(pool: SqlitePool, client: reqwest::Client, arrivals: Arc<Notify>) {
     let mut retries: HashMap<String, (Instant, u64)> = HashMap::new();
     loop {
-        let rows = sqlx::query_as::<_, (String, String, bool, i64)>(
-            "SELECT id,credential,approved,pending FROM desktop_push_links WHERE pending>0 OR approved=0",
-        )
-        .fetch_all(&pool)
-        .await;
+        let rows = links::due(&pool).await;
         let Ok(rows) = rows else {
             tokio::time::sleep(Duration::from_secs(5)).await;
             continue;
@@ -321,27 +305,12 @@ async fn deliver_link(
     };
     let route = if approved { "wake" } else { "status" };
     match post(client, &format!("links/{id}/{route}"), &secret, json!({})).await {
-        Ok(_) if approved => {
-            sqlx::query("UPDATE desktop_push_links SET pending=pending-? WHERE id=?")
-                .bind(pending)
-                .bind(id)
-                .execute(pool)
-                .await
-                .is_ok()
-        }
+        Ok(_) if approved => links::settle_pending(pool, id, pending).await.is_ok(),
         Ok(value) if value["phase"] == "active" => {
-            let updated = sqlx::query("UPDATE desktop_push_links SET approved=1 WHERE id=?")
-                .bind(id)
-                .execute(pool)
-                .await
-                .is_ok();
+            let updated = links::approve(pool, id).await.is_ok();
             updated && pending == 0
         }
-        Err(410) => sqlx::query("DELETE FROM desktop_push_links WHERE id=?")
-            .bind(id)
-            .execute(pool)
-            .await
-            .is_ok(),
+        Err(410) => links::delete(pool, id).await.is_ok(),
         _ => false,
     }
 }
