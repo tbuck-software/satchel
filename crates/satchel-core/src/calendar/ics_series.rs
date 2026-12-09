@@ -4,6 +4,7 @@
 //!
 //! Untouched lines come back byte for byte, like in `ics::patch_event`.
 use super::ics::{logical_lines, property, unfolded};
+use super::split::{moved_rule, Shift};
 use super::{reminders, SaveError};
 use crate::calendar::content_lines::{split_header_parts, split_header_value};
 use crate::email::calendar::{normalize_tzid, recurrence_occurrences_within, RecurrenceOccurrence};
@@ -552,11 +553,19 @@ fn ended_rule(rule: &str, spelling: &Spelling, at: DateTime<Utc>) -> Result<Stri
             .ok_or_else(unsupported)?
             .format("%Y%m%d")
             .to_string(),
-        _ => at
-            .checked_sub_signed(Duration::seconds(1))
-            .ok_or_else(unsupported)?
-            .format("%Y%m%dT%H%M%SZ")
-            .to_string(),
+        spelling => {
+            let last = at
+                .checked_sub_signed(Duration::seconds(1))
+                .ok_or_else(unsupported)?;
+            // UNTIL is written the way DTSTART is: floating stays floating.
+            if matches!(spelling, Spelling::Floating) {
+                last.with_timezone(&chrono::Local)
+                    .format("%Y%m%dT%H%M%S")
+                    .to_string()
+            } else {
+                last.format("%Y%m%dT%H%M%SZ").to_string()
+            }
+        }
     };
     let until = format!("UNTIL={until}");
     parts.push(&until);
@@ -610,11 +619,16 @@ pub(super) fn continued_rule(raw: &str, uid: &str, at: DateTime<Utc>) -> Result<
     mini.push(format!("RRULE:{}", ended_rule(&rule, &spelling, at)?));
     mini.push("END:VEVENT".into());
     mini.push("END:VCALENDAR".into());
+    // A count cut short by a scan limit would repeat dates in the new series.
+    const HORIZON_DAYS: i64 = 200_000;
+    if (at - start).num_days() >= HORIZON_DAYS - 1 {
+        return Err(unsupported());
+    }
     let before = recurrence_occurrences_within(
         &mini.join("\r\n"),
         start - Duration::days(1),
-        10_000,
-        36_500,
+        count.min(HORIZON_DAYS as usize),
+        HORIZON_DAYS,
     )
     .ok_or_else(unsupported)?
     .len();
@@ -656,6 +670,37 @@ impl Resource {
         DateTime::parse_from_rfc3339(&text)
             .ok()
             .map(|at| at.with_timezone(&Utc))
+    }
+
+    /// The master's left-out dates.
+    fn exdates(&self) -> Result<Vec<DateTime<Utc>>, SaveError> {
+        let mut dates = Vec::new();
+        for &index in &self.master().fields {
+            if property(&self.lines[index]).0 != "EXDATE" {
+                continue;
+            }
+            let line = unfolded(&self.lines[index]);
+            let (header, value) = split_header_value(&line).ok_or_else(unsupported)?;
+            let tzid = split_header_parts(header)
+                .into_iter()
+                .skip(1)
+                .find_map(|part| {
+                    let (key, value) = part.split_once('=')?;
+                    key.eq_ignore_ascii_case("TZID")
+                        .then(|| value.trim_matches('"').to_string())
+                });
+            for date in value.split(',').map(str::trim) {
+                let text = crate::email::calendar::normalize_ics_dt(
+                    date,
+                    tzid.as_deref(),
+                    date.len() == 8,
+                )
+                .ok_or_else(unsupported)?;
+                let at = DateTime::parse_from_rfc3339(&text).map_err(|_| unsupported())?;
+                dates.push(at.with_timezone(&Utc));
+            }
+        }
+        Ok(dates)
     }
 
     /// Keep, of every master EXDATE, the dates `keep` accepts (by key).
@@ -745,6 +790,28 @@ pub(super) fn split_at(
     {
         return Err(unsupported());
     }
+    if let Spelling::Zone(zone, tzid) = check.spelling()? {
+        let lines: Vec<String> = check.lines.iter().map(|line| unfolded(line)).collect();
+        let first = check.first_start().ok_or_else(unsupported)?;
+        // The wall times of the series and of every exception; the window runs
+        // to five years past the split, which is as far as a rule is followed.
+        let mut times: Vec<chrono::NaiveTime> = vec![first.with_timezone(&zone).time()];
+        for span in &check.events {
+            let replaced = span
+                .replaces
+                .as_deref()
+                .and_then(|text| DateTime::parse_from_rfc3339(text).ok());
+            if let Some(replaced) = replaced {
+                times.push(replaced.with_timezone(&zone).time());
+            }
+        }
+        times.sort_unstable();
+        times.dedup();
+        let end = at + Duration::days(365 * 5);
+        if !super::vtimezone::agrees(&lines, &tzid, zone, (first.min(at), end), &times) {
+            return Err(unsupported());
+        }
+    }
     let rule = continued_rule(raw, uid, at)?;
     let ended_text = end_series_before(raw, uid, at)?;
     let mut ended = Resource::parse(&ended_text, uid)?;
@@ -775,6 +842,7 @@ pub(super) fn split_at(
     }
     next.uid = new_uid.to_string();
     next.reindex()?;
+    next.set(SPLIT_MARK, None)?;
     next.set("SEQUENCE", Some("SEQUENCE:0".to_string()))?;
     next.set(
         "DTSTAMP",
@@ -784,6 +852,194 @@ pub(super) fn split_at(
         ended: ended.text(),
         continuation: next.text(),
     })
+}
+
+/// Move a continuation to the dates `shift` gives it: rule, left-out dates and
+/// exceptions follow; an exception moved on its own keeps its time.
+pub(super) fn reschedule(raw: &str, uid: &str, shift: &Shift) -> Result<String, SaveError> {
+    let mut resource = Resource::parse(raw, uid)?;
+    let spelling = resource.spelling()?;
+    let named = |name: &str| resource.lines.iter().any(|line| property(line).0 == name);
+    let foreign_zone = matches!(spelling, Spelling::Zone(..))
+        && resource
+            .lines
+            .iter()
+            .any(|line| property(line) == ("BEGIN".to_string(), "VTIMEZONE".to_string()))
+        && !named(super::vtimezone::GENERATED_MARK);
+    if foreign_zone || matches!(spelling, Spelling::Floating) {
+        return Err(unsupported());
+    }
+    let own = match (spelling, shift.all_day) {
+        (_, true) => Spelling::Date,
+        (Spelling::Date, false) => Spelling::Utc,
+        (other, false) => other,
+    };
+    let first = resource.first_start().ok_or_else(unsupported)?;
+    let old_length = resource.instant_of("DTEND").map(|end| end - first);
+    let length = shift.end - shift.start;
+    let rule = resource.rrule().ok_or_else(unsupported)?;
+    let rule = moved_rule(&rule, shift).ok_or_else(unsupported)?;
+    let excluded = resource.exdates()?;
+    resource.retain_exdates(|_| false)?;
+    resource.set("DTSTART", Some(own.line("DTSTART", shift.start)))?;
+    resource.set("DTEND", Some(own.line("DTEND", shift.end)))?;
+    resource.set("DURATION", None)?;
+    resource.set("RRULE", Some(format!("RRULE:{rule}")))?;
+    for at in excluded {
+        let at_index = resource
+            .master()
+            .fields
+            .last()
+            .map_or(resource.master().end, |index| index + 1);
+        resource
+            .lines
+            .insert(at_index, own.line("EXDATE", shift.apply(at)));
+        resource.reindex()?;
+    }
+    // Back to front, so the earlier spans stay where they are.
+    let overrides: Vec<Span> = resource
+        .events
+        .iter()
+        .filter(|span| span.replaces.is_some())
+        .cloned()
+        .collect();
+    for span in overrides.into_iter().rev() {
+        let replaced = span
+            .replaces
+            .as_deref()
+            .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
+            .map(|at| at.with_timezone(&Utc))
+            .ok_or_else(unsupported)?;
+        let mut block = resource.lines[span.begin..=span.end].to_vec();
+        let instant = |name: &str| {
+            top_level(&block)
+                .into_iter()
+                .find(|(_, own)| own == name)
+                .and_then(|(index, _)| recurrence_key(&block[index]))
+                .and_then(|text| DateTime::parse_from_rfc3339(&text).ok())
+                .map(|at| at.with_timezone(&Utc))
+        };
+        let unmoved = instant("DTSTART") == Some(replaced)
+            && instant("DTEND").map(|end| end - replaced) == old_length;
+        let target = shift.apply(replaced);
+        set_prop(
+            &mut block,
+            "RECURRENCE-ID",
+            Some(own.line("RECURRENCE-ID", target)),
+        );
+        if unmoved {
+            set_prop(&mut block, "DTSTART", Some(own.line("DTSTART", target)));
+            set_prop(
+                &mut block,
+                "DTEND",
+                Some(own.line("DTEND", target + length)),
+            );
+        }
+        resource.lines.splice(span.begin..=span.end, block);
+        resource.reindex()?;
+    }
+    Ok(resource.text())
+}
+
+/// The first instant a series ended with UNTIL no longer reaches.
+pub(super) fn until_of(raw: &str, uid: &str) -> Result<DateTime<Utc>, SaveError> {
+    let rule = Resource::parse(raw, uid)?.rrule().ok_or_else(unsupported)?;
+    let until = rule
+        .split(';')
+        .find_map(|part| part.strip_prefix("UNTIL="))
+        .ok_or_else(unsupported)?;
+    let at = if until.len() == 8 {
+        chrono::NaiveDate::parse_from_str(until, "%Y%m%d")
+            .ok()
+            .and_then(|date| date.succ_opt())
+            .and_then(|date| date.and_hms_opt(0, 0, 0))
+    } else {
+        chrono::NaiveDateTime::parse_from_str(until.trim_end_matches('Z'), "%Y%m%dT%H%M%S")
+            .ok()
+            .and_then(|at| at.checked_add_signed(Duration::seconds(1)))
+    };
+    at.map(|at| at.and_utc()).ok_or_else(unsupported)
+}
+
+/// Master property naming the operation that cut a series.
+pub(super) const SPLIT_MARK: &str = "X-SATCHEL-SPLIT";
+
+/// The resource with the cut of operation `op` marked on its master.
+pub(super) fn marked(raw: &str, uid: &str, op: &str) -> Result<String, SaveError> {
+    let mut resource = Resource::parse(raw, uid)?;
+    resource.set(SPLIT_MARK, Some(format!("{SPLIT_MARK}:{op}")))?;
+    Ok(resource.text())
+}
+
+/// The operation that last cut the series, if one is named.
+pub(super) fn split_mark(raw: &str, uid: &str) -> Option<String> {
+    let resource = Resource::parse(raw, uid).ok()?;
+    resource
+        .field(SPLIT_MARK)
+        .map(|(_, _, value)| value.trim().to_string())
+}
+
+/// What makes the series reach the dates it reaches: start and rule.
+pub(super) fn shape(raw: &str, uid: &str) -> Option<String> {
+    let resource = Resource::parse(raw, uid).ok()?;
+    let line = |name: &str| {
+        resource
+            .field(name)
+            .map(|(_, header, value)| format!("{header}:{value}"))
+    };
+    Some(format!("{:?} {:?}", line("DTSTART"), line("RRULE")))
+}
+
+/// The dates and texts of every VEVENT, for telling whether a resource still
+/// says what was written; servers reorder and add properties.
+pub(super) fn content(raw: &str, uid: &str) -> Option<Vec<String>> {
+    const SAYS: [&str; 18] = [
+        "DTSTART",
+        "DTEND",
+        "DURATION",
+        "RRULE",
+        "EXDATE",
+        "RECURRENCE-ID",
+        "SUMMARY",
+        "LOCATION",
+        "DESCRIPTION",
+        "STATUS",
+        "ATTENDEE",
+        "ORGANIZER",
+        "TRANSP",
+        "CLASS",
+        "CATEGORIES",
+        "URL",
+        "PRIORITY",
+        "GEO",
+    ];
+    /// What an alarm says; the rest of it is the server's to write.
+    const ALARM_SAYS: [&str; 4] = ["TRIGGER", "ACTION", "REPEAT", "DURATION"];
+    let resource = Resource::parse(raw, uid).ok()?;
+    let mut lines: Vec<String> = Vec::new();
+    for span in &resource.events {
+        let of = span.replaces.clone().unwrap_or_default();
+        for &index in &span.fields {
+            let line = unfolded(&resource.lines[index]);
+            if SAYS.contains(&property(&line).0.as_str()) {
+                lines.push(format!("{of} {line}"));
+            }
+        }
+        let mut in_alarm = false;
+        for line in &resource.lines[span.begin..=span.end] {
+            let line = unfolded(line);
+            match property(&line) {
+                (name, value) if name == "BEGIN" && value == "VALARM" => in_alarm = true,
+                (name, value) if name == "END" && value == "VALARM" => in_alarm = false,
+                (name, _) if in_alarm && ALARM_SAYS.contains(&name.as_str()) => {
+                    lines.push(format!("{of} ALARM {line}"));
+                }
+                _ => {}
+            }
+        }
+    }
+    lines.sort();
+    Some(lines)
 }
 
 /// How the series' times are written, for a new series that follows it.
@@ -991,5 +1247,31 @@ mod tests {
         assert!(!is_series(&no_rule, "series").unwrap());
         let repeated = with_rrule(&no_rule, "series", "FREQ=WEEKLY").unwrap();
         assert!(repeated.contains("RRULE:FREQ=WEEKLY"));
+    }
+
+    #[test]
+    fn a_floating_series_ends_with_a_floating_until() {
+        let floating = SERIES.replace(";TZID=Europe/Berlin", "");
+        let split = split_at(&floating, "series", "next", at("2026-04-02T09:00:00Z")).unwrap();
+        let rule = split
+            .ended
+            .lines()
+            .find(|line| line.starts_with("RRULE:"))
+            .unwrap();
+        assert!(rule.contains("UNTIL=2026040"), "{rule}");
+        assert!(!rule.ends_with('Z'), "{rule}");
+    }
+
+    #[test]
+    fn a_long_count_is_counted_up_to_the_split() {
+        let long = SERIES
+            .replace(";TZID=Europe/Berlin:20260330T090000", ":20260330T090000Z")
+            .replace(";TZID=Europe/Berlin:20260330T100000", ":20260330T100000Z")
+            .replace("COUNT=10", "COUNT=12000");
+        let boundary = at("2026-03-30T09:00:00Z") + Duration::days(11_000);
+        assert_eq!(
+            continued_rule(&long, "series", boundary).unwrap(),
+            "FREQ=DAILY;COUNT=1000"
+        );
     }
 }

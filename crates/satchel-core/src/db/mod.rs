@@ -7,6 +7,7 @@ pub mod autocrypt_peers;
 pub mod blocked_senders;
 pub mod body_window;
 pub mod calendar;
+pub mod calendar_splits;
 pub mod chats;
 pub mod connection_state;
 pub mod contact_cards;

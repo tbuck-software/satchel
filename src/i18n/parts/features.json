@@ -110,6 +110,37 @@
         "span": "{start} – {end}",
         "weekSameMonth": "{first}–{last} {monthYear}"
       },
+      "split": {
+        "pending": "Still changing “{name}” and the following events",
+        "attention": "“{name}” needs your attention",
+        "stopped": "Stopped changing “{name}”",
+        "dismissed": "Dismissed: the change to “{name}”",
+        "oldHalf": "Old series in “{calendar}”, before {date}: {state}.",
+        "newHalf": "New series in “{calendar}”, from {date}: {state}.",
+        "noNewHalf": "No new series: this was a deletion.",
+        "verified": "Last verified {time}.",
+        "notVerified": "Not verified yet.",
+        "original": {
+          "uncut": "not shortened",
+          "changed": "changed elsewhere",
+          "cut": "shortened",
+          "cutElsewhere": "shortened by another change",
+          "gone": "deleted",
+          "unknown": "unknown"
+        },
+        "continuation": {
+          "present": "on the server",
+          "changed": "on the server, but not as Satchel wrote it",
+          "absent": "not on the server",
+          "unknown": "unknown"
+        },
+        "locked": "The series is locked. Check it before unlocking.",
+        "stop": "Stop retrying",
+        "unlock": "Unlock series",
+        "dismiss": "Dismiss",
+        "showDismissed": "Show dismissed ({count})",
+        "hideDismissed": "Hide dismissed"
+      },
       "toast": {
         "accepted": "Acceptance sent.",
         "declined": "Decline sent.",
@@ -121,6 +152,7 @@
         "noAccount": "No account available.",
         "eventCreated": "Event created.",
         "eventUpdated": "Event updated.",
+        "splitReverted": "The change to “{name}” and the following events was undone.",
         "saveFailed": "Saving failed: {error}",
         "imported": "Imported: {name}",
         "importFailed": "Import failed: {error}"
@@ -749,6 +781,37 @@
         "span": "{start} – {end}",
         "weekSameMonth": "{first}.–{last}. {monthYear}"
       },
+      "split": {
+        "pending": "„{name}“ und die folgenden Termine werden noch geändert",
+        "attention": "„{name}“ braucht deine Aufmerksamkeit",
+        "stopped": "Änderung an „{name}“ abgebrochen",
+        "dismissed": "Ausgeblendet: die Änderung an „{name}“",
+        "oldHalf": "Alte Serie in „{calendar}“, vor dem {date}: {state}.",
+        "newHalf": "Neue Serie in „{calendar}“, ab dem {date}: {state}.",
+        "noNewHalf": "Keine neue Serie: es war eine Löschung.",
+        "verified": "Zuletzt geprüft {time}.",
+        "notVerified": "Noch nicht geprüft.",
+        "original": {
+          "uncut": "nicht gekürzt",
+          "changed": "anderswo geändert",
+          "cut": "gekürzt",
+          "cutElsewhere": "durch eine andere Änderung gekürzt",
+          "gone": "gelöscht",
+          "unknown": "unbekannt"
+        },
+        "continuation": {
+          "present": "auf dem Server",
+          "changed": "auf dem Server, aber nicht so, wie Satchel sie geschrieben hat",
+          "absent": "nicht auf dem Server",
+          "unknown": "unbekannt"
+        },
+        "locked": "Die Serie ist gesperrt. Prüfe sie, bevor du sie entsperrst.",
+        "stop": "Nicht weiter versuchen",
+        "unlock": "Serie entsperren",
+        "dismiss": "Ausblenden",
+        "showDismissed": "Ausgeblendete zeigen ({count})",
+        "hideDismissed": "Ausgeblendete verbergen"
+      },
       "toast": {
         "accepted": "Zusage gesendet.",
         "declined": "Absage gesendet.",
@@ -760,6 +823,7 @@
         "noAccount": "Kein Account verfügbar.",
         "eventCreated": "Termin erstellt.",
         "eventUpdated": "Termin aktualisiert.",
+        "splitReverted": "Die Änderung an „{name}“ und den folgenden Terminen wurde zurückgenommen.",
         "saveFailed": "Speichern fehlgeschlagen: {error}",
         "imported": "Importiert: {name}",
         "importFailed": "Import fehlgeschlagen: {error}"

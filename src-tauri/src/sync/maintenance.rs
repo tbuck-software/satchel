@@ -245,6 +245,26 @@ async fn run_sender_sweeps(pool: &SqlitePool, app: &AppHandle) {
     }
 }
 
+/// Finish or undo "this and following" changes that were interrupted (ADR 0028),
+/// the first pass right at startup.
+pub fn spawn_calendar_split_worker(pool: SqlitePool, app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(60));
+        loop {
+            interval.tick().await;
+            match satchel_core::calendar::split::resume_pending(&pool, chrono::Utc::now()).await {
+                Ok(0) => {}
+                Ok(_) => {
+                    let _ = app.emit("calendar:split-settled", ());
+                }
+                Err(err) => {
+                    warn!(target: "satchel::maintenance", "series split resume failed: {err}")
+                }
+            }
+        }
+    });
+}
+
 pub fn spawn_followup_worker(pool: SqlitePool, app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(60));

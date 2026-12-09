@@ -22,6 +22,7 @@ mod ics_series;
 mod outlook;
 pub mod reminders;
 pub mod series;
+pub mod split;
 pub(crate) mod vtimezone;
 pub(crate) mod zones;
 
@@ -227,11 +228,7 @@ pub async fn save_event(
         {
             return Err(CalendarError::EventChanged.into());
         }
-        if input.scope == RecurrenceScope::Following && existing.event.source != "local" {
-            return Err(SaveError::Validation(
-                "backend.errors.calendarFollowingRemoteUnsupported",
-            ));
-        }
+        split::settle_before_write(pool, existing).await?;
         match existing.event.source.as_str() {
             "outlook" => return outlook::save_edit(pool, &plan, existing).await,
             "google" => return google::save_edit(pool, &plan, existing).await,
@@ -540,11 +537,7 @@ pub async fn delete_event(
         .event_edit_state(&remote.account_id, row_id)
         .await?
         .ok_or(CalendarError::EventNotFound)?;
-    if scope == Some(RecurrenceScope::Following) && remote.source != "local" {
-        return Err(SaveError::Validation(
-            "backend.errors.calendarFollowingRemoteUnsupported",
-        ));
-    }
+    split::settle_before_write(pool, &edit).await?;
     match remote.source.as_str() {
         // An omitted scope stays on one occurrence; a series master needs an explicit All.
         "outlook" => return outlook::delete(pool, &remote, &edit, scope).await,
@@ -642,13 +635,17 @@ pub async fn list_events(
     }
     let after = Utc::now() - Duration::days(EXPAND_PAST_DAYS);
     let mut listed = Vec::with_capacity(events.len());
-    for event in events {
-        match series
-            .get(&event.id)
-            .and_then(|raw| expand_series(&event, raw, after))
-        {
+    for mut event in events {
+        let raw = series.get(&event.id);
+        match raw.and_then(|raw| expand_series(&event, raw, after)) {
             Some(occurrences) => listed.extend(occurrences),
-            None => listed.push(event),
+            None => {
+                // A series that cannot be expanded is only changed as a whole.
+                if raw.is_some_and(|raw| ics_series::is_series(raw, &event.uid).unwrap_or(false)) {
+                    event.recurrence_instance = 2;
+                }
+                listed.push(event);
+            }
         }
     }
     listed.sort_by(|a, b| a.starts_at.cmp(&b.starts_at));

@@ -260,6 +260,49 @@ pub async fn delete_calendar_event(
         .map_err(Into::into)
 }
 
+/// Titles of series changes undone in the background, each reported once.
+#[tauri::command]
+pub async fn take_calendar_split_notices(
+    pool: tauri::State<'_, SqlitePool>,
+) -> CommandResult<Vec<String>> {
+    satchel_core::calendar::split::take_reverted(pool.inner())
+        .await
+        .map_err(Into::into)
+}
+
+/// Unfinished series changes, with what was last seen of both halves.
+#[tauri::command]
+pub async fn list_calendar_series_splits(
+    pool: tauri::State<'_, SqlitePool>,
+    include_dismissed: bool,
+) -> CommandResult<Vec<satchel_core::calendar::split::SeriesSplitStatus>> {
+    satchel_core::calendar::split::unfinished(pool.inner(), include_dismissed)
+        .await
+        .map_err(Into::into)
+}
+
+/// Stop retrying a series change and release its series.
+#[tauri::command]
+pub async fn stop_calendar_series_split(
+    pool: tauri::State<'_, SqlitePool>,
+    id: String,
+) -> CommandResult<()> {
+    satchel_core::calendar::split::stop(pool.inner(), &id)
+        .await
+        .map_err(Into::into)
+}
+
+/// Hide a stopped series change.
+#[tauri::command]
+pub async fn dismiss_calendar_series_split(
+    pool: tauri::State<'_, SqlitePool>,
+    id: String,
+) -> CommandResult<()> {
+    satchel_core::calendar::split::dismiss(pool.inner(), &id)
+        .await
+        .map_err(Into::into)
+}
+
 /// Answer an invitation of a provider calendar (Google) as the account itself.
 #[tauri::command]
 pub async fn respond_to_calendar_event(

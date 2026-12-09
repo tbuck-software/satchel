@@ -285,7 +285,6 @@
       "calendarEventOwnership": "Dieser Kalendertermin gehört zu einem anderen Konto.",
       "calendarEventReadOnly": "Der Kalenderanbieter erlaubt diesem Konto keine Änderung am Termin: Du nimmst nur teil, oder der Kalender ist schreibgeschützt.",
       "calendarFileReadFailed": "Die Kalenderdatei konnte nicht gelesen werden.",
-      "calendarFollowingRemoteUnsupported": "Dieser und die folgenden Termine lassen sich nur in einem lokalen Kalender ändern. Ändere diesen Termin oder alle Termine.",
       "calendarInviteCancelled": "Eine abgesagte Einladung kann nicht beantwortet werden.",
       "calendarInviteInvalid": "Die gespeicherte Einladung ist ungültig.",
       "calendarInviteNotFound": "Die Kalendereinladung wurde nicht gefunden.",
@@ -301,6 +300,9 @@
       "calendarResponseInvalid": "Wähle eine gültige Antwort auf die Einladung.",
       "calendarRichDescriptionReadOnly": "Diese Beschreibung ist in deinem Kalender formatiert und verlöre hier Links und Layout. Bearbeite sie in deiner Kalender-App.",
       "calendarScopeRequired": "Wähle, ob nur dieser Termin, die folgenden Termine oder die ganze Serie geändert werden soll.",
+      "calendarSeriesLocked": "Eine frühere Änderung an dieser Serie ist noch offen, deshalb wurde diese nicht gespeichert.",
+      "calendarSplitAttention": "Satchel konnte die Änderung auf dem Server nicht bestätigen und hat angehalten. Der Kalender zeigt, was dort gefunden wurde.",
+      "calendarSplitPending": "Der Kalenderserver hat die Änderung noch nicht vollständig bestätigt. Satchel schließt sie selbst ab oder nimmt sie zurück.",
       "calendarTimeInvalid": "Gib eine gültige Terminzeit ein.",
       "calendarTimeZoneInvalid": "Die Zeitzone ist nicht bekannt.",
       "calendarTitleRequired": "Gib einen Termintitel ein.",
@@ -832,6 +834,37 @@
       "outlook": "Outlook-Kalender",
       "show": "Einblenden"
     },
+    "split": {
+      "attention": "„{name}“ braucht deine Aufmerksamkeit",
+      "continuation": {
+        "absent": "nicht auf dem Server",
+        "changed": "auf dem Server, aber nicht so, wie Satchel sie geschrieben hat",
+        "present": "auf dem Server",
+        "unknown": "unbekannt"
+      },
+      "dismiss": "Ausblenden",
+      "dismissed": "Ausgeblendet: die Änderung an „{name}“",
+      "hideDismissed": "Ausgeblendete verbergen",
+      "locked": "Die Serie ist gesperrt. Prüfe sie, bevor du sie entsperrst.",
+      "newHalf": "Neue Serie in „{calendar}“, ab dem {date}: {state}.",
+      "noNewHalf": "Keine neue Serie: es war eine Löschung.",
+      "notVerified": "Noch nicht geprüft.",
+      "oldHalf": "Alte Serie in „{calendar}“, vor dem {date}: {state}.",
+      "original": {
+        "changed": "anderswo geändert",
+        "cut": "gekürzt",
+        "cutElsewhere": "durch eine andere Änderung gekürzt",
+        "gone": "gelöscht",
+        "uncut": "nicht gekürzt",
+        "unknown": "unbekannt"
+      },
+      "pending": "„{name}“ und die folgenden Termine werden noch geändert",
+      "showDismissed": "Ausgeblendete zeigen ({count})",
+      "stop": "Nicht weiter versuchen",
+      "stopped": "Änderung an „{name}“ abgebrochen",
+      "unlock": "Serie entsperren",
+      "verified": "Zuletzt geprüft {time}."
+    },
     "status": {
       "accepted": "Zugesagt",
       "cancelled": "Vom Organisator abgesagt",
@@ -856,6 +889,7 @@
       "rsvpFailed": "RSVP fehlgeschlagen: {error}",
       "rsvpSent": "RSVP gesendet.",
       "saveFailed": "Speichern fehlgeschlagen: {error}",
+      "splitReverted": "Die Änderung an „{name}“ und den folgenden Terminen wurde zurückgenommen.",
       "tentative": "Antwort „Vielleicht“ gesendet."
     },
     "undated": {

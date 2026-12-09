@@ -2029,36 +2029,6 @@ async fn moving_all_occurrences_moves_the_series_master_by_the_same_step() {
 }
 
 #[tokio::test]
-async fn this_and_the_following_is_refused_for_an_outlook_calendar() {
-    let (pool, id, graph) = series_fixture().await;
-    let queue = crate::sync::queue::SyncQueue::new();
-    assert!(matches!(
-        crate::calendar::save_event(
-            &pool,
-            &queue,
-            series_edit(&id, crate::calendar::RecurrenceScope::Following),
-        )
-        .await,
-        Err(crate::calendar::SaveError::Validation(
-            "backend.errors.calendarFollowingRemoteUnsupported"
-        ))
-    ));
-    assert!(matches!(
-        crate::calendar::delete_event(
-            &pool,
-            &queue,
-            &id,
-            Some(crate::calendar::RecurrenceScope::Following)
-        )
-        .await,
-        Err(crate::calendar::SaveError::Validation(
-            "backend.errors.calendarFollowingRemoteUnsupported"
-        ))
-    ));
-    assert!(graph.requests().is_empty());
-}
-
-#[tokio::test]
 async fn a_series_with_an_unknown_zone_is_not_rescheduled_by_guessing() {
     let (pool, id, graph) = series_fixture().await;
     graph.reroute(|request, _| {

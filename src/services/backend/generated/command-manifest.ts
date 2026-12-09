@@ -901,6 +901,17 @@ export default {
                 }
             }
         },
+        "dismiss_calendar_series_split": {
+            "kind": "object",
+            "fields": {
+                "id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "dismiss_mobile_notifications": {
             "kind": "object",
             "fields": {
@@ -1537,6 +1548,17 @@ export default {
                         "item": {
                             "kind": "value"
                         }
+                    }
+                }
+            }
+        },
+        "list_calendar_series_splits": {
+            "kind": "object",
+            "fields": {
+                "includeDismissed": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
                     }
                 }
             }
@@ -3259,6 +3281,17 @@ export default {
                 }
             }
         },
+        "stop_calendar_series_split": {
+            "kind": "object",
+            "fields": {
+                "id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "stop_inline_image_backfill": {
             "kind": "object",
             "fields": {}
@@ -3356,6 +3389,10 @@ export default {
                     }
                 }
             }
+        },
+        "take_calendar_split_notices": {
+            "kind": "object",
+            "fields": {}
         },
         "take_pending_notification_thread": {
             "kind": "object",

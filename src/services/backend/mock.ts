@@ -1406,10 +1406,10 @@ function mockReminders(reminders: number[] | null | undefined): string | undefin
 /** Mock Google events on a calendar delegated to the account: nothing of its own to answer. */
 const mockDelegatedEvents = new Set<string>();
 
-/** "This and following" exists for local calendars only (ADR 0027). */
+/** A series master row stands for the whole series, as in the backend. */
 function assertMockScope(event: BackendCalendarEvent, scope: MockScope) {
-  if (scope === 'following' && event.source !== 'local') {
-    throw new Error('backend.errors.calendarFollowingRemoteUnsupported');
+  if (event.recurrence_instance === 2 && scope !== 'all') {
+    throw new Error('backend.errors.calendarOccurrenceInvalid');
   }
 }
 
@@ -1607,6 +1607,24 @@ if (typeof window !== 'undefined' && new URLSearchParams(window.location.search)
     }
   }
 }
+
+/* `?mockSeriesSplit` shows a series change that could not be confirmed. */
+const mockSeriesSplits =
+  typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('mockSeriesSplit')
+    ? [
+        {
+          id: 'split-1',
+          title: 'Design review',
+          progress: 'attention',
+          original: 'cut_elsewhere',
+          continuation: 'present',
+          original_seen_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+          continuation_seen_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+          calendar: 'Work',
+          split_at: '2026-12-16T09:00:00Z',
+        },
+      ]
+    : [];
 
 /*
  * `?mockGoogleCalendar` adds a Google account signed in for calendar
@@ -3518,6 +3536,17 @@ const handlers: Record<string, Handler> = {
   // Outlook account goes to its calendar, one of a Google account with write
   // access to Google, every other one stays local.
   create_calendar_event: ({ input: raw }) => saveMockCalendarEvent(raw as MockEventInput),
+  take_calendar_split_notices: () => [],
+  list_calendar_series_splits: ({ includeDismissed }) =>
+    mockSeriesSplits.filter((split) => includeDismissed || split.progress !== 'dismissed').map((split) => ({ ...split })),
+  stop_calendar_series_split: ({ id }) => {
+    const split = mockSeriesSplits.find((own) => own.id === id);
+    if (split) split.progress = 'stopped';
+  },
+  dismiss_calendar_series_split: ({ id }) => {
+    const split = mockSeriesSplits.find((own) => own.id === id && own.progress === 'stopped');
+    if (split) split.progress = 'dismissed';
+  },
   delete_calendar_event: ({ id, scope }) => deleteMockCalendarEvent(String(id), (scope as MockScope | null) ?? null),
   respond_to_calendar_event: ({ id, response }) => {
     const event = calendarEvents.find((item) => item.id === id);

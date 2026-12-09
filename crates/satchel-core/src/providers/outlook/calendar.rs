@@ -54,7 +54,7 @@ const PREFER_UTC: &str = "outlook.timezone=\"UTC\"";
 
 #[cfg(test)]
 thread_local! {
-    static TEST_API_BASE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static TEST_API_BASE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 fn api_base() -> String {
@@ -1114,7 +1114,7 @@ pub enum WriteError {
     Remote(#[from] SyncError),
 }
 
-fn time_json(
+pub(crate) fn time_json(
     time: chrono::DateTime<chrono::Utc>,
     all_day: bool,
     zone: Option<chrono_tz::Tz>,
@@ -1137,18 +1137,18 @@ fn time_json(
     json!({ "dateTime": date_time, "timeZone": name })
 }
 
-fn reminder_json(reminder: Option<i64>) -> Value {
+pub(crate) fn reminder_json(reminder: Option<i64>) -> Value {
     match reminder {
         Some(minutes) => json!({ "isReminderOn": true, "reminderMinutesBeforeStart": minutes }),
         None => json!({ "isReminderOn": false }),
     }
 }
 
-fn text_body(description: Option<&str>) -> Value {
+pub(crate) fn text_body(description: Option<&str>) -> Value {
     json!({ "contentType": "text", "content": description.unwrap_or_default() })
 }
 
-fn location_json(location: Option<&str>) -> Value {
+pub(crate) fn location_json(location: Option<&str>) -> Value {
     json!({ "displayName": location.unwrap_or_default() })
 }
 
@@ -1354,6 +1354,7 @@ async fn accepted(
         200..=299 => Ok(response),
         403 => Err(WriteError::Forbidden),
         404 => Err(WriteError::Gone),
+        412 => Err(WriteError::Changed),
         _ => {
             let body = response.text().await.unwrap_or_default();
             Err(http_failure("outlook", label, status, &body).into())
@@ -1415,6 +1416,136 @@ pub async fn delete_event(
     match accepted(response, "calendar delete").await {
         Ok(_) | Err(WriteError::Gone) => Ok(()),
         Err(error) => Err(error),
+    }
+}
+
+/// An event as Graph returned it, in the mirror's terms.
+pub(crate) fn mapped(account_id: &str, value: Value) -> Option<MirroredEvent> {
+    map_event(account_id, true, serde_json::from_value(value).ok()?)
+}
+
+/// Untyped access to events, for a series split (ADR 0028). Paths start at `me`.
+pub(crate) struct Events(Graph);
+
+impl Events {
+    pub(crate) async fn connect(pool: &SqlitePool, account_id: &str) -> Result<Self, WriteError> {
+        connect_for_write(pool, account_id).await.map(Self)
+    }
+
+    fn url(&self, path: &[&str], query: &[(&str, &str)]) -> Result<reqwest::Url, WriteError> {
+        let mut segments = vec!["me"];
+        segments.extend(path);
+        let mut url = self.0.url(&segments)?;
+        for (name, value) in query {
+            url.query_pairs_mut().append_pair(name, value);
+        }
+        Ok(url)
+    }
+
+    async fn send(
+        &self,
+        method: reqwest::Method,
+        url: reqwest::Url,
+        body: Option<&Value>,
+    ) -> Result<reqwest::Response, WriteError> {
+        self.send_matching(method, url, body, None).await
+    }
+
+    /// `if_match` is the `@odata.etag` the write is conditional on.
+    async fn send_matching(
+        &self,
+        method: reqwest::Method,
+        url: reqwest::Url,
+        body: Option<&Value>,
+        if_match: Option<&str>,
+    ) -> Result<reqwest::Response, WriteError> {
+        let response = send_waiting_out_throttling(
+            || {
+                let mut request = self.0.request(method.clone(), url.clone());
+                if let Some(etag) = if_match {
+                    request = request.header(reqwest::header::IF_MATCH, etag);
+                }
+                match body {
+                    Some(body) => request.json(body),
+                    None => request,
+                }
+            },
+            "calendar series split",
+        )
+        .await?;
+        accepted(response, "calendar series split").await
+    }
+
+    pub(crate) async fn get(
+        &self,
+        path: &[&str],
+        query: &[(&str, &str)],
+    ) -> Result<Value, WriteError> {
+        let url = self.url(path, query)?;
+        let response = self.send(reqwest::Method::GET, url, None).await?;
+        Ok(parse(response, "calendar series split").await?)
+    }
+
+    /// Every entry of a paged collection.
+    pub(crate) async fn list(
+        &self,
+        path: &[&str],
+        query: &[(&str, &str)],
+    ) -> Result<Vec<Value>, WriteError> {
+        let mut url = self.url(path, query)?;
+        let mut items = Vec::new();
+        loop {
+            let response = self.send(reqwest::Method::GET, url, None).await?;
+            let page: Page<Value> = parse(response, "calendar series split").await?;
+            items.extend(page.value);
+            match page.next_link {
+                Some(next) => url = self.0.follow(&next)?,
+                None => return Ok(items),
+            }
+        }
+    }
+
+    pub(crate) async fn post(&self, path: &[&str], body: &Value) -> Result<Value, WriteError> {
+        let url = self.url(path, &[])?;
+        let response = self.send(reqwest::Method::POST, url, Some(body)).await?;
+        Ok(parse(response, "calendar series split").await?)
+    }
+
+    pub(crate) async fn patch(&self, id: &str, body: &Value) -> Result<(), WriteError> {
+        let url = self.url(&["events", id], &[])?;
+        self.send(reqwest::Method::PATCH, url, Some(body))
+            .await
+            .map(|_| ())
+    }
+
+    /// Conditional on the event's `@odata.etag`; `Changed` when it moved on.
+    pub(crate) async fn patch_matching(
+        &self,
+        id: &str,
+        etag: &str,
+        body: &Value,
+    ) -> Result<(), WriteError> {
+        let url = self.url(&["events", id], &[])?;
+        self.send_matching(reqwest::Method::PATCH, url, Some(body), Some(etag))
+            .await
+            .map(|_| ())
+    }
+
+    /// Conditional on the event's `@odata.etag`; an event already gone is `Gone`.
+    pub(crate) async fn delete_matching(&self, id: &str, etag: &str) -> Result<(), WriteError> {
+        let url = self.url(&["events", id], &[])?;
+        self.send_matching(reqwest::Method::DELETE, url, None, Some(etag))
+            .await
+            .map(|_| ())
+    }
+
+    /// An event that is already gone counts as deleted.
+    pub(crate) async fn delete(&self, id: &str) -> Result<(), WriteError> {
+        let url = self.url(&["events", id], &[])?;
+        match self.send(reqwest::Method::DELETE, url, None).await {
+            Ok(_) | Err(WriteError::Gone) => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 }
 
