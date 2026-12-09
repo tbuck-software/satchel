@@ -108,12 +108,29 @@ fn is_exempt(path: &Path) -> bool {
         || name.ends_with("_tests.rs")
 }
 
+/// Repositories that carry `accounts.config` only in its sealed form: the
+/// command that calls them decrypts what they return and encrypts what it
+/// passes in. Their SQL left `commands/` (ADR 0003), the accessor did not.
+const SEALED_CARRIERS: &[&str] = &[
+    "db/attachments.rs",
+    "db/messages.rs",
+    "db/provider_labels.rs",
+    "db/reply_context.rs",
+    "db/server_search.rs",
+    "db/sources.rs",
+];
+
+fn carries_sealed_config(path: &Path) -> bool {
+    let name = path.to_string_lossy().replace('\\', "/");
+    SEALED_CARRIERS.iter().any(|tail| name.ends_with(tail))
+}
+
 #[test]
 fn every_config_read_goes_through_the_accessor() {
     let mut offenders = Vec::new();
 
     for path in source_files() {
-        if is_exempt(&path) {
+        if is_exempt(&path) || carries_sealed_config(&path) {
             continue;
         }
         let Ok(raw) = std::fs::read_to_string(&path) else {
@@ -147,7 +164,7 @@ fn every_config_write_goes_through_the_accessor() {
     let mut offenders = Vec::new();
 
     for path in source_files() {
-        if is_exempt(&path) {
+        if is_exempt(&path) || carries_sealed_config(&path) {
             continue;
         }
         let Ok(raw) = std::fs::read_to_string(&path) else {
