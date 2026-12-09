@@ -4,12 +4,17 @@
 //! Table names are the constants below and column names come from the schema,
 //! so no identifier in a statement is ever taken from an export file.
 //!
-//! `accounts.config` travels as stored: redacted, or the ciphertext itself.
-//! Nothing here decrypts it or builds a new one.
+//! An export carries no secret: redacted columns are never selected.
+//! `accounts.config` stays out of both generic statement builders. An import
+//! writes it only as a [`SealedConfig`], from a ciphertext this profile's key
+//! opens for that account.
 
 use std::collections::BTreeMap;
 
-use sqlx::{Executor, Row, Sqlite, SqliteConnection, SqlitePool};
+use sqlx::{Executor, Row, Sqlite, SqliteConnection, SqlitePool, Transaction};
+
+use super::webhooks::WebhookRepository;
+use crate::accounts::{decrypt_account_config, SealedConfig};
 
 /// One exported row: column name to its value as text.
 pub type PortableRow = BTreeMap<String, Option<String>>;
@@ -18,6 +23,12 @@ pub type PortableRow = BTreeMap<String, Option<String>>;
 /// way in. A plain marker rather than an empty string: the import has to tell
 /// "the exporter withheld this" from "the value really is empty".
 const REDACTED_MARKER: &str = "redacted";
+
+/// The credential column of `accounts`.
+const SEALED_COLUMN: &str = "config";
+
+/// Message key for an import file whose stored sign-in is not usable here.
+const CONFIG_REJECTED: &str = "backend.errors.importAccountConfigRejected";
 
 pub struct PortableTable {
     pub name: &'static str,
@@ -47,9 +58,8 @@ pub const PORTABLE_TABLES: &[PortableTable] = &[
         name: "accounts",
         primary_key: &["id"],
         // `config` holds the account secrets: IMAP/SMTP passwords and OAuth
-        // refresh tokens, always encrypted (`encrypt_account_config` has no
-        // plaintext fallback).
-        redacted_columns: &["config", "credentials_ref"],
+        // refresh tokens.
+        redacted_columns: &[SEALED_COLUMN, "credentials_ref"],
     },
     PortableTable {
         name: "folders",
@@ -154,25 +164,26 @@ fn row_filter(table: &str) -> &'static str {
     }
 }
 
-/// A portable table together with its columns as the schema has them. Only
-/// [`columns`] builds one.
+/// A portable table together with the columns generic statements may name.
+/// Only [`columns`] builds one.
 pub struct PortableColumns {
     table: &'static PortableTable,
     names: Vec<String>,
 }
 
-/// Column names of one portable table, in schema order.
+/// Column names of one portable table, in schema order, without
+/// `accounts.config`.
 ///
 /// `pragma_table_info` leaves out generated and hidden columns, which is what
 /// the insert wants anyway.
-pub async fn columns<'e, E>(
+async fn columns<'e, E>(
     executor: E,
     table: &'static PortableTable,
 ) -> Result<PortableColumns, String>
 where
     E: Executor<'e, Database = Sqlite>,
 {
-    let names: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info(?)")
+    let mut names: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info(?)")
         .bind(table.name)
         .fetch_all(executor)
         .await
@@ -183,18 +194,23 @@ where
             table.name
         ));
     }
+    if table.name == "accounts" {
+        names.retain(|name| !name.eq_ignore_ascii_case(SEALED_COLUMN));
+    }
     Ok(PortableColumns { table, names })
 }
 
-/// Reads one table and reports how many secret values it let through
-/// unredacted.
-pub async fn export_table(
-    pool: &SqlitePool,
-    table: &'static PortableTable,
-    redact_sensitive: bool,
-) -> Result<(Vec<PortableRow>, usize), String> {
-    let columns = columns(pool, table).await?.names;
-    let selections = columns
+/// The export statement and the columns it reads: everything but the redacted
+/// ones, which are never loaded.
+fn export_statement(columns: &PortableColumns) -> (String, Vec<&str>) {
+    let table = columns.table;
+    let read = columns
+        .names
+        .iter()
+        .map(String::as_str)
+        .filter(|column| !table.redacted_columns.contains(column))
+        .collect::<Vec<_>>();
+    let selections = read
         .iter()
         .map(|column| format!("CAST(\"{column}\" AS TEXT) AS \"{column}\""))
         .collect::<Vec<_>>()
@@ -204,68 +220,97 @@ pub async fn export_table(
         table.name,
         row_filter(table.name)
     );
+    (sql, read)
+}
+
+/// Reads one table. Redacted columns carry the marker.
+pub async fn export_table(
+    pool: &SqlitePool,
+    table: &'static PortableTable,
+) -> Result<Vec<PortableRow>, String> {
+    let columns = columns(pool, table).await?;
+    let (sql, read) = export_statement(&columns);
     let rows = sqlx::query(&sql)
         .fetch_all(pool)
         .await
         .map_err(|err| err.to_string())?;
     let mut out = Vec::with_capacity(rows.len());
-    let mut disclosed = 0usize;
     for row in rows {
-        let mut item = BTreeMap::new();
-        for column in &columns {
-            let secret = table.redacted_columns.contains(&column.as_str());
-            let value = if secret && redact_sensitive {
-                Some(REDACTED_MARKER.to_string())
-            } else {
-                let stored = row
-                    .try_get::<Option<String>, _>(column.as_str())
-                    .map_err(|err| err.to_string())?;
-                if secret && stored.is_some() {
-                    disclosed += 1;
-                }
-                stored
-            };
-            item.insert(column.clone(), value);
+        let mut item = PortableRow::new();
+        for column in &read {
+            let value = row
+                .try_get::<Option<String>, _>(*column)
+                .map_err(|err| err.to_string())?;
+            item.insert(column.to_string(), value);
+        }
+        for column in table.redacted_columns {
+            item.insert(column.to_string(), Some(REDACTED_MARKER.to_string()));
         }
         out.push(item);
     }
-    Ok((out, disclosed))
+    Ok(out)
 }
 
-/// Upsert one imported row and report the rows affected.
-pub async fn upsert_row(
-    conn: &mut SqliteConnection,
-    columns: &PortableColumns,
+/// One generated write and its bind values, in order.
+struct Statement<'a> {
+    sql: String,
+    values: Vec<Option<&'a str>>,
+}
+
+fn value<'r>(row: &'r PortableRow, column: &str) -> Option<&'r str> {
+    row.get(column).and_then(|value| value.as_deref())
+}
+
+/// Only what the file and the current schema agree on. Columns an older export
+/// does not carry stay out of the statement, so the local value is left alone;
+/// columns a newer export carries and this schema does not are ignored.
+fn present_columns<'a>(
+    columns: &'a PortableColumns,
     row: &PortableRow,
-) -> Result<u64, String> {
+) -> Result<Vec<&'a str>, String> {
     let table = columns.table;
-    // Only what the file and the current schema agree on. Columns an older
-    // export does not carry stay out of the statement: the upsert then leaves
-    // the local value alone instead of overwriting it with a default. Columns a
-    // newer export carries and this schema does not are ignored.
     let present = columns
         .names
         .iter()
-        .filter(|column| row.contains_key(column.as_str()))
-        .map(|column| column.as_str())
+        .map(String::as_str)
+        .filter(|column| row.contains_key(*column))
         .collect::<Vec<_>>();
     for key in table.primary_key {
         if !present.contains(key) {
             return Err(format!("import {}: row without {key}", table.name));
         }
     }
+    Ok(present)
+}
 
-    // A redacted export carries a marker where the secret was. Writing it back
-    // would replace a working credential with the word "redacted", so those
-    // columns are left out of the update and keep whatever is here already.
-    let withheld = table
-        .redacted_columns
-        .iter()
-        .filter(|column| {
-            row.get(**column).and_then(|value| value.as_deref()) == Some(REDACTED_MARKER)
-        })
-        .copied()
-        .collect::<Vec<_>>();
+/// A redacted export carries a marker where the secret was. Writing it back
+/// would replace a working credential with the word "redacted", so those
+/// columns are left out of the update and keep whatever is here already.
+fn is_withheld(table: &PortableTable, row: &PortableRow, column: &str) -> bool {
+    table.redacted_columns.contains(&column) && value(row, column) == Some(REDACTED_MARKER)
+}
+
+/// A row that does not exist locally has nothing to keep. It gets an empty
+/// value rather than the marker, so no password-shaped string is stored.
+fn inserted_value<'r>(
+    table: &PortableTable,
+    row: &'r PortableRow,
+    column: &str,
+) -> Option<&'r str> {
+    if is_withheld(table, row, column) {
+        Some("")
+    } else {
+        value(row, column)
+    }
+}
+
+/// The upsert for every table without a sealed column.
+fn upsert_statement<'a>(
+    columns: &PortableColumns,
+    row: &'a PortableRow,
+) -> Result<Statement<'a>, String> {
+    let table = columns.table;
+    let present = present_columns(columns, row)?;
     let placeholders = std::iter::repeat_n("?", present.len())
         .collect::<Vec<_>>()
         .join(", ");
@@ -274,7 +319,7 @@ pub async fn upsert_row(
     let assignments = present
         .iter()
         .filter(|column| !table.primary_key.contains(*column))
-        .filter(|column| !withheld.contains(*column))
+        .filter(|column| !is_withheld(table, row, column))
         .map(|column| format!("{column} = excluded.{column}"))
         .collect::<Vec<_>>()
         .join(", ");
@@ -286,20 +331,61 @@ pub async fn upsert_row(
     } else {
         format!("DO UPDATE SET {assignments}")
     };
-    let sql = format!(
-        "INSERT INTO {} ({column_list}) VALUES ({placeholders}) ON CONFLICT({conflict_target}) {conflict_action}",
-        table.name
-    );
-    let mut query = sqlx::query(&sql);
-    for column in &present {
-        // Rows that do not exist locally have nothing to keep. They get an
-        // empty value rather than the marker: the account is visibly
-        // unconfigured instead of carrying a password-shaped string.
-        let value = if withheld.contains(column) {
-            Some("")
-        } else {
-            row.get(*column).and_then(|value| value.as_deref())
-        };
+    Ok(Statement {
+        sql: format!(
+            "INSERT INTO {} ({column_list}) VALUES ({placeholders}) ON CONFLICT({conflict_target}) {conflict_action}",
+            table.name
+        ),
+        values: present
+            .iter()
+            .map(|column| inserted_value(table, row, column))
+            .collect(),
+    })
+}
+
+/// The update of an existing account's other columns. An upsert cannot do
+/// this: its insert half would have to name `config`, which is `NOT NULL`.
+fn update_statement<'a>(
+    columns: &PortableColumns,
+    row: &'a PortableRow,
+) -> Result<Option<Statement<'a>>, String> {
+    let table = columns.table;
+    let assigned = present_columns(columns, row)?
+        .into_iter()
+        .filter(|column| !table.primary_key.contains(column))
+        .filter(|column| !is_withheld(table, row, column))
+        .collect::<Vec<_>>();
+    if assigned.is_empty() {
+        return Ok(None);
+    }
+    let assignments = assigned
+        .iter()
+        .map(|column| format!("{column} = ?"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let keys = table
+        .primary_key
+        .iter()
+        .map(|key| format!("{key} = ?"))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    Ok(Some(Statement {
+        sql: format!("UPDATE {} SET {assignments} WHERE {keys}", table.name),
+        values: assigned
+            .iter()
+            .chain(table.primary_key)
+            .map(|column| value(row, column))
+            .collect(),
+    }))
+}
+
+async fn execute(
+    conn: &mut SqliteConnection,
+    table: &PortableTable,
+    statement: Statement<'_>,
+) -> Result<u64, String> {
+    let mut query = sqlx::query(&statement.sql);
+    for value in statement.values {
         query = query.bind(value);
     }
     let result = query
@@ -309,24 +395,181 @@ pub async fn upsert_row(
     Ok(result.rows_affected())
 }
 
-/// Withdraw the permission to read a feed from a local address.
-pub async fn forget_feed_local_origin(
+/// Opens a config from an import file for `account_id` and seals it again.
+/// Plaintext and ciphertext under another key or account are refused.
+fn reseal(account_id: &str, row: &PortableRow, stored: &str) -> Result<SealedConfig, String> {
+    let config = decrypt_account_config(account_id, stored).map_err(|_| {
+        let account = value(row, "email").unwrap_or(account_id);
+        serde_json::json!({ "key": CONFIG_REJECTED, "params": { "account": account } }).to_string()
+    })?;
+    SealedConfig::seal(account_id, config.as_str())
+}
+
+async fn insert_account(
     conn: &mut SqliteConnection,
-    account_id: Option<&str>,
+    id: &str,
+    row: &PortableRow,
+    table: &PortableTable,
+    config: &SealedConfig,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE accounts SET feed_local_origin = NULL WHERE id = ?")
-        .bind(account_id)
+    sqlx::query(
+        "INSERT INTO accounts
+         (id, display_name, email, provider, config, credentials_ref, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(id)
+    .bind(value(row, "display_name"))
+    .bind(value(row, "email"))
+    .bind(value(row, "provider"))
+    .bind(config.as_str())
+    .bind(inserted_value(table, row, "credentials_ref"))
+    .bind(value(row, "created_at"))
+    .bind(value(row, "updated_at"))
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+async fn set_account_config(
+    conn: &mut SqliteConnection,
+    id: &str,
+    config: &SealedConfig,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE accounts SET config = ? WHERE id = ?")
+        .bind(config.as_str())
+        .bind(id)
         .execute(conn)
         .await?;
     Ok(())
 }
 
+async fn write_account(
+    conn: &mut SqliteConnection,
+    columns: &PortableColumns,
+    row: &PortableRow,
+) -> Result<u64, String> {
+    let table = columns.table;
+    let update = update_statement(columns, row)?;
+    let id = value(row, "id").ok_or("import accounts: row without id")?;
+    // A missing or redacted config keeps the one that is here.
+    let supplied = match value(row, SEALED_COLUMN) {
+        None | Some(REDACTED_MARKER) => None,
+        Some(stored) => Some(reseal(id, row, stored)?),
+    };
+    let failed = |err: sqlx::Error| format!("import {}: {err}", table.name);
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?)")
+        .bind(id)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(failed)?;
+    let mut written = 0;
+    if !exists {
+        let config = match supplied {
+            Some(config) => config,
+            None => SealedConfig::seal(id, "{}")?,
+        };
+        insert_account(conn, id, row, table, &config)
+            .await
+            .map_err(failed)?;
+        written = 1;
+    } else if let Some(config) = supplied {
+        set_account_config(conn, id, &config)
+            .await
+            .map_err(failed)?;
+        written = 1;
+    }
+    if let Some(statement) = update {
+        written = written.max(execute(conn, table, statement).await?);
+    }
+    // Allowing a local address is a choice made on this device, for the address
+    // it was made for: an import neither brings nor keeps it.
+    sqlx::query("UPDATE accounts SET feed_local_origin = NULL WHERE id = ?")
+        .bind(id)
+        .execute(conn)
+        .await
+        .map_err(failed)?;
+    Ok(written)
+}
+
+/// One platform import: a single transaction that holds the write lock from the
+/// start, so nothing the caller checked can change before it is written.
+/// Dropping it rolls everything back.
+pub struct PortableImport {
+    tx: Transaction<'static, Sqlite>,
+}
+
+impl PortableImport {
+    pub async fn begin(pool: &SqlitePool) -> Result<Self, String> {
+        let tx = pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|err| err.to_string())?;
+        Ok(Self { tx })
+    }
+
+    /// For the caller's checks, which have to see what the import writes to.
+    pub fn connection(&mut self) -> &mut SqliteConnection {
+        &mut self.tx
+    }
+
+    pub async fn columns(
+        &mut self,
+        table: &'static PortableTable,
+    ) -> Result<PortableColumns, String> {
+        columns(&mut *self.tx, table).await
+    }
+
+    /// Write one checked row and report the rows affected.
+    pub async fn write_row(
+        &mut self,
+        columns: &PortableColumns,
+        row: &PortableRow,
+    ) -> Result<u64, String> {
+        let table = columns.table;
+        // An import over an existing webhook is an edit: queued sends built
+        // for the old target, secret or content must not survive it.
+        let webhook_id = (table.name == "local_webhooks")
+            .then(|| value(row, "id"))
+            .flatten();
+        let before = match webhook_id {
+            Some(id) => WebhookRepository::delivery_shape(&mut self.tx, id)
+                .await
+                .map_err(|err| err.to_string())?,
+            None => None,
+        };
+        let written = if table.name == "accounts" {
+            write_account(&mut self.tx, columns, row).await?
+        } else {
+            execute(&mut self.tx, table, upsert_statement(columns, row)?).await?
+        };
+        if let Some(id) = webhook_id {
+            WebhookRepository::drop_pending_if_changed(&mut self.tx, id, before)
+                .await
+                .map_err(|err| err.to_string())?;
+        }
+        Ok(written)
+    }
+
+    pub async fn commit(self) -> Result<(), String> {
+        self.tx.commit().await.map_err(|err| err.to_string())
+    }
+
+    pub async fn rollback(self) -> Result<(), String> {
+        self.tx.rollback().await.map_err(|err| err.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::utils::crypto::{encrypt_aead_with_key, seed_master_key_for_tests, SecretContext};
+    use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+
+    const LOGIN: &str = r#"{"imap":{"password":"hunter2"}}"#;
 
     async fn migrated_pool() -> SqlitePool {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+        seed_master_key_for_tests();
+        let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .connect("sqlite::memory:")
             .await
@@ -350,6 +593,216 @@ mod tests {
             .iter()
             .map(|(key, value)| (key.to_string(), Some(value.to_string())))
             .collect()
+    }
+
+    fn account_row(id: &str, extra: &[(&str, &str)]) -> PortableRow {
+        let mut item = row(&[
+            ("id", id),
+            ("display_name", "Imported"),
+            ("email", "me@example.test"),
+            ("provider", "imap"),
+            ("credentials_ref", REDACTED_MARKER),
+            ("created_at", ""),
+            ("updated_at", ""),
+        ]);
+        item.extend(row(extra));
+        item
+    }
+
+    async fn import_accounts(pool: &SqlitePool, rows: &[PortableRow]) -> Result<(), String> {
+        let mut import = PortableImport::begin(pool).await?;
+        let columns = import.columns(table("accounts")).await?;
+        for item in rows {
+            import.write_row(&columns, item).await?;
+        }
+        import.commit().await
+    }
+
+    /// An existing account with a working login.
+    async fn seed_login(pool: &SqlitePool) -> String {
+        let sealed = SealedConfig::seal("account", LOGIN).unwrap();
+        sqlx::query(
+            "INSERT INTO accounts
+             (id, display_name, email, provider, config, credentials_ref, created_at, updated_at)
+             VALUES ('account', 'Local', 'me@example.test', 'imap', ?, 'ref', '', '')",
+        )
+        .bind(sealed.as_str())
+        .execute(pool)
+        .await
+        .unwrap();
+        sealed.as_str().to_string()
+    }
+
+    async fn stored(pool: &SqlitePool, id: &str) -> (String, String, String) {
+        sqlx::query_as("SELECT config, credentials_ref, display_name FROM accounts WHERE id = ?")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    fn opened(id: &str, config: &str) -> String {
+        decrypt_account_config(id, config).unwrap().into_string()
+    }
+
+    /// `config` must not reach either generic builder, whatever a row carries.
+    #[tokio::test]
+    async fn no_generated_statement_names_the_account_config() {
+        let pool = migrated_pool().await;
+        let names_config = |sql: &str| {
+            sql.split(|c: char| !c.is_alphanumeric() && c != '_')
+                .any(|word| word.eq_ignore_ascii_case("config"))
+        };
+        for table in PORTABLE_TABLES {
+            let columns = columns(&pool, table).await.unwrap();
+            let (export, read) = export_statement(&columns);
+            for column in table.redacted_columns {
+                assert!(!read.contains(column), "{} reads {column}", table.name);
+            }
+            if table.name != "accounts" {
+                continue;
+            }
+            let mut everything: PortableRow = columns
+                .names
+                .iter()
+                .map(|name| (name.clone(), Some("value".to_string())))
+                .collect();
+            everything.insert("config".into(), Some("value".into()));
+            assert!(!columns.names.iter().any(|name| name == "config"));
+            assert!(!names_config(&export), "{export}");
+            let update = update_statement(&columns, &everything).unwrap().unwrap();
+            assert!(!names_config(&update.sql), "{}", update.sql);
+            let upsert = upsert_statement(&columns, &everything).unwrap();
+            assert!(!names_config(&upsert.sql), "{}", upsert.sql);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_account_gets_an_empty_config_sealed_for_it() {
+        let pool = migrated_pool().await;
+        let redacted = account_row("redacted-config", &[("config", REDACTED_MARKER)]);
+        let missing = account_row("no-config", &[("kind", "rss")]);
+        import_accounts(&pool, &[redacted, missing]).await.unwrap();
+        for id in ["redacted-config", "no-config"] {
+            let (config, credentials_ref, name) = stored(&pool, id).await;
+            assert!(config.starts_with("enc:v2:"), "{config}");
+            assert_eq!(opened(id, &config), "{}");
+            assert_eq!(credentials_ref, "");
+            assert_eq!(name, "Imported");
+        }
+        let kind: String = sqlx::query_scalar("SELECT kind FROM accounts WHERE id = 'no-config'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(kind, "rss");
+    }
+
+    #[tokio::test]
+    async fn an_existing_account_keeps_its_login_unless_a_usable_one_arrives() {
+        let pool = migrated_pool().await;
+        let before = seed_login(&pool).await;
+        let redacted = account_row("account", &[("config", REDACTED_MARKER)]);
+        let mut null = account_row("account", &[]);
+        null.insert("config".into(), None);
+        for item in [redacted, null, account_row("account", &[])] {
+            import_accounts(&pool, &[item]).await.unwrap();
+            let (config, credentials_ref, name) = stored(&pool, "account").await;
+            assert_eq!(config, before);
+            assert_eq!(credentials_ref, "ref");
+            assert_eq!(name, "Imported");
+        }
+
+        let other = r#"{"imap":{"password":"changed"}}"#;
+        let supplied = SealedConfig::seal("account", other).unwrap();
+        let item = account_row("account", &[("config", supplied.as_str())]);
+        import_accounts(&pool, &[item]).await.unwrap();
+        let (config, _, _) = stored(&pool, "account").await;
+        assert_ne!(config, supplied.as_str(), "sealed again on the way in");
+        assert_eq!(opened("account", &config), other);
+    }
+
+    #[tokio::test]
+    async fn a_config_this_profile_cannot_open_rolls_the_import_back() {
+        let pool = migrated_pool().await;
+        let before = seed_login(&pool).await;
+        let foreign =
+            encrypt_aead_with_key(LOGIN, &[9; 32], SecretContext::account_config("account"))
+                .unwrap();
+        let elsewhere = SealedConfig::seal("another-account", LOGIN).unwrap();
+        for refused in [
+            foreign.as_str(),
+            elsewhere.as_str(),
+            LOGIN,
+            "",
+            "enc:v2:x:y",
+        ] {
+            let rows = [
+                account_row("fresh", &[]),
+                account_row("account", &[]),
+                account_row("account", &[("config", refused)]),
+            ];
+            let error = import_accounts(&pool, &rows).await.unwrap_err();
+            assert!(error.contains(CONFIG_REJECTED), "{refused}: {error}");
+            assert!(error.contains("me@example.test"), "{error}");
+            let (config, _, name) = stored(&pool, "account").await;
+            assert_eq!((config.as_str(), name.as_str()), (before.as_str(), "Local"));
+            assert_eq!(opened("account", &config), LOGIN);
+            let accounts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(accounts, 1, "{refused}");
+        }
+    }
+
+    /// Checks made through the import stay true until it commits.
+    #[tokio::test]
+    async fn no_other_writer_commits_between_the_first_read_and_the_import() {
+        let profile = tempfile::tempdir().unwrap();
+        let options = SqliteConnectOptions::new()
+            .filename(profile.path().join("satchel.db"))
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .busy_timeout(std::time::Duration::from_millis(100));
+        let connect = || {
+            SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect_with(options.clone())
+        };
+        let pool = connect().await.unwrap();
+        sqlx::migrate!("./src/db/migrations")
+            .run(&pool)
+            .await
+            .unwrap();
+        let competitor = connect().await.unwrap();
+        let competing_write = || {
+            sqlx::query(
+                "INSERT INTO local_webhooks (id, url, created_at, updated_at)
+                 VALUES ('other', 'http://127.0.0.1/other', '', '')",
+            )
+            .execute(&competitor)
+        };
+
+        let mut import = PortableImport::begin(&pool).await.unwrap();
+        let columns = import.columns(table("local_webhooks")).await.unwrap();
+        let seen: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM local_webhooks")
+            .fetch_one(import.connection())
+            .await
+            .unwrap();
+        assert_eq!(seen, 0);
+        assert!(
+            competing_write().await.is_err(),
+            "another connection committed ahead of the import"
+        );
+        let incoming = row(&[
+            ("id", "hook"),
+            ("url", "http://127.0.0.1/a"),
+            ("created_at", ""),
+            ("updated_at", ""),
+        ]);
+        import.write_row(&columns, &incoming).await.unwrap();
+        import.commit().await.unwrap();
+        competing_write().await.unwrap();
     }
 
     /// The upsert only protects the child rows while the conflict target is the
@@ -383,11 +836,16 @@ mod tests {
                 .unwrap_or_else(|err| panic!("columns of {}: {err}", table.name));
             assert!(!schema.is_empty(), "{} is not in the schema", table.name);
 
-            let exported = columns(&pool, table)
+            let named = columns(&pool, table)
                 .await
                 .unwrap_or_else(|err| panic!("{err}"))
                 .names;
-            assert_eq!(exported, schema, "exported columns of {}", table.name);
+            let mut expected = schema.clone();
+            if table.name == "accounts" {
+                // Never in a generic statement; the export marks it redacted.
+                expected.retain(|name| name != "config");
+            }
+            assert_eq!(named, expected, "named columns of {}", table.name);
 
             for column in table.redacted_columns {
                 assert!(
@@ -410,8 +868,8 @@ mod tests {
         .await
         .unwrap();
         let webhooks = table("local_webhooks");
-        let columns = columns(&pool, webhooks).await.unwrap();
-        let mut conn = pool.acquire().await.unwrap();
+        let mut import = PortableImport::begin(&pool).await.unwrap();
+        let columns = import.columns(webhooks).await.unwrap();
         let mut incoming = row(&[
             ("id", "hook"),
             ("url", "http://127.0.0.1/b"),
@@ -420,44 +878,37 @@ mod tests {
             ("updated_at", ""),
             ("id) VALUES (1); --", "x"),
         ]);
-        assert_eq!(upsert_row(&mut conn, &columns, &incoming).await.unwrap(), 1);
+        assert_eq!(import.write_row(&columns, &incoming).await.unwrap(), 1);
         incoming.remove("id");
         assert_eq!(
-            upsert_row(&mut conn, &columns, &incoming)
-                .await
-                .unwrap_err(),
+            import.write_row(&columns, &incoming).await.unwrap_err(),
             "import local_webhooks: row without id"
         );
-        drop(conn);
+        import.commit().await.unwrap();
 
-        let (rows, disclosed) = export_table(&pool, webhooks, true).await.unwrap();
-        assert_eq!(disclosed, 0);
+        let rows = export_table(&pool, webhooks).await.unwrap();
         assert_eq!(rows[0]["url"].as_deref(), Some("http://127.0.0.1/b"));
         assert_eq!(rows[0]["secret"].as_deref(), Some(REDACTED_MARKER));
-        let (rows, disclosed) = export_table(&pool, webhooks, false).await.unwrap();
-        assert_eq!(disclosed, 1);
-        assert_eq!(rows[0]["secret"].as_deref(), Some("kept"));
+        let secret: String = sqlx::query_scalar("SELECT secret FROM local_webhooks")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(secret, "kept");
     }
 
     #[tokio::test]
     async fn a_local_feed_permission_is_withdrawn() {
         let pool = migrated_pool().await;
-        sqlx::query(
-            "INSERT INTO accounts
-             (id, display_name, email, provider, config, credentials_ref, created_at, updated_at,
-              feed_local_origin)
-             VALUES ('feed', 'Feed', 'http://192.168.1.5/f', 'rss', '{}', 'ref', '', '',
-                     'http://192.168.1.5')",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        let mut conn = pool.acquire().await.unwrap();
-        forget_feed_local_origin(&mut conn, Some("feed"))
+        seed_login(&pool).await;
+        sqlx::query("UPDATE accounts SET feed_local_origin = 'http://192.168.1.5'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        import_accounts(&pool, &[account_row("account", &[])])
             .await
             .unwrap();
         let origin: Option<String> = sqlx::query_scalar("SELECT feed_local_origin FROM accounts")
-            .fetch_one(&mut *conn)
+            .fetch_one(&pool)
             .await
             .unwrap();
         assert_eq!(origin, None);

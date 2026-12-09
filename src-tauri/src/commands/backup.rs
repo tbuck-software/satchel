@@ -11,7 +11,7 @@ use crate::commands::error::{CommandError, CommandResult};
 use crate::db::backup_snapshot::{self, DatabaseFacts};
 use crate::db::mail_export::{self, ExportScope, MessageExportRow};
 use crate::db::mail_import::{self, ImportedAttachment, ImportedMessage};
-use crate::db::portable_data::{self, PortableRow, PORTABLE_TABLES};
+use crate::db::portable_data::{self, PortableImport, PortableRow, PORTABLE_TABLES};
 use crate::utils::crypto::LiveKey;
 use crate::utils::master_key_guard;
 
@@ -654,11 +654,9 @@ pub async fn export_platform_data(
     state: tauri::State<'_, crate::AppState>,
     pool: tauri::State<'_, SqlitePool>,
     path: String,
-    redact_sensitive: Option<bool>,
 ) -> CommandResult<PlatformDataResult> {
     let destination = state.write_grants.take_export(&app, &path)?;
-    let (export, row_count) =
-        collect_platform_export(pool.inner(), redact_sensitive.unwrap_or(true)).await?;
+    let (export, row_count) = collect_platform_export(pool.inner()).await?;
     let json = serde_json::to_string_pretty(&export).map_err(|err| err.to_string())?;
     tokio::fs::write(destination.path(), json)
         .await
@@ -711,19 +709,14 @@ pub async fn import_platform_data(
     })
 }
 
-/// Read every portable table and report the rows collected.
-async fn collect_platform_export(
-    pool: &SqlitePool,
-    redact_sensitive: bool,
-) -> Result<(PlatformDataExport, usize), String> {
+/// Read every portable table and report the rows collected. The file carries
+/// no secret, and there is no way to ask for one.
+async fn collect_platform_export(pool: &SqlitePool) -> Result<(PlatformDataExport, usize), String> {
     let mut tables = BTreeMap::new();
     let mut row_count = 0usize;
-    let mut disclosed = 0usize;
     for table in PORTABLE_TABLES {
-        let (rows, table_disclosed) =
-            portable_data::export_table(pool, table, redact_sensitive).await?;
+        let rows = portable_data::export_table(pool, table).await?;
         row_count += rows.len();
-        disclosed += table_disclosed;
         tables.insert(table.name.to_string(), rows);
     }
 
@@ -731,10 +724,7 @@ async fn collect_platform_export(
         PlatformDataExport {
             schema_version: 1,
             exported_at: chrono::Utc::now().to_rfc3339(),
-            // Read off the file, not off the request: the promise is about what
-            // the file contains, and a file that carries one secret is not a
-            // redacted file no matter what was asked for.
-            redacted_sensitive: disclosed == 0,
+            redacted_sensitive: true,
             tables,
         },
         row_count,
@@ -914,6 +904,20 @@ async fn apply_platform_export(
     pool: &SqlitePool,
     parsed: &PlatformDataExport,
 ) -> Result<ImportOutcome, String> {
+    apply_platform_export_unless(app, pool, parsed, || {
+        IMPORT_CANCELLED.swap(false, Ordering::SeqCst)
+    })
+    .await
+}
+
+/// [`apply_platform_export`] with the cancel request as a parameter. It is asked
+/// before every table and once more before the commit.
+async fn apply_platform_export_unless(
+    app: Option<&tauri::AppHandle>,
+    pool: &SqlitePool,
+    parsed: &PlatformDataExport,
+    mut cancelled: impl FnMut() -> bool + Send,
+) -> Result<ImportOutcome, String> {
     let mut progress = ImportProgress {
         kind: "platform".into(),
         total: PORTABLE_TABLES.len() as i64,
@@ -922,26 +926,30 @@ async fn apply_platform_export(
     };
     emit_import_progress(app, &progress);
 
-    let mut tx = pool.begin().await.map_err(|err| err.to_string())?;
+    let mut import = PortableImport::begin(pool).await?;
     let mut outcome = ImportOutcome::default();
     let mut skipped = SkippedParents::default();
-    for table in PORTABLE_TABLES {
-        if IMPORT_CANCELLED.swap(false, Ordering::SeqCst) {
-            drop(tx);
+    let mut tables = PORTABLE_TABLES.iter();
+    loop {
+        if cancelled() {
+            import.rollback().await?;
             progress.running = false;
             progress.finished_reason = Some("cancelled".into());
             emit_import_progress(app, &progress);
             return Err("backend.errors.importCancelled".to_string());
         }
+        let Some(table) = tables.next() else {
+            break;
+        };
         progress.done += 1;
         emit_import_progress(app, &progress);
         let Some(rows) = parsed.tables.get(table.name) else {
             continue;
         };
-        let columns = portable_data::columns(&mut *tx, table).await?;
+        let columns = import.columns(table).await?;
         for row in rows {
             let mut row = row.clone();
-            match vet_import_row(&mut tx, table.name, &mut row, &mut skipped).await? {
+            match vet_import_row(import.connection(), table.name, &mut row, &mut skipped).await? {
                 RowVerdict::Skip => {
                     outcome.skipped += 1;
                     continue;
@@ -949,40 +957,10 @@ async fn apply_platform_export(
                 RowVerdict::HeldBack => outcome.held_back += 1,
                 RowVerdict::Import => {}
             }
-            // An import over an existing webhook is an edit: queued sends built
-            // for the old target, secret or content must not survive it.
-            let webhook_id = (table.name == "local_webhooks")
-                .then(|| row.get("id").cloned().flatten())
-                .flatten();
-            let before = match &webhook_id {
-                Some(id) => {
-                    satchel_core::db::webhooks::WebhookRepository::delivery_shape(&mut tx, id)
-                        .await
-                        .map_err(|err| err.to_string())?
-                }
-                None => None,
-            };
-            outcome.rows += portable_data::upsert_row(&mut tx, &columns, &row).await? as usize;
-            // Allowing a local address is a choice made on this device, for
-            // the address it was made for: an import neither brings nor keeps it.
-            if table.name == "accounts" {
-                portable_data::forget_feed_local_origin(
-                    &mut tx,
-                    row.get("id").and_then(|id| id.as_deref()),
-                )
-                .await
-                .map_err(|err| err.to_string())?;
-            }
-            if let Some(id) = &webhook_id {
-                satchel_core::db::webhooks::WebhookRepository::drop_pending_if_changed(
-                    &mut tx, id, before,
-                )
-                .await
-                .map_err(|err| err.to_string())?;
-            }
+            outcome.rows += import.write_row(&columns, &row).await? as usize;
         }
     }
-    tx.commit().await.map_err(|err| err.to_string())?;
+    import.commit().await?;
 
     progress.running = false;
     progress.finished_reason = Some("completed".into());
@@ -2379,7 +2357,7 @@ mod tests {
                 .expect("seed a column added after 0019");
         }
 
-        let (export, _) = collect_platform_export(&source, false)
+        let (export, _) = collect_platform_export(&source)
             .await
             .expect("export platform data");
         let target = migrated_pool().await;
@@ -2442,7 +2420,7 @@ mod tests {
             .await
             .expect("mark the account as a calendar source");
 
-        let (mut export, _) = collect_platform_export(&pool, false)
+        let (mut export, _) = collect_platform_export(&pool)
             .await
             .expect("export platform data");
         let accounts = export
@@ -2482,7 +2460,7 @@ mod tests {
                 .await
                 .expect("seed a local task");
         }
-        let (export, _) = collect_platform_export(&source, false)
+        let (export, _) = collect_platform_export(&source)
             .await
             .expect("export platform data");
         let target = migrated_pool().await;
@@ -2533,7 +2511,7 @@ mod tests {
         ] {
             sqlx::query(statement).execute(&source).await.expect("seed");
         }
-        let (export, _) = collect_platform_export(&source, false)
+        let (export, _) = collect_platform_export(&source)
             .await
             .expect("export platform data");
         assert_eq!(export.tables["tasks"].len(), 2, "only local work travels");
@@ -2555,7 +2533,7 @@ mod tests {
         let pool = migrated_pool().await;
         seed_account_with_children(&pool).await;
 
-        let (export, _) = collect_platform_export(&pool, false)
+        let (export, _) = collect_platform_export(&pool)
             .await
             .expect("export platform data");
         apply_platform_export(None, &pool, &export)
@@ -2593,7 +2571,7 @@ mod tests {
         let pool = migrated_pool().await;
         seed_account_with_children(&pool).await;
 
-        let (mut export, _) = collect_platform_export(&pool, false)
+        let (mut export, _) = collect_platform_export(&pool)
             .await
             .expect("export platform data");
         let accounts = export
@@ -2788,7 +2766,7 @@ mod tests {
                     ("email", Some("http://169.254.169.254/latest")),
                     ("provider", Some("rss")),
                     ("kind", Some("rss")),
-                    ("config", Some("{}")),
+                    ("config", Some("redacted")),
                     ("credentials_ref", Some("")),
                     ("created_at", Some("")),
                     ("updated_at", Some("")),
@@ -2863,7 +2841,7 @@ mod tests {
                 ("email", Some("http://192.168.1.5/feed")),
                 ("provider", Some("rss")),
                 ("kind", Some("rss")),
-                ("config", Some("{}")),
+                ("config", Some("redacted")),
                 ("credentials_ref", Some("")),
                 ("feed_local_origin", Some("http://192.168.1.5")),
                 ("created_at", Some("")),
@@ -2890,7 +2868,7 @@ mod tests {
                 ("email", Some("http://192.168.1.5/admin/delete")),
                 ("provider", Some("rss")),
                 ("kind", Some("rss")),
-                ("config", Some("{}")),
+                ("config", Some("redacted")),
                 ("credentials_ref", Some("")),
                 ("created_at", Some("")),
                 ("updated_at", Some("")),
@@ -3156,7 +3134,7 @@ mod tests {
             .await
             .expect("store an encrypted config");
 
-        let (export, _) = collect_platform_export(&pool, true)
+        let (export, _) = collect_platform_export(&pool)
             .await
             .expect("export platform data");
         let json = serde_json::to_string(&export).expect("serialize export");
@@ -3166,7 +3144,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn platform_export_redacts_the_webhook_secret_by_default() {
+    async fn platform_export_redacts_the_webhook_secret() {
         let pool = migrated_pool().await;
         seed_account_with_children(&pool).await;
         sqlx::query("UPDATE local_webhooks SET secret = 'whsec-the-signing-secret'")
@@ -3174,39 +3152,17 @@ mod tests {
             .await
             .expect("store a secret");
 
-        let (redacted, _) = collect_platform_export(&pool, true).await.expect("export");
-        assert!(!serde_json::to_string(&redacted)
+        let (export, _) = collect_platform_export(&pool).await.expect("export");
+        assert!(!serde_json::to_string(&export)
             .unwrap()
             .contains("whsec-the-signing-secret"));
-        let (opted_in, _) = collect_platform_export(&pool, false).await.expect("export");
-        assert!(serde_json::to_string(&opted_in)
-            .unwrap()
-            .contains("whsec-the-signing-secret"));
-    }
-
-    /// The manifest describes the file, not the request: an export that keeps
-    /// the secrets must not claim to be redacted.
-    #[tokio::test]
-    async fn an_unredacted_export_says_so() {
-        let pool = migrated_pool().await;
-        seed_account_with_children(&pool).await;
-        sqlx::query("UPDATE accounts SET config = 'enc:v1:the-account-secret'")
-            .execute(&pool)
-            .await
-            .expect("store an encrypted config");
-
-        let (export, _) = collect_platform_export(&pool, false)
-            .await
-            .expect("export platform data");
-
-        assert!(!export.redacted_sensitive);
     }
 
     #[tokio::test]
     async fn platform_import_keeps_the_local_config_when_the_export_was_redacted() {
         let pool = migrated_pool().await;
         seed_account_with_children(&pool).await;
-        let (export, _) = collect_platform_export(&pool, true)
+        let (export, _) = collect_platform_export(&pool)
             .await
             .expect("export platform data");
         sqlx::query("UPDATE accounts SET config = 'enc:v1:rotated-since-the-export'")
@@ -3235,7 +3191,7 @@ mod tests {
             .expect("store an encrypted config");
         let before = account_secrets(&pool).await;
 
-        let (export, _) = collect_platform_export(&pool, true)
+        let (export, _) = collect_platform_export(&pool)
             .await
             .expect("export platform data");
         apply_platform_export(None, &pool, &export)
@@ -3243,6 +3199,59 @@ mod tests {
             .expect("import platform data");
 
         assert_eq!(account_secrets(&pool).await, before);
+    }
+
+    /// A file nobody here encrypted changes nothing, in any table.
+    #[tokio::test]
+    async fn an_import_with_an_unusable_config_writes_nothing() {
+        let pool = migrated_pool().await;
+        seed_account_with_children(&pool).await;
+        let before = account_secrets(&pool).await;
+        let (mut export, _) = collect_platform_export(&pool).await.expect("export");
+        let signature = &mut export.tables.get_mut("signatures").expect("signatures")[0];
+        signature.insert("name".into(), Some("Renamed".into()));
+        let account = &mut export.tables.get_mut("accounts").expect("accounts")[0];
+        account.insert("display_name".into(), Some("Renamed".into()));
+        account.insert("config".into(), Some(r#"{"imap":{"password":"x"}}"#.into()));
+
+        let error = apply_platform_export(None, &pool, &export)
+            .await
+            .expect_err("a plaintext config");
+
+        assert_eq!(
+            CommandError::from(error).key,
+            "backend.errors.importAccountConfigRejected"
+        );
+        assert_eq!(account_secrets(&pool).await, before);
+        let names: (String, String) = sqlx::query_as(
+            "SELECT a.display_name, s.name FROM accounts a JOIN signatures s ON s.account_id = a.id",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("read names");
+        assert_eq!(names, ("Account".into(), "Sig".into()));
+    }
+
+    /// A cancel that arrives while the last table is written still counts.
+    #[tokio::test]
+    async fn a_cancel_before_the_commit_rolls_the_whole_import_back() {
+        let source = migrated_pool().await;
+        seed_account_with_children(&source).await;
+        let (export, _) = collect_platform_export(&source).await.expect("export");
+        let target = migrated_pool().await;
+        let mut asked = 0;
+
+        let error = apply_platform_export_unless(None, &target, &export, || {
+            asked += 1;
+            asked > PORTABLE_TABLES.len()
+        })
+        .await
+        .expect_err("cancelled");
+
+        assert_eq!(error, "backend.errors.importCancelled");
+        for table in ["accounts", "signatures", "local_webhooks"] {
+            assert_eq!(row_count(&target, table).await, 0, "{table}");
+        }
     }
 
     #[tokio::test]
