@@ -13,7 +13,7 @@ pub use crate::db::calendar::{
 use crate::email::calendar::{
     build_invite_reply_ics, extract_ics_block, is_invitation_method, parse_invite,
 };
-use crate::sync::calendar_reminders::nudge;
+use crate::sync::calendar_reminders::{nudge, reconcile};
 use crate::sync::outbox::build_send_action;
 use crate::AppState;
 
@@ -451,16 +451,19 @@ pub struct GoogleCalendarSyncSummary {
 /// accounts' calendars.
 #[tauri::command]
 pub async fn sync_google_calendar(
+    app: tauri::AppHandle,
     pool: tauri::State<'_, SqlitePool>,
     account_id: Option<String>,
 ) -> CommandResult<GoogleCalendarSyncSummary> {
-    sync_google_calendar_with(pool.inner(), account_id.as_deref(), |pool, account_id| {
-        Box::pin(crate::providers::google_calendar::sync_account(
-            pool, account_id,
-        ))
-    })
-    .await
-    .inspect(|_| nudge())
+    let summary =
+        sync_google_calendar_with(pool.inner(), account_id.as_deref(), |pool, account_id| {
+            Box::pin(crate::providers::google_calendar::sync_account(
+                pool, account_id,
+            ))
+        })
+        .await;
+    reconcile(pool.inner(), &app).await;
+    summary
 }
 
 /// Mirror the calendars of every active Outlook account (or one account)
@@ -468,6 +471,7 @@ pub async fn sync_google_calendar(
 /// cost no request; their prompt lives in the calendar settings.
 #[tauri::command]
 pub async fn sync_outlook_calendar(
+    app: tauri::AppHandle,
     pool: tauri::State<'_, SqlitePool>,
     account_id: Option<String>,
 ) -> CommandResult<GoogleCalendarSyncSummary> {
@@ -485,7 +489,7 @@ pub async fn sync_outlook_calendar(
         },
     )
     .await;
-    nudge();
+    reconcile(pool.inner(), &app).await;
     Ok(summary)
 }
 

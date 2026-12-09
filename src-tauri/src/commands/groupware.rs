@@ -60,7 +60,10 @@ pub async fn configure_groupware(
         .update_dav_config(&input.account_id, caldav, carddav, true)
         .await?;
 
-    let summary = dav::sync_groupware_account(pool.inner(), &input.account_id, &config).await?;
+    let synced = dav::sync_groupware_account(pool.inner(), &input.account_id, &config).await;
+    // Also after a failure: part of the calendar may have been written.
+    crate::sync::calendar_reminders::reconcile(pool.inner(), &app).await;
+    let summary = synced?;
     crate::commands::tasks::announce(&app, &summary.task_summary);
     Ok(summary)
 }
@@ -111,6 +114,7 @@ pub async fn sync_groupware(
             }
         }
     }
+    crate::sync::calendar_reminders::reconcile(pool.inner(), &app).await;
     crate::commands::tasks::announce(&app, &total.task_summary);
     Ok(total)
 }
