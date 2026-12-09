@@ -25,8 +25,13 @@ anderen nicht.
 
 **Wie er entsteht.** Satchel zeigt den SHA-256-Fingerabdruck eines gerade
 abgelehnten Handshakes; erst die Bestätigung speichert ihn
-(`tls_certificate_pins`). Eine Bestätigung gilt für genau diesen Server und ist
-danach verbraucht. IMAP und SMTP werden einzeln bestätigt, auch bei gleichem
+(`tls_certificate_pins`). Jede Ablehnung trägt eine einmalige Kennung; die
+Bestätigung nennt sie und verbraucht sie. Satchel verbindet sich dafür nicht
+neu: Ohne passende Ablehnung (Neustart, zurückgenommener Pin, ein neuer
+Fingerabdruck) scheitert die Bestätigung mit `tlsExceptionNoRejection`,
+und die Oberfläche verbindet erneut und zeigt, was der Server jetzt vorlegt.
+Eine Bestätigung gilt für genau diesen Server und ist danach verbraucht und
+lässt sich nach „Rückgängig“ nicht wiederholen. IMAP und SMTP werden einzeln bestätigt, auch bei gleichem
 Zertifikat: Keine Bestätigung prüft oder pinnt einen zweiten Port mit.
 
 **Was ein Pin bewirkt.** Besteht er, entscheidet er allein. Genau dieses
@@ -41,11 +46,19 @@ durch eine Frist nicht aufzuhalten.
 
 **Nicht geladen ist nicht leer.** Lassen sich die Pins beim Start nicht lesen,
 scheitern Verbindungen zu lokalen Servern, bis das Laden (mit Wiederholung)
-gelingt.
+gelingt. Das gilt auch für eine Zeile, die sich nicht entschlüsseln lässt
+(unbekanntes Protokoll): Das Laden scheitert als Ganzes, die Pins im Speicher
+werden verworfen. Ein unlesbares Datum macht einen Pin dagegen nicht
+unwirksam; es dient nur der Anzeige.
 
 **Einrichtung.** Noch gibt es kein Konto. Der Pin liegt bis `add_account` nur im
 Speicher, gebunden an diese eine Einrichtung; Abbrechen verwirft ihn samt den
-offenen Ablehnungen. Konto und Pins werden zusammen übernommen oder gar nicht.
+offenen Ablehnungen. Konto und Pins werden in **einer** Datenbanktransaktion übernommen
+(`create_email_adopting_pins`), auch beim Wiedereinrichten eines Kontos nach
+zurückgesetzten Zugangsdaten. Scheitert das Schreiben der Pins, bleibt das Konto
+mit seinen Nachrichten unverändert; gelöscht wird nie. Im Speicher ersetzt die
+Übernahme den Pin desselben Endpunkts, ein älteres Zertifikat gilt sofort nicht
+mehr.
 
 **Damit Bridge funktioniert:**
 
@@ -53,13 +66,20 @@ offenen Ablehnungen. Konto und Pins werden zusammen übernommen oder gar nicht.
   (`mail_tls_client_config` im vendorten lettre, mit der Adresse der
   Gegenstelle). Andere SMTP-Hosts behalten den Weg von lettre.
 - Steht bei einem lokalen Server keine Verbindungssicherheit fest („Automatisch“),
-  probiert Satchel STARTTLS und TLS ab dem ersten Byte, außer auf 465, 993 und
-  995. Erkennung, Test-Knopf und Kontoeinstellungen tun dasselbe.
+  probiert Satchel nacheinander STARTTLS, dann TLS ab dem ersten Byte, außer auf
+  465, 993 und 995. Erkennung, Test-Knopf und Kontoeinstellungen tun dasselbe;
+  ein Zertifikat, das bestätigt werden muss, beendet die Probe und wird nicht
+  von einem schnelleren Zweitversuch überholt.
 - Ein gespeichertes `tls: false` meldet sich nirgends an, auch nicht lokal. Der
   Wert bleibt stehen, bis der Nutzer eine Verbindungssicherheit wählt.
 - Für ein Konto mit lokalem Mailserver rät Satchel keine CalDAV- und
   CardDAV-Hosts: Das Bridge-Passwort ginge sonst an fremde Server. Entfernte
-  Adressen trägt der Nutzer selbst ein.
+  Adressen trägt der Nutzer selbst ein. Dasselbe gilt für SMTP: Ist der
+  eingehende Server lokal, probiert Satchel nur ausdrücklich eingetragene oder
+  lokale Ausgangsserver, nie aus der E-Mail-Domain geratene. Die
+  Serverdaten lassen sich im Assistenten eingeben, bevor ein Passwort an
+  irgendeinen Server geht.
+- Pooled-Sitzungen und der Anhang-Cache sind pro Pin-Eigentümer getrennt.
 
 ## Konsequenzen
 
@@ -69,3 +89,14 @@ die Nachricht danach erneut sendet. Ein Tunnel auf einen entfernten Server über
 `localhost` fällt unter dieselbe Regel; der Nutzer sieht den Fingerabdruck.
 
 Wer Pinning auf andere Hosts ausweiten will, schreibt ein neues ADR.
+
+## Beenden der App
+
+Cmd+Q und „Beenden“ im Tray laufen über `ExitRequested`: Entwürfe werden
+gespeichert, die IDLE-Verbindungen melden sich begrenzt ab (höchstens eine
+Sekunde), danach fragt Satchel die Entwürfe noch einmal ab, weil die Fenster
+während der Wartezeit offen waren, und beendet sich erst dann. Das Dock-Menü
+„Beenden“ und das Abmelden des Systems enden in `terminate:` ohne
+`ExitRequested`; dort gibt es nur das Signal ohne Warten, und ungespeicherte
+Entwürfe sowie ein sauberes IDLE-LOGOUT sind nicht garantiert. Das bleibt eine
+Entscheidung des Eigentümers.
