@@ -2249,6 +2249,15 @@ export default {
                         "kind": "value"
                     }
                 },
+                "baseEtag": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
                 "name": {
                     "required": true,
                     "shape": {

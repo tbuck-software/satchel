@@ -109,5 +109,16 @@ pub async fn remove(
         .execute(&mut *tx)
         .await?;
     }
+    // The stored person too: a later change of groups is checked against it.
+    sqlx::query(
+        "UPDATE contact_cards SET remote_raw = json_set(remote_raw, '$.memberships', json(
+             (SELECT json_group_array(json(value)) FROM json_each(contact_cards.remote_raw, '$.memberships')
+              WHERE json_extract(value, '$.contactGroupMembership.contactGroupResourceName') IS NOT ?1)))
+         WHERE account_id = ?2 AND instr(remote_raw, ?1) > 0 AND json_valid(remote_raw)",
+    )
+    .bind(resource_name)
+    .bind(account_id)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await
 }

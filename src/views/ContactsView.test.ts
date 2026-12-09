@@ -436,7 +436,7 @@ describe('ContactsView', () => {
   });
 
   it('narrows the list to the members of the group in the address', () => {
-    harness.cards.groups = [{ account_id: 'a1', resource_name: 'contactGroups/team', name: 'Team', system: false }];
+    harness.cards.groups = [{ account_id: 'a1', resource_name: 'contactGroups/team', name: 'Team', system: false, etag: null }];
     const member = (name: string, groups: string[]) => ({
       account_id: 'a1', provider: 'google',
       fields: { display_name: name, emails: [], phones: [], addresses: [], categories: [], groups },

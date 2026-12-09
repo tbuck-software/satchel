@@ -301,6 +301,8 @@ pub struct ContactGroupDto {
     pub name: String,
     /// Google's own group: shown, never changed.
     pub system: bool,
+    /// The version shown, which a rename names.
+    pub etag: Option<String>,
 }
 
 impl From<ContactGroup> for ContactGroupDto {
@@ -310,6 +312,7 @@ impl From<ContactGroup> for ContactGroupDto {
             resource_name: group.resource_name,
             name: group.name,
             system: group.system,
+            etag: group.etag,
         }
     }
 }
@@ -358,6 +361,7 @@ pub async fn rename_contact_group(
     account_id: String,
     resource_name: String,
     name: String,
+    base_etag: Option<String>,
 ) -> CommandResult<ContactGroupDto> {
     let session = group_session(pool.inner(), &account_id).await?;
     let client = satchel_core::utils::http::client();
@@ -368,6 +372,7 @@ pub async fn rename_contact_group(
         &account_id,
         &resource_name,
         &name,
+        base_etag.as_deref(),
     )
     .await?
     .into())

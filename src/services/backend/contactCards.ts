@@ -82,8 +82,8 @@ export async function backendCreateContactGroup(accountId: string, name: string)
   return invoke<BackendContactGroup>('create_contact_group', { accountId, name });
 }
 
-export async function backendRenameContactGroup(accountId: string, resourceName: string, name: string): Promise<BackendContactGroup> {
-  return invoke<BackendContactGroup>('rename_contact_group', { accountId, resourceName, name });
+export async function backendRenameContactGroup(accountId: string, resourceName: string, name: string, baseEtag: string | null): Promise<BackendContactGroup> {
+  return invoke<BackendContactGroup>('rename_contact_group', { accountId, resourceName, name, baseEtag });
 }
 
 /** The group's contacts stay. */

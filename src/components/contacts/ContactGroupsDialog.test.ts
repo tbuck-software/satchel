@@ -15,8 +15,8 @@ function render(canWrite = true) {
   const store = useContactCardsStore();
   store.destinations = [{ account_id: 'g1', email: 'me@gmail.test', provider: 'google', can_write: canWrite }];
   store.groups = [
-    { account_id: 'g1', resource_name: 'contactGroups/team', name: 'Team', system: false },
-    { account_id: 'g1', resource_name: 'contactGroups/starred', name: 'Starred', system: true },
+    { account_id: 'g1', resource_name: 'contactGroups/team', name: 'Team', system: false, etag: 'v1' },
+    { account_id: 'g1', resource_name: 'contactGroups/starred', name: 'Starred', system: true, etag: null },
   ];
   store.cards = [];
   store.loadGroups = vi.fn();
@@ -46,6 +46,20 @@ describe('ContactGroupsDialog', () => {
     await remove.trigger('click');
     await flushPromises();
     expect(store.deleteGroup).toHaveBeenCalledWith(expect.objectContaining({ resource_name: 'contactGroups/team' }));
+  });
+
+  it('renames against the group as it was when the form opened', async () => {
+    const { store, wrapper } = render();
+    store.renameGroup = vi.fn().mockRejectedValue(new Error('backend.errors.contactGroupConflict'));
+    await wrapper.get('button[aria-label="Rename Team"]').trigger('click');
+    await wrapper.get('input[aria-label="Group name"]').setValue('Squad');
+    // Someone else's change arrives while the form is open.
+    store.groups = [{ account_id: 'g1', resource_name: 'contactGroups/team', name: 'Crew', system: false, etag: 'v2' }];
+    await wrapper.get('form').trigger('submit');
+    await flushPromises();
+    expect(store.renameGroup).toHaveBeenCalledWith(expect.anything(), 'Squad', 'v1');
+    expect(wrapper.find('input[aria-label="Group name"]').exists()).toBe(false);
+    expect(wrapper.text()).toContain('Crew');
   });
 
   it('offers no change to an empty system group or without the write grant', () => {

@@ -103,7 +103,7 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
     let list = groupsByAccount.get(accountId);
     if (!list) {
       list = [['book-club', 'Book club'], ['team', 'Team'], ['starred', 'Starred']].map(([id, name]) => ({
-        account_id: accountId, resource_name: `contactGroups/${id}`, name: name!, system: id === 'starred',
+        account_id: accountId, resource_name: `contactGroups/${id}`, name: name!, system: id === 'starred', etag: `${id}-1`,
       }));
       groupsByAccount.set(accountId, list);
     }
@@ -422,22 +422,26 @@ export function createContactCardHandlers(env: ContactCardMockEnv) {
         const list = groupAccount(accountId);
         const group = {
           account_id: String(accountId), resource_name: `contactGroups/${++sequence}`,
-          name: groupName(list, name), system: false,
+          name: groupName(list, name), system: false, etag: `mock-${++writes}`,
         };
         list.push(group);
         return structuredClone(group);
       },
-      rename_contact_group: ({ accountId, resourceName, name }: { accountId?: unknown; resourceName?: unknown; name?: unknown }) => {
+      rename_contact_group: ({ accountId, resourceName, name, baseEtag }: { accountId?: unknown; resourceName?: unknown; name?: unknown; baseEtag?: unknown }) => {
         const list = groupAccount(accountId);
         const group = userGroup(list, resourceName);
+        if ((group.etag ?? null) !== (baseEtag ?? null)) throw new Error('backend.errors.contactGroupConflict');
         group.name = groupName(list, name, group.resource_name);
+        group.etag = `mock-${++writes}`;
         return structuredClone(group);
       },
       delete_contact_group: ({ accountId, resourceName }: { accountId?: unknown; resourceName?: unknown }) => {
         const list = groupAccount(accountId);
         list.splice(list.indexOf(userGroup(list, resourceName)), 1);
         for (const card of cards.filter((item) => item.account_id === accountId)) {
-          card.fields.groups = card.fields.groups.filter((item) => item !== resourceName);
+          for (const state of [card.fields, card.conflict]) {
+            if (state) state.groups = state.groups.filter((item) => item !== resourceName);
+          }
         }
       },
       choose_open_file: () => '/mock/contacts.vcf',

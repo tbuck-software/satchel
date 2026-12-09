@@ -83,9 +83,20 @@ describe('mock contact cards', () => {
       id: card.id, account_id: accountId, fields: fields({ groups: [made.resource_name, 'contactGroups/starred'] }),
     })).rejects.toThrow('backend.errors.contactGroupReadOnly');
 
+    // A rename names the version it was begun on.
+    await expect(sendCommand('rename_contact_group', { accountId, resourceName: made.resource_name, name: 'Singers', baseEtag: 'old' }))
+      .rejects.toThrow('backend.errors.contactGroupConflict');
+
+    // A conflict's server copy loses the deleted group too.
+    const parked = await save(sendCommand, {
+      id: card.id, account_id: accountId, base_revision: 0, fields: fields({ groups: [made.resource_name] }),
+    });
+    expect(parked.conflict?.groups).toEqual([made.resource_name]);
+
     await sendCommand('delete_contact_group', { accountId, resourceName: made.resource_name });
     const after = (await sendCommand<BackendContactCard[]>('list_contact_cards')).find((item) => item.id === card.id)!;
     expect(after.fields.groups).toEqual([]);
+    expect(after.conflict?.groups).toEqual([]);
     const local = await save(sendCommand, {
       id: null, account_id: null,
       fields: fields({ emails: [], groups: ['contactGroups/team'] }),

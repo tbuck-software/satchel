@@ -20,9 +20,9 @@ pub(super) const READ_ONLY_KEY: &str = "backend.errors.contactGroupReadOnly";
 const CONFLICT_KEY: &str = "backend.errors.contactGroupConflict";
 const FAILED_KEY: &str = "backend.errors.contactGroupFailed";
 
-/// Held across a request and the write of its answer, so a listing that began
-/// before a change is never stored after it.
-async fn turn(account_id: &str) -> OwnedMutexGuard<()> {
+/// One account's Google contact traffic in order: group changes, the pull and
+/// contact writes each hold it from their request to the write of its answer.
+pub(super) async fn turn(account_id: &str) -> OwnedMutexGuard<()> {
     static TURNS: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
         LazyLock::new(Default::default);
     let turn = TURNS
@@ -95,15 +95,9 @@ async fn stored(
         .ok_or(CardError::Group(MISSING_KEY))
 }
 
-/// Replace the stored groups with the server's. A failure keeps what is there.
-pub(super) async fn refresh(pool: &SqlitePool, server: &GoogleClient<'_>, account_id: &str) {
-    let _turn = turn(account_id).await;
-    relist(pool, server, account_id).await;
-}
-
-/// `refresh` for a caller that has the account's turn: after a refusal, the
-/// next try is made on what the server holds now.
-async fn relist(pool: &SqlitePool, server: &GoogleClient<'_>, account_id: &str) {
+/// Replace the stored groups with the server's, for a caller that holds the
+/// account's turn. A failure keeps what is there.
+pub(super) async fn relist(pool: &SqlitePool, server: &GoogleClient<'_>, account_id: &str) {
     let stored = match server.list_groups().await {
         Ok(groups) => store::replace(pool, account_id, &groups).await,
         Err(error) => {
@@ -146,10 +140,15 @@ pub async fn rename_group(
     account_id: &str,
     resource_name: &str,
     name: &str,
+    seen_etag: Option<&str>,
 ) -> Result<ContactGroup, CardError> {
     let name = clean_name(name)?;
     let _turn = turn(account_id).await;
     let group = user_group(pool, account_id, resource_name).await?;
+    // The name being replaced has to be the one the user saw.
+    if group.etag.as_deref() != seen_etag {
+        return Err(CardError::Group(CONFLICT_KEY));
+    }
     let server = google(session, client)?;
     let renamed = match server
         .rename_group(&group.resource_name, name, group.etag.as_deref())

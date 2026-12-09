@@ -211,9 +211,9 @@ describe('ContactEditorDialog', () => {
     const wrapper = storeWith('google', 'g1', ['contactGroups/starred']);
     const store = useContactCardsStore();
     store.groups = [
-      { account_id: 'g1', resource_name: 'contactGroups/team', name: 'Team', system: false },
-      { account_id: 'g1', resource_name: 'contactGroups/starred', name: 'Starred', system: true },
-      { account_id: 'g2', resource_name: 'contactGroups/other', name: 'Elsewhere', system: false },
+      { account_id: 'g1', resource_name: 'contactGroups/team', name: 'Team', system: false, etag: null },
+      { account_id: 'g1', resource_name: 'contactGroups/starred', name: 'Starred', system: true, etag: null },
+      { account_id: 'g2', resource_name: 'contactGroups/other', name: 'Elsewhere', system: false, etag: null },
     ];
     await wrapper.vm.$nextTick();
     expect(wrapper.text()).toContain('Team');

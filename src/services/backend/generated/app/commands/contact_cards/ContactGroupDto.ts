@@ -7,4 +7,8 @@ export type ContactGroupDto = {
      * Google's own group: shown, never changed.
      */
     system: boolean;
+    /**
+     * The version shown, which a rename names.
+     */
+    etag: string | null;
 };

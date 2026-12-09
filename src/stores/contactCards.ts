@@ -165,8 +165,9 @@ export const useContactCardsStore = defineStore('contactCards', () => {
   }
   const createGroup = (accountId: string, name: string) =>
     changeGroups(() => backendCreateContactGroup(accountId, name));
-  const renameGroup = (group: BackendContactGroup, name: string) =>
-    changeGroups(() => backendRenameContactGroup(group.account_id, group.resource_name, name));
+  /** `baseEtag` is the group as it was when the user began to rename it. */
+  const renameGroup = (group: BackendContactGroup, name: string, baseEtag: string | null) =>
+    changeGroups(() => backendRenameContactGroup(group.account_id, group.resource_name, name, baseEtag));
   const deleteGroup = (group: BackendContactGroup) =>
     changeGroups(() => backendDeleteContactGroup(group.account_id, group.resource_name));
 

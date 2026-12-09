@@ -28,7 +28,7 @@ const { ask } = useConfirm();
 const busy = ref(false);
 /** The new group's name, per account. */
 const drafts = reactive<Record<string, string>>({});
-const renaming = ref<{ key: string; name: string } | null>(null);
+const renaming = ref<{ key: string; name: string; etag: string | null } | null>(null);
 
 const accounts = computed(() => cards.destinations
   .filter((item) => item.provider === 'google')
@@ -71,9 +71,16 @@ async function create(accountId: string) {
 }
 
 async function rename(group: BackendContactGroup) {
-  const name = renaming.value?.name.trim();
-  if (!name) return;
-  if (name === group.name || await run(() => cards.renameGroup(group, name))) renaming.value = null;
+  const draft = renaming.value;
+  const name = draft?.name.trim();
+  if (!draft || !name) return;
+  if (name === group.name || await run(() => cards.renameGroup(group, name, draft.etag))) {
+    renaming.value = null;
+    return;
+  }
+  // The group changed meanwhile: show what it is called now.
+  const now = cards.groups.find((item) => contactGroupKey(item) === draft.key);
+  if ((now?.etag ?? null) !== draft.etag) renaming.value = null;
 }
 
 async function remove(group: BackendContactGroup) {
@@ -120,7 +127,7 @@ async function remove(group: BackendContactGroup) {
             </ListRowButton>
             <small v-if="group.system">{{ t('contacts.groups.system') }}</small>
             <template v-else-if="account.can_write">
-              <IconButton :title="t('contacts.groups.rename', { name: group.name })" :aria-label="t('contacts.groups.rename', { name: group.name })" :disabled="busy" @click="renaming = { key: group.key, name: group.name }">
+              <IconButton :title="t('contacts.groups.rename', { name: group.name })" :aria-label="t('contacts.groups.rename', { name: group.name })" :disabled="busy" @click="renaming = { key: group.key, name: group.name, etag: group.etag ?? null }">
                 <AppIcon :icon="Pencil" />
               </IconButton>
               <IconButton :title="t('contacts.groups.delete', { name: group.name })" :aria-label="t('contacts.groups.delete', { name: group.name })" :disabled="busy" @click="remove(group)">
