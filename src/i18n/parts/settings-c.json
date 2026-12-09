@@ -9,7 +9,6 @@
         "addTitle": "Add integrations",
         "addHint": "Put a plugin into the plugins folder of your profile, then restart Satchel.",
         "openFolder": "Open plugins folder",
-        "pgpPluginDescription": "Detect and normalize OpenPGP signed/encrypted message content.",
         "installedPluginDescription": "Installed plugin discovered from the local plugins workspace.",
         "noCapabilities": "no capabilities",
         "signature": "Signature: {status}",
@@ -24,7 +23,6 @@
         "permissionUpdateFailed": "Could not update plugin permission: {error}",
         "enabledSwitch": "Plugin active",
         "enableFailed": "Could not switch the plugin: {error}",
-        "disabledByTimeouts": "Switched off after repeated timeouts. Switch it on to try again.",
         "disabledByManifest": "Cannot be switched on while its manifest has errors.",
         "noContent": "No content."
       },
@@ -324,7 +322,6 @@
         "addTitle": "Integrationen hinzufügen",
         "addHint": "Lege ein Plugin in den Plugin-Ordner deines Profils und starte Satchel neu.",
         "openFolder": "Plugin-Ordner öffnen",
-        "pgpPluginDescription": "Erkennt und normalisiert OpenPGP-signierte und -verschlüsselte Nachrichteninhalte.",
         "installedPluginDescription": "Installiertes Plugin aus dem lokalen Plugin-Verzeichnis.",
         "noCapabilities": "keine Funktionen",
         "signature": "Signatur: {status}",
@@ -339,7 +336,6 @@
         "permissionUpdateFailed": "Plugin-Berechtigung konnte nicht aktualisiert werden: {error}",
         "enabledSwitch": "Plugin aktiv",
         "enableFailed": "Plugin konnte nicht umgeschaltet werden: {error}",
-        "disabledByTimeouts": "Nach wiederholten Zeitüberschreitungen abgeschaltet. Zum erneuten Versuch wieder einschalten.",
         "disabledByManifest": "Lässt sich nicht einschalten, solange das Manifest Fehler hat.",
         "noContent": "Kein Inhalt."
       },

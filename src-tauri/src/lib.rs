@@ -214,16 +214,11 @@ pub fn run() {
             app.manage(state.clone());
             // One sender sweep at a time: the scheduler's pass and a new rule's first run.
             app.manage(satchel_core::mail_actions::sweep::SweepGate::default());
-            // Name the directories plugins may be loaded from before anything
-            // asks the runtime for one. Bundled resources come first so a copy
-            // dropped into the writable profile cannot take over their id, and
-            // the working directory is not a candidate at all.
-            let mut plugin_dirs = Vec::new();
-            if let Ok(resource_dir) = app.path().resource_dir() {
-                plugin_dirs.push(resource_dir.join("plugins"));
-            }
-            plugin_dirs.push(profile_dir.join("plugins"));
-            let _ = state.plugin_runtime.set_plugin_dirs(plugin_dirs);
+            // Name the plugin directory before anything asks the runtime for one;
+            // the working directory is never a candidate.
+            let _ = state
+                .plugin_runtime
+                .set_plugin_dirs(vec![profile_dir.join("plugins")]);
             commands::mobile_notifications::initialize_mobile_notification_bridge(app.handle());
 
             // Pool MUST be initialized before the queue worker spawns.
@@ -235,7 +230,7 @@ pub fn run() {
             #[cfg(desktop)]
             app.manage(commands::relay_push::Desktop::new(pool.clone()));
 
-            // A build without the runtime has no plugins to configure or warm.
+            // A build without the runtime has no plugins to configure.
             if cfg!(all(desktop, feature = "plugins")) {
                 if let Ok(grants) =
                     tauri::async_runtime::block_on(commands::plugins::load_plugin_grants(&pool))
@@ -247,10 +242,6 @@ pub fn run() {
                 {
                     let _ = state.plugin_runtime.set_disabled_plugins(disabled);
                 }
-                let plugin_runtime = state.plugin_runtime.clone();
-                tauri::async_runtime::spawn(async move {
-                    let _ = plugin_runtime.prewarm_message_transform_plugins();
-                });
             }
             app.manage::<SqlitePool>(pool.clone());
             // Record which key sealed this database, so a missing keychain entry

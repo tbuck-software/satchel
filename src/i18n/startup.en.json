@@ -52,9 +52,6 @@
     "outbox": {
       "needsAttention": "{count} email needs attention in Outbox. | {count} emails need attention in Outbox."
     },
-    "plugins": {
-      "autoDisabled": "The plugin {plugin} kept timing out and was switched off. You can switch it back on under Settings → Integrations."
-    },
     "signatures": {
       "discovered": "Found {count} signature in your sent mail. | Found {count} signatures in your sent mail."
     },

@@ -22,8 +22,7 @@ Core test suite.
 reports a timing side channel in `rsa` 0.9.10 private-key operations. The package
 is pulled in by `pgp` for OpenPGP support and by the unused `sqlx-mysql`
 dependency. Satchel does use OpenPGP private-key decryption when the user opens
-an encrypted message, so this is a real code path. The PGP plugin's sync
-transform only labels encrypted mail and does not decrypt it. The advisory has
+an encrypted message, so this is a real code path. The advisory has
 no patched version as of 2026-09-26. Removing `rsa` would remove existing
 OpenPGP support.
 
@@ -54,8 +53,8 @@ Where `rsa` private-key operations run, checked on 2026-12-07:
   mail signed with an RSA key.
 - Self-certifications made with an RSA primary key: generating an RSA key and
   changing its expiry (`sign_certification` in `utils/pgp_engine.rs`).
-- Nothing else. S/MIME uses OpenSSL, the PGP sync plugin does not decrypt,
-  and verification, encryption and public-key import use public values only.
+- Nothing else. S/MIME uses OpenSSL, and verification, encryption and
+  public-key import use public values only.
 
 The Marvin attack needs many chosen ciphertexts and a timing or
 padding-validity oracle for each. Here the sender cannot observe decryption:
@@ -118,8 +117,7 @@ exposure is broader than Satchel's key-generation choices:
   delegates signing and decryption to GnuPG instead of these Rust operations.
 
 Private-key decryption runs on cached mail when the user requests it; signing
-runs locally while preparing outgoing mail. The PGP sync plugin only labels
-messages. A remote sender can supply ciphertexts, but Satchel does not return
+runs locally while preparing outgoing mail. A remote sender can supply ciphertexts, but Satchel does not return
 per-operation decryption timings over the mail transport. This limits that
 remote observation channel. It does not establish constant-time execution or
 exclude local timing/cache observations, nor does it prove that an observer of

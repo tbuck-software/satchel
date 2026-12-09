@@ -19,12 +19,10 @@ import AppButton from '@/components/ui/AppButton.vue';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue';
-import { useMessagesStore } from '@/stores/messages';
 
 
 const { t } = useI18n();
 const toast = useToast();
-const messages = useMessagesStore();
 
 interface PluginView {
   id: string;
@@ -38,11 +36,9 @@ interface PluginView {
   trust: string;
   signatureVerified: boolean;
   manifestErrors: string[];
-  disabledBy: 'user' | 'timeouts' | null;
   grantedCapabilities: string[];
   enforcedCapabilities: string[];
 }
-const pgpPluginId = 'satchel-plugin-pgp';
 
 const loadingPlugins = ref(false);
 
@@ -60,10 +56,6 @@ function prettifyPluginName(id: string): string {
     .join(' ');
 }
 
-function pluginDescription(id: string): string {
-  return t(id === pgpPluginId ? 'settings.plugins.pgpPluginDescription' : 'settings.plugins.installedPluginDescription');
-}
-
 function toViewModel(plugin: BackendPlugin): PluginView {
   return {
     id: plugin.id,
@@ -77,7 +69,6 @@ function toViewModel(plugin: BackendPlugin): PluginView {
     trust: plugin.trust,
     signatureVerified: plugin.signature_verified,
     manifestErrors: plugin.manifest_errors,
-    disabledBy: plugin.disabled_by ?? null,
     grantedCapabilities: plugin.granted_capabilities,
     enforcedCapabilities: plugin.enforced_capabilities ?? [],
   };
@@ -107,7 +98,6 @@ async function toggleCapability(plugin: PluginView, capability: string) {
       granted,
     });
     await loadPlugins();
-    if (plugin.id === pgpPluginId) await messages.reloadPgpMessages();
   } catch (error) {
     statusText.value = t('settings.plugins.permissionUpdateFailed', {
       error: backendErrorLabel(error),
@@ -119,7 +109,6 @@ async function setPluginEnabled(plugin: PluginView, enabled: boolean) {
   try {
     await backendSetPluginEnabled({ pluginId: plugin.id, enabled });
     await loadPlugins();
-    if (plugin.id === pgpPluginId) await messages.reloadPgpMessages();
   } catch (error) {
     statusText.value = t('settings.plugins.enableFailed', {
       error: backendErrorLabel(error),
@@ -192,7 +181,7 @@ onMounted(() => {
       <article v-for="plugin in plugins" :key="plugin.id" class="plugin-card">
         <div class="plugin-info">
           <span class="plugin-name">{{ plugin.name }} <small class="plugin-version">v{{ plugin.version }}</small></span>
-          <span class="plugin-desc">{{ pluginDescription(plugin.id) }}</span>
+          <span class="plugin-desc">{{ $t('settings.plugins.installedPluginDescription') }}</span>
           <span class="plugin-meta">API {{ plugin.apiVersion }} · {{ plugin.trust.replace('_', ' ') }}</span>
           <span class="plugin-meta">{{ $t('settings.plugins.signature', { status: plugin.signatureVerified ? $t('settings.plugins.signatureVerified') : $t('settings.plugins.signatureUnverified') }) }}</span>
           <span class="plugin-meta">{{ $t('settings.plugins.capabilities', { list: plugin.capabilities.join(', ') || $t('settings.plugins.noCapabilities') }) }}</span>
@@ -222,7 +211,6 @@ onMounted(() => {
           <span v-if="plugin.manifestErrors.length" class="plugin-error">
             {{ plugin.manifestErrors.join('; ') }} {{ $t('settings.plugins.disabledByManifest') }}
           </span>
-          <span v-else-if="plugin.disabledBy === 'timeouts'" class="plugin-error">{{ $t('settings.plugins.disabledByTimeouts') }}</span>
         </div>
         <ToggleSwitch
           class="plugin-enabled"

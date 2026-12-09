@@ -114,9 +114,6 @@
     "outbox": {
       "needsAttention": "{count} email needs attention in Outbox. | {count} emails need attention in Outbox."
     },
-    "plugins": {
-      "autoDisabled": "The plugin {plugin} kept timing out and was switched off. You can switch it back on under Settings → Integrations."
-    },
     "signatures": {
       "discovered": "Found {count} signature in your sent mail. | Found {count} signatures in your sent mail."
     },
@@ -3481,7 +3478,6 @@
       "capabilitiesNotEnforced": "Not enforced yet: {list}. The plugin runtime has no host functions for these, so the switch is stored but changes nothing.",
       "description": "Extend Satchel with plugins and third-party services.",
       "disabledByManifest": "Cannot be switched on while its manifest has errors.",
-      "disabledByTimeouts": "Switched off after repeated timeouts. Switch it on to try again.",
       "enableFailed": "Could not switch the plugin: {error}",
       "enabledSwitch": "Plugin active",
       "events": "Events: {list}",
@@ -3494,7 +3490,6 @@
       "noneFoundHint": "Integrations add features to Satchel, such as calendar sync or an issue tracker.",
       "openFolder": "Open plugins folder",
       "permissionUpdateFailed": "Could not update plugin permission: {error}",
-      "pgpPluginDescription": "Detect and normalize OpenPGP signed/encrypted message content.",
       "signature": "Signature: {status}",
       "signatureUnverified": "not verified",
       "signatureVerified": "verified",

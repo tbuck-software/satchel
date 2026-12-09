@@ -1,7 +1,8 @@
 # Plugin CI Example
 
 Satchel loads plugins only when built with `--features plugins`; the default
-build and every release have no plugin runtime (ADR 0025).
+build and every release have no plugin runtime and bundle no plugins (ADR 0025,
+0030). The crates under `plugins/` are examples to start from.
 
 ```yaml
 name: plugin

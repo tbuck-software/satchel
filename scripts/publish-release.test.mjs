@@ -9,11 +9,14 @@ import { PLATFORMS } from './release-model.mjs';
 const collect = fileURLToPath(new URL('./collect-release.mjs', import.meta.url));
 const publish = fileURLToPath(new URL('./publish-release.mjs', import.meta.url));
 
-/** @param {'stable' | 'nightly'} channel */
-function releaseFixture(channel) {
+/**
+ * @param {'stable' | 'nightly'} channel
+ * @param {(root: string) => {source: string, previous: string}} [history]
+ */
+function releaseFixture(channel, history) {
   const root = mkdtempSync(join(tmpdir(), 'satchel-publish-release-'));
   const version = channel === 'stable' ? '0.1.2' : '0.1.2-nightly.42';
-  const plan = { version, tag: `v${version}`, channel, source: 'a'.repeat(40), published: '2026-10-22T03:14:00Z' };
+  const plan = { version, tag: `v${version}`, channel, source: 'a'.repeat(40), published: '2026-10-22T03:14:00Z', ...history?.(root) };
   mkdirSync(join(root, 'output/installer'), { recursive: true });
   mkdirSync(join(root, 'output/release-assets'), { recursive: true });
   mkdirSync(join(root, 'bin'));
@@ -73,6 +76,29 @@ describe('publishing update channels', () => {
       }
     });
   }
+
+  it('lists the commits since the previous release in the notes', () => {
+    const fixture = releaseFixture('stable', (root) => {
+      /** @param {string[]} args */
+      const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: root, encoding: 'utf8' }).trim();
+      git('init', '-q');
+      git('commit', '-q', '--allow-empty', '-m', 'feat: already released');
+      const previous = git('rev-parse', 'HEAD');
+      git('commit', '-q', '--allow-empty', '-m', 'fix(mail): shipped now');
+      return { previous, source: git('rev-parse', 'HEAD') };
+    });
+    try {
+      execFileSync(process.execPath, [publish], { cwd: fixture.root, env: fixture.env, stdio: 'pipe' });
+
+      const notes = readFileSync(join(fixture.root, 'output/release-notes.md'), 'utf8');
+      expect(notes).toContain('## Changes since the previous stable release');
+      expect(notes).toContain('- **mail:** shipped now');
+      expect(notes).not.toContain('already released');
+      expect(notes).toContain(`<!-- satchel-source:${fixture.plan.source} -->`);
+    } finally {
+      rmSync(fixture.root, { recursive: true, force: true });
+    }
+  });
 
   it('does not publish or update a feed when a platform package is missing', () => {
     const fixture = releaseFixture('nightly');

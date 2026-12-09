@@ -986,8 +986,7 @@ pub async fn import_platform_data(
     IMPORT_CANCELLED.store(false, Ordering::SeqCst);
     let outcome = apply_platform_export(Some(&app), pool.inner(), &parsed).await?;
     // Imported grants arrive denied; an existing grant was revoked with them.
-    let grants = crate::commands::plugins::load_plugin_grants(pool.inner()).await?;
-    state.plugin_runtime.set_permission_grants(grants)?;
+    crate::commands::plugins::reload_plugin_grants(&state.plugin_runtime, pool.inner()).await?;
     satchel_core::db::maintenance::request_fts_check(pool.inner())
         .await
         .map_err(|err| err.to_string())?;

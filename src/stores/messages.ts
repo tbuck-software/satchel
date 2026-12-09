@@ -621,7 +621,7 @@ export const useMessagesStore = defineStore('messages', () => {
     }
   }
 
-  /** Reprocess loaded PGP bodies after key or plugin settings change. */
+  /** Reprocess loaded PGP bodies after the keys change. */
   async function reloadPgpMessages(onlyThreadId?: string): Promise<void> {
     const threadIds = onlyThreadId ? [onlyThreadId] : [...retained.keys()];
     await Promise.all(threadIds.map(async (threadId) => {
