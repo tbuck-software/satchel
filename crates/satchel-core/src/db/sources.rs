@@ -43,8 +43,6 @@ pub struct NewSource<'a> {
     pub name: &'a str,
     pub identity: &'a str,
     pub kind: &'a str,
-    /// Already sealed.
-    pub config: &'a str,
     pub credentials_ref: &'a str,
     pub color: &'a str,
     pub local_origin: Option<&'a str>,
@@ -114,9 +112,10 @@ where
 pub async fn insert_source(
     conn: &mut SqliteConnection,
     source: &NewSource<'_>,
+    config: &crate::accounts::SealedConfig,
 ) -> Result<(), sqlx::Error> {
     sqlx::query("INSERT INTO accounts (id,display_name,email,provider,kind,config,credentials_ref,sync_state,color,is_active,created_at,updated_at,feed_local_origin) VALUES (?,?,?,?,?,?,?,'{}',?,1,?,?,?)")
-        .bind(source.id).bind(source.name).bind(source.identity).bind(source.kind).bind(source.kind).bind(source.config)
+        .bind(source.id).bind(source.name).bind(source.identity).bind(source.kind).bind(source.kind).bind(config.as_str())
         .bind(source.credentials_ref).bind(source.color).bind(source.now).bind(source.now).bind(source.local_origin)
         .execute(conn).await?;
     Ok(())
@@ -176,13 +175,13 @@ pub async fn for_update(
 pub async fn update_settings(
     conn: &mut SqliteConnection,
     id: &str,
-    config: &str,
+    config: &crate::accounts::SealedConfig,
     name: Option<&str>,
     color: Option<&str>,
     now: &str,
 ) -> Result<(), sqlx::Error> {
     sqlx::query("UPDATE accounts SET config = ?, display_name = COALESCE(?, display_name), color = COALESCE(?, color), updated_at = ? WHERE id = ?")
-        .bind(config)
+        .bind(config.as_str())
         .bind(name)
         .bind(color)
         .bind(now)

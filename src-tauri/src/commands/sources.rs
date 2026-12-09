@@ -403,8 +403,7 @@ pub async fn create_source_inner(
     };
     let folder_name = FEED_FOLDER_NAME;
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
-    let sealed_config =
-        crate::commands::accounts::encrypt_account_config(&id, &config.to_string())?;
+    let sealed_config = satchel_core::accounts::SealedConfig::seal(&id, &config.to_string())?;
     store::insert_source(
         &mut tx,
         &NewSource {
@@ -412,12 +411,12 @@ pub async fn create_source_inner(
             name: &name,
             identity: &identity,
             kind: &input.kind,
-            config: &sealed_config,
             credentials_ref: &format!("source://{id}"),
             color: input.color.as_deref().unwrap_or("#4cd68a"),
             local_origin: local_origin.as_deref(),
             now: &now,
         },
+        &sealed_config,
     )
     .await
     .map_err(|e| e.to_string())?;
@@ -570,7 +569,7 @@ pub async fn update_source_inner(
     store::update_settings(
         &mut tx,
         &input.id,
-        &crate::commands::accounts::encrypt_account_config(&input.id, &value.to_string())?,
+        &satchel_core::accounts::SealedConfig::seal(&input.id, &value.to_string())?,
         name.as_deref(),
         input.color.as_deref(),
         &now,
