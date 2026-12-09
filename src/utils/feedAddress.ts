@@ -13,21 +13,20 @@ function parse(raw: string): URL | null {
   }
 }
 
-function hostName(url: URL): string {
-  return url.hostname.replace(/\.+$/, '').toLowerCase();
-}
-
-/** Scheme, host and port: what a local-network permission names. */
+/**
+ * Scheme, host and port: what a local-network permission names. A trailing dot
+ * stays, since `nas.` need not be the host a search suffix makes of `nas`.
+ */
 export function feedOrigin(raw: string): string | null {
   const url = parse(raw);
-  return url && `${url.protocol}//${hostName(url)}${url.port && `:${url.port}`}`;
+  return url && `${url.protocol}//${url.hostname}${url.port && `:${url.port}`}`;
 }
 
 /** Without a lookup: a name other than localhost counts as public. */
 export function checkFeedAddress(raw: string): FeedAddress {
   const url = parse(raw);
   if (!url) return 'rejected';
-  const host = hostName(url);
+  const host = url.hostname.replace(/\.+$/, '');
   // `URL` has already put both kinds of literal into their canonical form.
   if (host.startsWith('[')) return ipv6Address(ipv6Segments(host.slice(1, -1)));
   if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) return ipv4Address(host.split('.').map(Number));

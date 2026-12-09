@@ -1,6 +1,6 @@
 [
   {"url": "http://example.com/feed", "address": "public", "origin": "http://example.com"},
-  {"url": "HTTP://Example.COM./feed", "address": "public", "origin": "http://example.com"},
+  {"url": "HTTP://Example.COM./feed", "address": "public", "origin": "http://example.com."},
   {"url": "https://www.example.com/feed", "address": "public", "origin": "https://www.example.com"},
   {"url": "http://example.com:80/feed", "address": "public", "origin": "http://example.com"},
   {"url": "https://example.com:443/feed", "address": "public", "origin": "https://example.com"},
@@ -10,7 +10,7 @@
   {"url": "https://93.184.215.14/feed", "address": "public", "origin": "https://93.184.215.14"},
   {"url": "http://[2606:2800:21f:cb07::1]/feed", "address": "public", "origin": "http://[2606:2800:21f:cb07::1]"},
   {"url": "http://localhost/feed", "address": "local", "origin": "http://localhost"},
-  {"url": "http://localhost./feed", "address": "local", "origin": "http://localhost"},
+  {"url": "http://localhost./feed", "address": "local", "origin": "http://localhost."},
   {"url": "http://app.LOCALHOST:3000/feed", "address": "local", "origin": "http://app.localhost:3000"},
   {"url": "http://127.0.0.1:8080/feed", "address": "local", "origin": "http://127.0.0.1:8080"},
   {"url": "http://0x7f.1/feed", "address": "local", "origin": "http://127.0.0.1"},
@@ -50,5 +50,17 @@
   {"url": "http://[ff02::1]/", "address": "rejected", "origin": "http://[ff02::1]"},
   {"url": "ftp://192.168.1.5/feed", "address": "rejected", "origin": null},
   {"url": "file:///etc/passwd", "address": "rejected", "origin": null},
-  {"url": "not an address", "address": "rejected", "origin": null}
+  {"url": "not an address", "address": "rejected", "origin": null},
+  {"url": "http://nas/feed", "address": "public", "origin": "http://nas"},
+  {"url": "http://nas./feed", "address": "public", "origin": "http://nas."},
+  {"url": "http://app.localhost./feed", "address": "local", "origin": "http://app.localhost."},
+  {"url": "http://127.0.0.1./feed", "address": "local", "origin": "http://127.0.0.1"},
+  {"url": "http://2130706433/feed", "address": "local", "origin": "http://127.0.0.1"},
+  {"url": "http://3232235777/feed", "address": "local", "origin": "http://192.168.1.1"},
+  {"url": "http://2852039166/", "address": "rejected", "origin": "http://169.254.169.254"},
+  {"url": "http://017700000001/feed", "address": "local", "origin": "http://127.0.0.1"},
+  {"url": "http://0300.0250.01.01/feed", "address": "local", "origin": "http://192.168.1.1"},
+  {"url": "http://0251.0376.0251.0376/", "address": "rejected", "origin": "http://169.254.169.254"},
+  {"url": "http://[fe80::1%25en0]/", "address": "rejected", "origin": null},
+  {"url": "http://[fd12::1%en0]/", "address": "rejected", "origin": null}
 ]

@@ -209,7 +209,9 @@ pub fn feed_origin(url: &Url) -> Option<String> {
     if !matches!(url.scheme(), "http" | "https") {
         return None;
     }
-    let host = url.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+    // The parser's host, a trailing dot included: the resolver gets that
+    // spelling, and `nas.` need not be the host a search suffix makes of `nas`.
+    let host = url.host_str()?;
     // `port()` is `None` for the scheme's own port.
     let port = url
         .port()
@@ -600,13 +602,14 @@ mod tests {
         let guard = allowing("http://nas.lan");
         let local = answers(&["192.168.1.5"]);
         guard.admit(&url("http://nas.lan/feed"), &local).unwrap();
-        for same in ["http://NAS.lan./moved", "http://nas.lan:80/feed?page=2"] {
+        for same in ["http://NAS.lan/moved", "http://nas.lan:80/feed?page=2"] {
             assert!(guard.admit(&url(same), &local).is_ok(), "{same}");
         }
         for other in [
             "http://nas.lan:8080/admin",
             "https://nas.lan/feed",
             "https://nas.lan:80/feed",
+            "http://nas.lan./feed",
             "http://router.lan/",
         ] {
             assert_eq!(
@@ -622,6 +625,18 @@ mod tests {
             .unwrap();
         assert!(guard.admit(&url("http://nas.lan/feed"), &local).is_err());
         assert!(guard.used_local());
+    }
+
+    #[test]
+    fn a_trailing_dot_names_another_origin() {
+        let local = answers(&["192.168.1.5"]);
+        let dotted = allowing("http://nas.");
+        assert!(dotted.admit(&url("http://nas./feed"), &local).is_ok());
+        assert!(dotted.admit(&url("http://nas/feed"), &local).is_err());
+        assert_eq!(
+            allowing("http://nas").admit(&url("http://nas./feed"), &local),
+            Err(PublicTargetError::LocalNetwork)
+        );
     }
 
     #[test]
@@ -658,23 +673,25 @@ mod tests {
     #[tokio::test]
     async fn pinned_client_dials_the_checked_address_not_a_fresh_lookup() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let task = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut buffer = [0; 1024];
-            assert!(stream.read(&mut buffer).await.unwrap() > 0);
-            stream
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
-                .await
-                .unwrap();
-        });
-        // The name does not resolve anywhere: only the pin can reach the listener.
-        let url = Url::parse(&format!("http://pinned.invalid:{}/", address.port())).unwrap();
-        let client = pinned_client(&url, &[address], Duration::from_secs(2), false).unwrap();
-        let body = client.get(url).send().await.unwrap().text().await.unwrap();
-        assert_eq!(body, "ok");
-        task.await.unwrap();
+        for name in ["pinned.invalid", "pinned.invalid."] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let task = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buffer = [0; 1024];
+                assert!(stream.read(&mut buffer).await.unwrap() > 0);
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    .await
+                    .unwrap();
+            });
+            // The name does not resolve anywhere: only the pin can reach the listener.
+            let url = Url::parse(&format!("http://{name}:{}/", address.port())).unwrap();
+            let client = pinned_client(&url, &[address], Duration::from_secs(2), false).unwrap();
+            let body = client.get(url).send().await.unwrap().text().await.unwrap();
+            assert_eq!(body, "ok", "{name}");
+            task.await.unwrap();
+        }
     }
 
     #[test]
