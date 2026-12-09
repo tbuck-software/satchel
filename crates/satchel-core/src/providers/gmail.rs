@@ -2816,6 +2816,7 @@ impl MailProvider for GmailProvider {
             },
             "filter create",
             cost::SETTINGS_WRITE,
+            RATE_LIMIT_ATTEMPTS as u32,
             |err| {
                 let failed =
                     RuleCreateError::transport(&err, format!("gmail filter create failed: {err}"));

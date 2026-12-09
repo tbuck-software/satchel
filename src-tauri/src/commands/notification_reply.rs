@@ -2662,6 +2662,18 @@ mod tests {
         assert!(plan(&pool, "m", "ok").await.unwrap().send.is_none());
     }
 
+    fn boss_keypair() -> satchel_core::utils::pgp_engine::GeneratedKeyPair {
+        satchel_core::utils::pgp_engine::generate_keypair(
+            &satchel_core::utils::pgp_engine::GenerateKeyRequest {
+                uid: "Boss <boss@example.test>",
+                algorithm: "ed25519",
+                expires_in: "never",
+                passphrase: None,
+            },
+        )
+        .unwrap()
+    }
+
     #[tokio::test]
     async fn the_header_lookup_keeps_the_senders_key_like_sync() {
         use crate::providers::outlook::AnnouncementHeaders;
@@ -2674,15 +2686,7 @@ mod tests {
             .set(satchel_core::db::labs::CHATS, true)
             .await
             .unwrap();
-        let pair = satchel_core::utils::pgp_engine::generate_keypair(
-            &satchel_core::utils::pgp_engine::GenerateKeyRequest {
-                uid: "Boss <boss@example.test>",
-                algorithm: "ed25519",
-                expires_in: "never",
-                passphrase: None,
-            },
-        )
-        .unwrap();
+        let pair = tokio::task::spawn_blocking(boss_keypair).await.unwrap();
         let header = satchel_core::autocrypt::format_header(
             "boss@example.test",
             satchel_core::autocrypt::PreferEncrypt::Mutual,
