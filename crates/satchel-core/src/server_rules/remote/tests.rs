@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::json;
 
@@ -36,6 +36,7 @@ fn on(kind: ApiKind, rule: &RuleSpec) -> Mapped {
             kind,
             account_id: "acc",
             folders: &folders,
+            forwarding: &BTreeSet::from(["me@home.test".to_string()]),
         },
     )
 }
@@ -84,16 +85,79 @@ fn a_gmail_condition_that_matches_differently_keeps_the_rule_local() {
 }
 
 #[test]
-fn a_rule_that_forwards_never_maps() {
-    for action in ["forward:me@home.test", "forward_no_copy:me@home.test"] {
-        let spec = rule(json!({"from_contains": "a@x.test"}), &["mark_read", action]);
-        let kind = action.split(':').next().unwrap().to_string();
-        assert_eq!(
-            gmail(&spec),
-            Mapped::Local(LocalReason::Action(kind.clone()))
-        );
-        assert_eq!(graph(&spec), Mapped::Local(LocalReason::Action(kind)));
-    }
+fn gmail_forwards_only_to_a_verified_address_and_keeps_the_message() {
+    let from = json!({"from_contains": "a@x.test"});
+    let spec = rule(from.clone(), &["forward:Me@Home.test"]);
+    assert_eq!(
+        gmail(&spec),
+        Mapped::Remote(json!({
+            "criteria": {"from": "a@x.test"},
+            "action": {"forward": "Me@Home.test"}
+        }))
+    );
+    let local = |actions: &[&str], reason: LocalReason| {
+        assert_eq!(gmail(&rule(from.clone(), actions)), Mapped::Local(reason));
+    };
+    local(
+        &["forward:other@home.test"],
+        LocalReason::Condition("forwardUnverified".into()),
+    );
+    local(
+        &["forward_no_copy:me@home.test"],
+        LocalReason::Action("forward_no_copy".into()),
+    );
+    local(
+        &["forward:a+copy@x.test"],
+        LocalReason::Condition("forwardLoop".into()),
+    );
+}
+
+#[test]
+fn outlook_forwards_with_a_loop_guard() {
+    let from = json!({"from_contains": "a@x.test"});
+    // `redirectTo` keeps the message too, so it cannot say "without a copy".
+    assert_eq!(
+        graph(&rule(from.clone(), &["forward_no_copy:me@home.test"])),
+        Mapped::Local(LocalReason::Action("forward_no_copy".into()))
+    );
+    let (action, key) = ("forward:me@home.test", "forwardTo");
+    let Mapped::Remote(body) = graph(&rule(from.clone(), &[action])) else {
+        panic!("{action} stayed local");
+    };
+    assert_eq!(
+        body["actions"],
+        json!({ key: [{"emailAddress": {"address": "me@home.test"}}] })
+    );
+    let guard = &body["exceptions"];
+    assert_eq!(guard["isAutomaticReply"], json!(true));
+    assert_eq!(guard["isAutomaticForward"], json!(true));
+    assert_eq!(guard["isNonDeliveryReport"], json!(true));
+    assert_eq!(guard["senderContains"], json!(["me@home.test"]));
+    // Outlook hands recipients back with a name and its own letter case.
+    let mut answered = body.clone();
+    answered["actions"][key] = json!([{"emailAddress": {"name": "Me", "address": "ME@home.test"}}]);
+    answered["displayName"] = json!(graph::tagged_name(body["displayName"].as_str().unwrap()));
+    assert_eq!(
+        canonical(ApiKind::Graph, &answered),
+        canonical(ApiKind::Graph, &body)
+    );
+    assert_eq!(
+        graph(&rule(from, &["forward:a@x.test"])),
+        Mapped::Local(LocalReason::Condition("forwardLoop".into()))
+    );
+}
+
+#[test]
+fn only_verified_forwarding_addresses_count() {
+    let parsed = gmail::parse_forwarding_addresses(
+        r#"{"forwardingAddresses": [
+            {"forwardingEmail": "Me@Home.test", "verificationStatus": "accepted"},
+            {"forwardingEmail": "new@home.test", "verificationStatus": "pending"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(parsed, ["me@home.test"]);
+    assert!(gmail::parse_forwarding_addresses("{}").unwrap().is_empty());
+    assert!(gmail::parse_forwarding_addresses("[]").is_err());
 }
 
 #[test]
@@ -251,7 +315,7 @@ fn foreign_rules_name_what_satchel_cannot_say() {
         [
             ("move_to_folder", Some("Bills"), true),
             ("star", None, true),
-            ("forward", Some("me@home.test"), false)
+            ("forward", Some("me@home.test"), true)
         ]
     );
 
@@ -347,10 +411,17 @@ fn the_shared_mapping_cases_hold() {
     for case in cases["mapping"].as_array().unwrap() {
         let trigger = case["trigger_type"].as_str().unwrap_or("on_receive");
         let spec = case_rule("r1", trigger, &case["config"], &case["actions"]);
+        let forwarding: BTreeSet<String> = case["forwarding"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|address| address.as_str().map(str::to_string))
+            .collect();
         let target = ApiTarget {
             kind: kind_of(&case["provider"]),
             account_id: "acc",
             folders: &folders,
+            forwarding: &forwarding,
         };
         let name = case["name"].as_str().unwrap();
         match (map_rule(&spec, &target), case["expect"]["kind"].as_str()) {
@@ -396,6 +467,7 @@ fn the_shared_plan_cases_hold() {
             kind: kind_of(&case["provider"]),
             account_id: "acc",
             folders: &folders,
+            forwarding: &BTreeSet::new(),
         };
         let planned = plan(&pairs, &target);
         let name = case["name"].as_str().unwrap();
@@ -451,6 +523,7 @@ fn a_gmail_archive_move_only_leaves_the_inbox() {
         kind: ApiKind::Gmail,
         account_id: "acc",
         folders: &folders,
+        forwarding: &BTreeSet::new(),
     };
     let Mapped::Remote(body) = map_rule(&spec, &target) else {
         panic!("not mapped");
@@ -490,4 +563,25 @@ fn a_next_link_that_is_not_a_string_is_an_error() {
         graph::parse_rules(r#"{"value": []}"#, &mut rules).unwrap(),
         None
     );
+}
+
+#[test]
+fn a_forward_for_all_accounts_stays_local() {
+    let from = json!({"from_contains": "a@x.test"});
+    let mut spec = rule(from.clone(), &["forward:me@home.test"]);
+    spec.account_id = None;
+    assert_eq!(
+        graph(&spec),
+        Mapped::Local(LocalReason::Condition("forwardAllAccounts".into()))
+    );
+    let mut spec = rule(from, &["mark_read"]);
+    spec.account_id = None;
+    assert!(matches!(graph(&spec), Mapped::Remote(_)));
+}
+
+#[test]
+fn a_listed_rule_shows_its_name_without_the_attempt_tag() {
+    let body = json!({"displayName": graph::tagged_name("Satchel: Books")});
+    let described = describe(ApiKind::Graph, "r1", &body, &folders());
+    assert_eq!(described.name.as_deref(), Some("Satchel: Books"));
 }

@@ -36,3 +36,4 @@ keine Statusquelle.
 | 0027 | „Dieser und die folgenden“ nur in lokalen Kalendern | angenommen |
 | 0029 | Server-Regeln für IMAP über ManageSieve, fremde Skripte sichtbar | vorgeschlagen |
 | 0030 | Kein PGP-Plugin, Releases ohne Plugins | angenommen |
+| 0031 | Provider-Regeln: Weiterleiten, Beweis nach verlorener Antwort, kein Import | vorgeschlagen |

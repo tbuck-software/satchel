@@ -2765,13 +2765,48 @@ impl MailProvider for GmailProvider {
         crate::server_rules::remote::gmail::parse_filters(&body)
     }
 
-    async fn create_server_rule(
-        &self,
-        body: &serde_json::Value,
-    ) -> crate::sync::errors::SyncResult<String> {
+    async fn list_forwarding_addresses(&self) -> crate::sync::errors::SyncResult<Vec<String>> {
         let token = self.access_token().await?;
         let client = crate::utils::http::client();
         let response = send_with_rate_limit_retry(
+            &self.request_quota(&token),
+            || {
+                client
+                    .get(format!("{}/settings/forwardingAddresses", gmail_api_base()))
+                    .bearer_auth(&token)
+            },
+            "forwarding addresses list",
+            cost::SETTINGS_READ,
+        )
+        .await
+        .map_err(crate::server_rules::remote::reclassify)?;
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(crate::server_rules::remote::failure(
+                "gmail",
+                "forwarding addresses list",
+                status.as_u16(),
+                &body,
+            ));
+        }
+        crate::server_rules::remote::gmail::parse_forwarding_addresses(&body)
+    }
+
+    async fn create_server_rule(
+        &self,
+        body: &serde_json::Value,
+    ) -> Result<String, crate::providers::traits::RuleCreateError> {
+        use crate::providers::traits::RuleCreateError;
+        let token = self
+            .access_token()
+            .await
+            .map_err(RuleCreateError::not_created)?;
+        let client = crate::server_rules::remote::create_client();
+        // Set only by a request that failed after it may have got out: every
+        // other error of the helper is a refusal or came before the send.
+        let lost = std::sync::atomic::AtomicBool::new(false);
+        let response = send_with_rate_limit_retry_mapped(
             &self.request_quota(&token),
             || {
                 client
@@ -2781,23 +2816,40 @@ impl MailProvider for GmailProvider {
             },
             "filter create",
             cost::SETTINGS_WRITE,
+            |err| {
+                let failed =
+                    RuleCreateError::transport(&err, format!("gmail filter create failed: {err}"));
+                lost.store(failed.maybe_created, std::sync::atomic::Ordering::Relaxed);
+                failed.error
+            },
         )
         .await
-        .map_err(crate::server_rules::remote::reclassify)?;
+        .map_err(|error| RuleCreateError {
+            error: crate::server_rules::remote::reclassify(error),
+            maybe_created: lost.load(std::sync::atomic::Ordering::Relaxed),
+        })?;
         let status = response.status();
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
         let text = response.text().await.unwrap_or_default();
         if !status.is_success() {
-            return Err(crate::server_rules::remote::failure(
+            return Err(crate::server_rules::remote::create_answer(
                 "gmail",
                 "filter create",
                 status.as_u16(),
+                retry_after.as_deref(),
                 &text,
             ));
         }
         serde_json::from_str::<serde_json::Value>(&text)
             .ok()
             .and_then(|value| value["id"].as_str().map(str::to_string))
-            .ok_or_else(|| "gmail filter create returned no id".into())
+            .ok_or_else(|| {
+                RuleCreateError::maybe_created("gmail filter create returned no id".into())
+            })
     }
 
     async fn get_server_rule(

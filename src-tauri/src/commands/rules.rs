@@ -259,11 +259,22 @@ async fn upsert_rule_in(
     .execute(&mut **tx)
     .await
     .map_err(|err| err.to_string())?;
+    // Taking the rule off the provider also ends the confirmation of its forward.
+    if !input.run_on_server {
+        sqlx::query("UPDATE rules SET server_forward_ack = NULL WHERE id = ?")
+            .bind(&id)
+            .execute(&mut **tx)
+            .await
+            .map_err(|err| err.to_string())?;
+    }
     // Choosing the rule anew lifts a "stop managing" the person gave earlier.
     if input.run_on_server && was_on != Some(1) {
         sqlx::query("DELETE FROM provider_rule_links WHERE rule_id = ? AND conflict = 'released'")
             .bind(&id)
             .execute(&mut **tx)
+            .await
+            .map_err(|err| err.to_string())?;
+        satchel_core::server_rules::remote::store::clear_forward_refusals(tx, None, Some(&id))
             .await
             .map_err(|err| err.to_string())?;
     }
@@ -604,7 +615,10 @@ async fn server_forward_since(
     Ok(state
         .live_forwards(rule_id)
         .into_iter()
-        .filter(|forward| forward.to.trim().eq_ignore_ascii_case(to.trim()))
+        .filter(|forward| {
+            satchel_core::rules::destination_key(&forward.to)
+                == satchel_core::rules::destination_key(to)
+        })
         .filter(|forward| {
             let config = serde_json::from_str::<serde_json::Value>(&forward.trigger_config)
                 .unwrap_or_default();
@@ -692,6 +706,68 @@ pub async fn resume_rule_forwarding_inner(pool: &SqlitePool, rule_id: &str) -> R
     Ok(())
 }
 
+/// [`server_forward_since`] for Gmail filters and Outlook rules (ADR 0031):
+/// the start of a forward of the rule to the same destination that the
+/// provider may have run when the message arrived, and the record that says
+/// so. A record whose provider rule Satchel does not hold as confirmed
+/// (released, changed there, never learned) may match anything now, so it
+/// holds back every forward to its destination, whatever the local conditions
+/// say.
+async fn provider_forward_since(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    rule_id: &str,
+    to: &str,
+    ctx: &ThreadRuleContext,
+    received: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<Option<(chrono::DateTime<chrono::Utc>, i64)>, String> {
+    use satchel_core::rules::destination_key;
+    let records =
+        satchel_core::server_rules::remote::store::rule_forwards(tx, &ctx.account_id, rule_id)
+            .await
+            .map_err(|error| error.to_string())?;
+    let link: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT remote_id, conflict FROM provider_rule_links WHERE account_id = ? AND rule_id = ?",
+    )
+    .bind(&ctx.account_id)
+    .bind(rule_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    let time = |value: &str| {
+        chrono::DateTime::parse_from_rfc3339(value)
+            .ok()
+            .map(|value| value.with_timezone(&chrono::Utc))
+    };
+    let margin = satchel_core::rules::SERVER_LIVE_MARGIN;
+    let key = destination_key(to);
+    Ok(records
+        .iter()
+        .filter(|record| destination_key(&record.to_address) == key)
+        .filter(|record| {
+            let confirmed = matches!(
+                (&link, &record.remote_id),
+                (Some((Some(live), None)), Some(id)) if live == id
+            );
+            if !confirmed {
+                return true;
+            }
+            let config = serde_json::from_str::<serde_json::Value>(&record.trigger_config)
+                .unwrap_or_default();
+            matches_rule(&record.trigger_type, &config, ctx)
+        })
+        .filter(
+            |record| match (record.until.as_deref().and_then(time), received) {
+                // Ended: only mail that arrived while it ran.
+                (Some(until), Some(received)) => received <= until + margin,
+                (Some(_), None) => false,
+                (None, _) => true,
+            },
+        )
+        .filter_map(|record| time(&record.since).map(|since| (since, record.id)))
+        .filter(|(since, _)| received.is_none_or(|received| received >= *since - margin))
+        .min())
+}
+
 /// Queue a rule's forward of the message, unless it already went out (here,
 /// on another account, or from the server), the server is the one to send
 /// it, or the rule's forward is paused. Records the decision in
@@ -766,12 +842,20 @@ async fn forward_once(
             .map_err(|error| error.to_string())?;
         return Ok(false);
     }
-    let since = server_forward_since(tx, &ctx.account_id, &spec.id, to, ctx).await?;
     let received = ctx
         .received_at
         .as_deref()
         .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
         .map(|value| value.with_timezone(&chrono::Utc));
+    // An account is either IMAP (Sieve) or has provider rules.
+    let (since, provider_record) =
+        match server_forward_since(tx, &ctx.account_id, &spec.id, to, ctx).await? {
+            Some(since) => (Some(since), None),
+            None => match provider_forward_since(tx, &spec.id, to, ctx, received).await? {
+                Some((since, record)) => (Some(since), Some(record)),
+                None => (None, None),
+            },
+        };
     let marked: Option<i64> = sqlx::query_scalar(
         "SELECT 1 FROM rule_server_marks WHERE account_id = ? AND message_key = ?",
     )
@@ -785,10 +869,27 @@ async fn forward_once(
         return Ok(false);
     };
     if decision != ForwardDecision::Forward {
-        record(outcome)
+        let inserted = record(outcome)
             .execute(&mut **tx)
             .await
             .map_err(|error| error.to_string())?;
+        // Held back for a provider forward that was never sure to run: a
+        // refusal of that create sends the message from here after all.
+        if decision == ForwardDecision::ServerLive && inserted.rows_affected() == 1 {
+            if let Some(provider_record) = provider_record {
+                sqlx::query(
+                    "UPDATE rule_forwards SET provider_forward_id = ?
+                     WHERE account_id = ? AND rule_token = ? AND message_key = ?",
+                )
+                .bind(provider_record)
+                .bind(&ctx.account_id)
+                .bind(&token)
+                .bind(&message_key)
+                .execute(&mut **tx)
+                .await
+                .map_err(|error| error.to_string())?;
+            }
+        }
         return Ok(false);
     }
     // The circuit breaker: a loop the guards missed, or a flood. Checked
@@ -1744,6 +1845,112 @@ mod tests {
         server_runs(&pool, "fwd", "2026-07-01T00:00:00+00:00").await;
         run(&pool).await;
         assert_eq!(count(&pool, FORWARDS).await, 1);
+    }
+
+    async fn provider_forwards(pool: &SqlitePool, since: &str, until: Option<&str>) {
+        sqlx::query(
+            "INSERT INTO provider_rule_forwards
+                 (account_id, rule_id, to_address, trigger_type, trigger_config, since, until)
+             VALUES ('acc', 'fwd', 'books@example.test', 'on_receive', ?, ?, ?)",
+        )
+        .bind(CONFIG)
+        .bind(since)
+        .bind(until)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn mail_a_provider_rule_may_have_forwarded_is_not_forwarded_here() {
+        let pool = seeded(&[("fwd", r#"["forward:books@example.test"]"#, None)]).await;
+        provider_forwards(&pool, "2026-05-01T00:00:00+00:00", None).await;
+        run(&pool).await;
+        assert_eq!(count(&pool, FORWARDS).await, 0);
+        assert_eq!(outcome(&pool).await, "skipped_server_live");
+    }
+
+    #[tokio::test]
+    async fn mail_after_the_provider_rule_was_gone_is_forwarded_here() {
+        // The message arrived on 2026-06-01, a month after the copy was removed.
+        let pool = seeded(&[("fwd", r#"["forward:books@example.test"]"#, None)]).await;
+        provider_forwards(
+            &pool,
+            "2026-04-01T00:00:00+00:00",
+            Some("2026-05-01T00:00:00+00:00"),
+        )
+        .await;
+        run(&pool).await;
+        assert_eq!(count(&pool, FORWARDS).await, 1);
+    }
+
+    /// A provider record for rule `fwd`, optionally bound by a confirmed link.
+    async fn provider_record(pool: &SqlitePool, to: &str, config: &str, confirmed: bool) -> i64 {
+        let id = sqlx::query(
+            "INSERT INTO provider_rule_forwards
+                 (account_id, rule_id, to_address, trigger_type, trigger_config, remote_id, since)
+             VALUES ('acc', 'fwd', ?, 'on_receive', ?, ?, '2026-05-01T00:00:00+00:00')",
+        )
+        .bind(to)
+        .bind(config)
+        .bind(confirmed.then_some("R1"))
+        .execute(pool)
+        .await
+        .unwrap()
+        .last_insert_rowid();
+        if confirmed {
+            sqlx::query(
+                "INSERT INTO provider_rule_links (account_id, rule_id, remote_id, fingerprint, updated_at, revision)
+                 VALUES ('acc', 'fwd', 'R1', 'x', '2026-05-01', 1)",
+            )
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        id
+    }
+
+    #[tokio::test]
+    async fn a_forward_the_provider_may_still_run_holds_back_mail_the_local_conditions_no_longer_match(
+    ) {
+        // The rule's conditions were edited here; the copy the person released
+        // may still say the old ones, or anything else by now.
+        let other = r#"{"from_contains":"nobody@"}"#;
+        let pool = seeded(&[("fwd", r#"["forward:books@example.test"]"#, None)]).await;
+        provider_record(&pool, "books@example.test", other, false).await;
+        run(&pool).await;
+        assert_eq!(count(&pool, FORWARDS).await, 0);
+        assert_eq!(outcome(&pool).await, "skipped_server_live");
+
+        // The same record under a copy Satchel holds as confirmed: its
+        // conditions are known and do not match this mail.
+        let pool = seeded(&[("fwd", r#"["forward:books@example.test"]"#, None)]).await;
+        provider_record(&pool, "books@example.test", other, true).await;
+        run(&pool).await;
+        assert_eq!(count(&pool, FORWARDS).await, 1);
+    }
+
+    #[tokio::test]
+    async fn a_case_only_edit_of_an_international_address_is_still_the_same_destination() {
+        let pool = seeded(&[("fwd", "[\"forward:M\u{fc}ller@Example.test\"]", None)]).await;
+        provider_record(&pool, "m\u{fc}ller@example.test", CONFIG, false).await;
+        run(&pool).await;
+        assert_eq!(count(&pool, FORWARDS).await, 0);
+        assert_eq!(outcome(&pool).await, "skipped_server_live");
+    }
+
+    #[tokio::test]
+    async fn a_message_held_back_for_a_provider_forward_remembers_which() {
+        let pool = seeded(&[("fwd", r#"["forward:books@example.test"]"#, None)]).await;
+        let record = provider_record(&pool, "books@example.test", CONFIG, false).await;
+        run(&pool).await;
+        let held: Option<i64> = sqlx::query_scalar(
+            "SELECT provider_forward_id FROM rule_forwards WHERE outcome = 'skipped_server_live'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(held, Some(record));
     }
 
     #[tokio::test]

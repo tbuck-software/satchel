@@ -3749,11 +3749,11 @@ const handlers: Record<string, Handler> = {
     return { method: 'browser', target: url, confirm_mail: null };
   },
   list_blocked_senders: () => [],
-  list_rules: () => mockRules.map((rule) => ({ ...rule, actions: [...rule.actions] })),
+  list_rules: () => mockRules.map(mockRuleDto),
   upsert_rule: ({ input: raw }) => {
     const rule = mockUpsertRule(raw as MockRuleInput);
     mockQueueAllApiSyncs();
-    return rule;
+    return mockRuleDto(rule);
   },
   delete_rule: ({ ruleId }) => {
     const index = mockRules.findIndex((rule) => rule.id === String(ruleId));
@@ -3817,6 +3817,7 @@ const handlers: Record<string, Handler> = {
     apiState(String(accountId)).gmailAcknowledged = true;
     return mockServerRulesOverview();
   },
+  confirm_server_forward: ({ ruleId, forward }) => mockConfirmServerForward(String(ruleId), String(forward)),
   resolve_api_server_rule: ({ accountId, ruleId, resolution }) =>
     mockResolveApiRule(String(accountId), String(ruleId), String(resolution)),
   list_certificate_exceptions: () => certificateExceptions.filter((exception) => Date.parse(exception.expires_at) > Date.now()),
@@ -3908,11 +3909,18 @@ interface MockRule {
   run_on_server: boolean;
   forward_paused_at: string | null;
   server_forward_skips: number;
+  /** The forward the person confirmed may run at the provider. */
+  server_forward_ack?: string | null;
 }
-type MockRuleInput = Omit<MockRule, 'id' | 'forward_paused_at' | 'server_forward_skips' | 'run_on_server'>
+type MockRuleInput = Omit<MockRule, 'id' | 'forward_paused_at' | 'server_forward_skips' | 'run_on_server' | 'server_forward_ack'>
   & { id?: string | null; run_on_server?: boolean };
 /** Rules saved in this session; the mock starts with none. */
 const mockRules: MockRule[] = [];
+
+/** A rule as the commands return it: the forward confirmation stays inside. */
+function mockRuleDto({ server_forward_ack: _ack, ...rule }: MockRule) {
+  return { ...rule, actions: [...rule.actions] };
+}
 
 /** The checks of `upsert_rule` that the editor can run into. */
 function mockUpsertRule(input: MockRuleInput): MockRule {
@@ -3937,6 +3945,9 @@ function mockUpsertRule(input: MockRuleInput): MockRule {
     // Saving keeps a paused forward paused, as the backend does.
     forward_paused_at: mockRules.find((entry) => entry.id === input.id)?.forward_paused_at ?? null,
     server_forward_skips: mockRules.find((entry) => entry.id === input.id)?.server_forward_skips ?? 0,
+    // Taking the rule off the provider ends the confirmation of its forward.
+    server_forward_ack: input.run_on_server
+      ? mockRules.find((entry) => entry.id === input.id)?.server_forward_ack ?? null : null,
   };
   const index = mockRules.findIndex((entry) => entry.id === rule.id);
   // Choosing the rule anew lifts a "stop managing" given earlier.
@@ -4061,6 +4072,9 @@ interface MockApiRules {
   gmailAcknowledged: boolean;
   /** Rule id -> the copy the provider holds. */
   links: Record<string, MockApiLink>;
+  /** Ids of provider rules taken into Satchel. */
+  /** Rule id -> the address a rule let go of may still forward to. */
+  held: Record<string, string>;
 }
 const mockApiRules: Record<string, MockApiRules> = {};
 const mockApiDrifted = new Set<string>();
@@ -4078,7 +4092,7 @@ function apiAccounts() {
 function apiState(accountId: string): MockApiRules {
   mockApiRules[accountId] ??= {
     enabled: false, lastSyncAt: null, error: null, syncing: false, cleanupPending: false,
-    gmailAcknowledged: false, links: {},
+    gmailAcknowledged: false, links: {}, held: {},
   };
   return mockApiRules[accountId]!;
 }
@@ -4118,6 +4132,22 @@ function apiIsAddress(value: string): boolean {
 }
 const apiPlain = (value: string) => ![...value].some((ch) => ch === '"' || ch === '\\' || ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127);
 
+/* `?mockForwardingVerified=a@b,c@d`: Gmail's verified forwarding addresses. */
+function mockForwardingVerified(): string[] {
+  if (typeof window === 'undefined') return [];
+  const listed = new URLSearchParams(window.location.search).get('mockForwardingVerified') ?? '';
+  return listed.split(',').map((address) => address.trim().toLowerCase()).filter(Boolean);
+}
+
+const apiForward = (rule: MockRule) => rule.actions.find((action) => /^forward(_no_copy)?:/.test(action)) ?? null;
+const apiForwardAddress = (rule: MockRule) => apiForward(rule)?.replace(/^[^:]*:/, '') ?? null;
+/** What a confirmation is about: the kind and the address, however typed. */
+const apiForwardKey = (action: string | null | undefined) => action?.replace(/:(.*)$/s, (_, to: string) => `:${to.trim().toLowerCase()}`) ?? null;
+/** Its forward waits for the person's confirmation. */
+const apiUnconfirmed = (rule: MockRule) => apiForward(rule) !== null
+  && apiForwardKey(rule.server_forward_ack) !== apiForwardKey(apiForward(rule));
+const apiMailbox = (address: string) => address.toLowerCase().replace(/\+[^@]*@/, '@');
+
 /** Why the provider cannot run the whole rule, or the body it would be given; the backend's `map_rule`. */
 function apiMapRule(provider: string, rule: MockRule, accountId: string): MockMapped {
   const parsed = apiConditions(rule);
@@ -4146,6 +4176,7 @@ function apiMapRule(provider: string, rule: MockRule, accountId: string): MockMa
   const add = new Set<string>();
   const remove = new Set<string>();
   const act: Record<string, unknown> = {};
+  let forward: string | null = null;
   for (const action of actions) {
     const [kind = action, value = ''] = action.split(/:(.*)/s);
     if (kind === 'mark_read') {
@@ -4160,16 +4191,29 @@ function apiMapRule(provider: string, rule: MockRule, accountId: string): MockMa
       if (!(gmail && folder.type === 'archive')) add.add(folder.name);
       remove.add('INBOX');
       act.moveToFolder = folder.name;
+    } else if (kind === 'forward' || kind === 'forward_no_copy') {
+      // Both providers keep the message.
+      if (kind === 'forward_no_copy') return { reason: { kind: 'action', detail: kind } };
+      if (c.from?.includes('@') && apiMailbox(c.from) === apiMailbox(value)) {
+        return { reason: { kind: 'condition', detail: 'forwardLoop' } };
+      }
+      if (gmail && !mockForwardingVerified().includes(value.toLowerCase())) {
+        return { reason: { kind: 'condition', detail: 'forwardUnverified' } };
+      }
+      forward = value;
+      act.forwardTo = value;
     } else {
       return { reason: { kind: 'action', detail: kind } };
     }
   }
   const body = gmail
-    ? { criteria: { from: c.from }, action: { add: [...add].sort(), remove: [...remove].sort() } }
+    ? { criteria: { from: c.from }, action: { add: [...add].sort(), remove: [...remove].sort(), forward } }
     : {
       conditions: { sender: c.from, recipient: c.to, subject: c.subject },
       actions: act,
     };
+  // A forward runs at a provider only for a rule of that one account.
+  if (forward && !rule.account_id) return { reason: { kind: 'condition', detail: 'forwardAllAccounts' } };
   return { body };
 }
 
@@ -4245,7 +4289,9 @@ const apiFingerprint = (body: Record<string, unknown>) => JSON.stringify(body);
 function apiPlanFor(account: { id: string; provider: string }) {
   const links = apiState(account.id).links;
   const entries = mockRules.filter((rule) => apiInScope(account.id, rule))
-    .map((rule) => ({ rule, chosen: rule.run_on_server && links[rule.id]?.conflict !== 'released' }));
+    .map((rule) => ({
+      rule, chosen: rule.run_on_server && links[rule.id]?.conflict !== 'released' && !apiUnconfirmed(rule),
+    }));
   return apiPlan(account.provider, account.id, entries);
 }
 
@@ -4291,6 +4337,11 @@ function mockSettleApiSync(accountId: string) {
     if (!('body' in mapped)) continue;
     const held = next[ruleId];
     if (held && held.conflict !== 'restore') continue;
+    const rule = mockRules.find((entry) => entry.id === ruleId);
+    if (rule && state.held[ruleId] && state.held[ruleId] === apiForwardAddress(rule)) {
+      state.error = 'backend.errors.serverRules.forwardHeld';
+      continue;
+    }
     next[ruleId] = { fingerprint: apiFingerprint(mapped.body), conflict: null };
   }
   state.links = next;
@@ -4360,14 +4411,20 @@ function mockResolveApiRule(accountId: string, ruleId: string, resolution: strin
     return mockServerRulesOverview();
   }
   // Letting go is remembered: the rule is not uploaded again until chosen anew.
+  // The rule left at the provider goes on forwarding.
+  const rule = mockRules.find((entry) => entry.id === ruleId);
+  const address = rule ? apiForwardAddress(rule) : null;
+  if (resolution === 'release' && address) state.held[ruleId] = address;
   if (resolution === 'release') state.links[ruleId] = { fingerprint: '', conflict: 'released' };
   else state.links[ruleId] = { ...link, conflict: 'restore' };
   mockQueueApiSync(accountId);
   return mockServerRulesOverview();
 }
 
+/** The provider's own rules: listed read-only, never taken over (ADR 0031). */
 function mockApiForeignRules(provider: string) {
-  return provider === 'gmail'
+  // Gmail filters are read-only: none of its matches means Satchel's.
+  const rules = provider === 'gmail'
     ? [{
       remote_id: 'filter-1', name: null, enabled: true,
       conditions: [
@@ -4375,6 +4432,10 @@ function mockApiForeignRules(provider: string) {
         { kind: 'hasAttachment', value: null, mappable: false },
       ],
       actions: [{ kind: 'archive', value: null, mappable: false }, { kind: 'star', value: null, mappable: true }],
+    }, {
+      remote_id: 'filter-2', name: null, enabled: true,
+      conditions: [{ kind: 'from', value: 'billing@example.com', mappable: true }],
+      actions: [{ kind: 'star', value: null, mappable: true }, { kind: 'markRead', value: null, mappable: true }],
     }]
     : [{
       remote_id: 'rule-1', name: 'Newsletters', enabled: true,
@@ -4384,7 +4445,22 @@ function mockApiForeignRules(provider: string) {
       ],
       actions: [{ kind: 'move_to_folder', value: 'Newsletters', mappable: true },
         { kind: 'stopProcessingRules', value: null, mappable: false }],
+    }, {
+      remote_id: 'rule-2', name: 'Invoices', enabled: true,
+      conditions: [{ kind: 'from', value: 'billing@example.com', mappable: true }],
+      actions: [{ kind: 'markRead', value: null, mappable: true }],
     }];
+  return rules;
+}
+
+function mockConfirmServerForward(ruleId: string, forward: string) {
+  const rule = mockRules.find((entry) => entry.id === ruleId);
+  if (!rule || apiForwardKey(apiForward(rule)) !== apiForwardKey(forward)) {
+    throw new Error('backend.errors.serverRules.forwardChanged');
+  }
+  rule.server_forward_ack = apiForwardKey(forward);
+  mockQueueAllApiSyncs();
+  return mockServerRulesOverview();
 }
 
 const placementWeight = (placement: MockPlacement) => (placement.state === 'local' ? 2 : placement.state === 'pending' ? 1 : 0);
@@ -4397,7 +4473,13 @@ function mockServerRulesOverview() {
   const rules = sieve.rules.map((placement) => {
     const rule = mockRules.find((entry) => entry.id === placement.rule_id)!;
     const inScope = enabledApi.filter((account) => apiInScope(account.id, rule));
-    const empty = { api_eligible: false, api_unsupported: null as MockReason | null, api_inexact: false, conflicts: [], errors: [] };
+    const address = apiForwardAddress(rule);
+    const forwardHeld = address && Object.values(mockApiRules).some((state) => state.held[rule.id] === address)
+      ? address : null;
+    const empty = {
+      api_eligible: false, api_unsupported: null as MockReason | null, api_inexact: false,
+      conflicts: [], errors: [], forward_held: forwardHeld,
+    };
     if (inScope.length === 0) return { ...placement, ...empty };
     const unsupported = inScope.map((account) => apiMapRule(account.provider, rule, account.id))
       .flatMap((mapped) => ('reason' in mapped ? [mapped.reason] : []))[0] ?? null;
@@ -4413,7 +4495,8 @@ function mockServerRulesOverview() {
     const active = inScope.filter((account) => !released.includes(account));
     const planned = active.map((account) => plans.get(account.id)?.get(rule.id));
     const local = planned.flatMap((mapped) => (mapped && 'reason' in mapped ? [mapped.reason] : []))[0]
-      ?? (active.length === 0 ? { kind: 'condition', detail: 'released' } : null);
+      ?? (active.length === 0 ? { kind: 'condition', detail: 'released' }
+        : apiUnconfirmed(rule) ? unsupported ?? { kind: 'condition', detail: 'forwardUnconfirmed' } : null);
     const serverIds = active.filter((account) => {
       const mapped = plans.get(account.id)?.get(rule.id);
       const link = apiState(account.id).links[rule.id];
@@ -4463,7 +4546,9 @@ function mockServerRulesOverview() {
         conflicts: Object.entries(state.links)
           .filter(([, link]) => link.conflict === 'drifted' || link.conflict === 'unresolved')
           .map(([ruleId, link]) => ({ rule_id: ruleId, rule_name: names.get(ruleId) ?? null, kind: link.conflict })),
-        foreign_rules: state.enabled && state.lastSyncAt && !state.error ? mockApiForeignRules(account.provider) : [],
+        foreign_rules: state.enabled && state.lastSyncAt && !state.error
+          ? mockApiForeignRules(account.provider)
+          : [],
       };
     }),
     rules,

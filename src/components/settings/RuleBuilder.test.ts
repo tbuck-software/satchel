@@ -7,8 +7,10 @@ const backend = vi.hoisted(() => ({
   backendListRules: vi.fn(), backendUpsertRule: vi.fn(), backendDeleteRule: vi.fn(),
   backendRunRulesForThread: vi.fn(), backendRunRulesForThreads: vi.fn(),
   backendGetServerRulesOverview: vi.fn(), backendAcknowledgeGmailMatching: vi.fn(), backendListMailboxes: vi.fn(), backendResumeRuleForwarding: vi.fn(),
+  backendConfirmServerForward: vi.fn(), backendSyncApiServerRules: vi.fn(),
 }));
 vi.mock('@/services/backend', () => backend);
+vi.mock('@/services/backend/providerRules', () => backend);
 const events = vi.hoisted(() => ({ handlers: new Map<string, () => void>(), unlisten: vi.fn() }));
 vi.mock('@/services/appEvents', () => ({
   listenToBackend: async (name: string, handler: () => void) => {
@@ -132,7 +134,7 @@ it('marks each active rule as running on the server or staying local, with the r
 it('offers the provider run only where the rule maps, and says why otherwise', async () => {
   backend.backendListRules.mockResolvedValue([
     { id: 'ok', name: 'Billing', priority: 0, is_active: true, run_on_server: false, trigger_config: { from_contains: 'a@x.test' }, actions: ['mark_read'] },
-    { id: 'no', name: 'Forwarder', priority: 0, is_active: true, run_on_server: false, trigger_config: { from_contains: 'a@x.test' }, actions: ['forward:me@home.test'] },
+    { id: 'no', name: 'Forwarder', priority: 0, is_active: true, run_on_server: false, trigger_config: { from_contains: 'a@x.test' }, actions: ['forward_no_copy:me@home.test'] },
   ]);
   backend.backendGetServerRulesOverview.mockResolvedValue({
     accounts: [],
@@ -140,7 +142,7 @@ it('offers the provider run only where the rule maps, and says why otherwise', a
     rules: [
       { rule_id: 'ok', server_account_ids: [], local_reason: null, pending: false, api_eligible: true, api_unsupported: null, conflicts: [], errors: [] },
       { rule_id: 'no', server_account_ids: [], local_reason: null, pending: false, api_eligible: true,
-        api_unsupported: { kind: 'action', detail: 'forward' }, conflicts: [], errors: [] },
+        api_unsupported: { kind: 'action', detail: 'forward_no_copy' }, conflicts: [], errors: [] },
     ],
   });
   backend.backendUpsertRule.mockResolvedValue({});
@@ -458,4 +460,115 @@ it('keeps a tag-only rule without an action instead of inventing one', async () 
   await wrapper.get('form').trigger('submit');
   await flushPromises();
   expect(backend.backendUpsertRule).toHaveBeenCalledWith(expect.objectContaining({ id: 'old', name: 'Renamed', actions: [] }));
+});
+
+const forwarder = (run_on_server: boolean) => ({
+  id: 'f', name: 'Forwarder', priority: 0, is_active: true, run_on_server,
+  trigger_config: { from_contains: 'a@x.test' }, actions: ['forward:me@home.test'],
+});
+const forwardingOverview = (placement: Record<string, unknown>) => ({
+  accounts: [],
+  api_accounts: [{ account_id: 'work', provider: 'gmail', enabled: true, gmail_matching_acknowledged: true }],
+  rules: [{
+    rule_id: 'f', server_account_ids: [], local_reason: null, pending: false, api_eligible: true,
+    api_unsupported: null, conflicts: [], errors: [], ...placement,
+  }],
+});
+
+it('asks before a provider forwards on its own and records the confirmed address', async () => {
+  backend.backendListRules.mockResolvedValue([forwarder(false)]);
+  backend.backendGetServerRulesOverview.mockResolvedValue(forwardingOverview({}));
+  const wrapper = mount(RuleBuilder);
+  await flushPromises();
+  const toggle = () => wrapper.get('[data-testid="rule-server-choice"] input');
+
+  confirm.mockResolvedValue(false);
+  await toggle().setValue(true);
+  await flushPromises();
+  expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
+    title: 'Forward at the provider too?',
+    body: expect.stringContaining('me@home.test'),
+  }));
+  expect(backend.backendUpsertRule).not.toHaveBeenCalled();
+  expect(backend.backendConfirmServerForward).not.toHaveBeenCalled();
+
+  confirm.mockResolvedValue(true);
+  await toggle().setValue(true);
+  await flushPromises();
+  expect(backend.backendUpsertRule).toHaveBeenCalledWith(expect.objectContaining({ id: 'f', run_on_server: true }));
+  expect(backend.backendConfirmServerForward).toHaveBeenCalledWith('f', 'forward:me@home.test');
+});
+
+it('asks again for a rule already on the server whose forward is unconfirmed', async () => {
+  backend.backendListRules.mockResolvedValue([forwarder(true)]);
+  backend.backendGetServerRulesOverview.mockResolvedValue(
+    forwardingOverview({ local_reason: { kind: 'condition', detail: 'forwardUnconfirmed' } }),
+  );
+  confirm.mockResolvedValue(true);
+  const wrapper = mount(RuleBuilder);
+  await flushPromises();
+  await wrapper.get('[data-testid="rule-forward-confirm"]').trigger('click');
+  await flushPromises();
+  expect(backend.backendConfirmServerForward).toHaveBeenCalledWith('f', 'forward:me@home.test');
+});
+
+it('explains an unverified Gmail address and reads the addresses again on request', async () => {
+  backend.backendListRules.mockResolvedValue([forwarder(false)]);
+  backend.backendGetServerRulesOverview.mockResolvedValue(
+    forwardingOverview({ api_unsupported: { kind: 'condition', detail: 'forwardUnverified' } }),
+  );
+  const wrapper = mount(RuleBuilder);
+  await flushPromises();
+  expect(wrapper.get('[data-testid="rule-server-unsupported"]').text()).toContain('verified in its settings');
+  const unverified = wrapper.get('[data-testid="rule-forward-unverified"]');
+  await unverified.findAll('button').find((b) => b.text() === 'Check again')!.trigger('click');
+  await flushPromises();
+  expect(backend.backendSyncApiServerRules).toHaveBeenCalledWith('work');
+});
+
+it('says that Satchel holds a forward back while a rule at the provider may run it', async () => {
+  backend.backendListRules.mockResolvedValue([forwarder(false)]);
+  backend.backendGetServerRulesOverview.mockResolvedValue(forwardingOverview({
+    forward_held: 'me@home.test',
+    errors: [{ account_id: 'work', message_key: 'backend.errors.serverRules.forwardHeld' }],
+  }));
+  const wrapper = mount(RuleBuilder);
+  await flushPromises();
+  expect(wrapper.get('[data-testid="rule-forward-held"]').text()).toContain('may still forward this mail to me@home.test');
+  expect(wrapper.find('[data-testid="rule-server-error"]').exists()).toBe(false);
+});
+
+it('shows a held forward as its own status with the way out', async () => {
+  backend.backendListRules.mockResolvedValue([forwarder(true)]);
+  backend.backendGetServerRulesOverview.mockResolvedValue(forwardingOverview({ forward_held: 'me@home.test' }));
+  const wrapper = mount(RuleBuilder);
+  await flushPromises();
+  expect(wrapper.get('[data-testid="rule-placement"]').text()).toBe('Forward held');
+  expect(wrapper.get('[data-testid="rule-forward-held"]').text()).toContain('Delete that rule at the provider');
+});
+
+it('shows a forward changed or switched off at the provider as a conflict that still forwards', async () => {
+  backend.backendListRules.mockResolvedValue([forwarder(true)]);
+  backend.backendGetServerRulesOverview.mockResolvedValue(forwardingOverview({
+    conflicts: [{ account_id: 'work', kind: 'driftedForward' }],
+  }));
+  const wrapper = mount(RuleBuilder);
+  await flushPromises();
+  expect(wrapper.get('[data-testid="rule-placement"]').text()).toBe('Forward held');
+  expect(wrapper.get('[data-testid="rule-server-conflict"]').text()).toContain('may still forward');
+});
+
+it('promises that a rule works while Satchel is closed only once the provider holds its copy', async () => {
+  backend.backendListRules.mockResolvedValue([forwarder(true)]);
+  backend.backendGetServerRulesOverview.mockResolvedValue(forwardingOverview({ pending: true }));
+  const wrapper = mount(RuleBuilder);
+  await flushPromises();
+  expect(wrapper.find('[data-testid="rule-server-live"]').exists()).toBe(false);
+  expect(wrapper.get('[data-testid="rule-server-pending"]').text()).toContain('only runs while Satchel is open');
+
+  backend.backendGetServerRulesOverview.mockResolvedValue(forwardingOverview({ server_account_ids: ['work'] }));
+  const live = mount(RuleBuilder);
+  await flushPromises();
+  expect(live.get('[data-testid="rule-server-live"]').text()).toContain('keeps working while Satchel is closed');
+  expect(live.find('[data-testid="rule-server-pending"]').exists()).toBe(false);
 });

@@ -2,16 +2,19 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import {
-  backendDisableApiServerRules,
-  backendEnableApiServerRules,
   backendGetServerRulesOverview,
   backendOauthStatus,
-  backendResolveApiServerRule,
-  backendSyncApiServerRules,
   type BackendApiRulesAccount,
+  type BackendForeignRule,
   type BackendRuleFact,
   type BackendServerRulesOverview,
 } from '@/services/backend';
+import {
+  backendDisableApiServerRules,
+  backendEnableApiServerRules,
+  backendResolveApiServerRule,
+  backendSyncApiServerRules,
+} from '@/services/backend/providerRules';
 import { listenToBackend } from '@/services/appEvents';
 import { useGmailMatchingConsent } from '@/composables/useGmailMatchingConsent';
 import { useAccountsStore } from '@/stores/accounts';
@@ -23,8 +26,8 @@ import AppButton from '@/components/ui/AppButton.vue';
 /**
  * Server rules of a Gmail or Outlook account (ADR 0026): Satchel's rules run
  * as Gmail filters or Outlook inbox rules, so they also work while Satchel is
- * closed. Rules the provider holds that Satchel did not create are listed,
- * not touched.
+ * closed. Rules the provider holds that Satchel did not create are listed and
+ * left alone and never taken over (ADR 0031).
  */
 const props = defineProps<{ accountId: string }>();
 
@@ -106,6 +109,8 @@ async function turnOn() {
 /** A copy changed at the provider, or one Satchel cannot tell from a stranger's. */
 function conflictText(conflict: BackendApiRulesAccount['conflicts'][number]): string {
   const rule = conflict.rule_name ?? t('settings.apiRules.deletedRule');
+  if (conflict.kind === 'unresolvedForward') return t('settings.apiRules.conflictUnresolvedForward', { rule });
+  if (conflict.kind === 'driftedForward') return t('settings.apiRules.conflictDriftedForward', { rule });
   return conflict.kind === 'unresolved'
     ? t('settings.apiRules.conflictUnresolved', { rule })
     : t('settings.apiRules.conflictDrifted', { rule });
@@ -115,6 +120,9 @@ async function grantAndSync() {
   if (busy.value || !(await grant())) return;
   await run(() => backendSyncApiServerRules(props.accountId));
 }
+
+const hasOtherParts = (rule: BackendForeignRule) =>
+  [...rule.conditions, ...rule.actions].some((fact) => !fact.mappable);
 
 function factLabel(fact: BackendRuleFact): string {
   const key = `settings.apiRules.fact.${fact.kind}`;
@@ -198,7 +206,7 @@ onBeforeUnmount(() => unlisten?.());
             <span>{{ conflictText(conflict) }}</span>
             <div class="actions">
               <AppButton
-                v-if="conflict.kind === 'drifted'"
+                v-if="conflict.kind === 'drifted' || conflict.kind === 'driftedForward'"
                 size="sm"
                 :disabled="busy"
                 @click="void run(() => backendResolveApiServerRule(accountId, conflict.rule_id, 'restore'))"
@@ -247,10 +255,8 @@ onBeforeUnmount(() => unlisten?.());
                 :title="fact.mappable ? undefined : $t('settings.apiRules.notInSatchel')"
               >{{ factLabel(fact) }}</span>
             </div>
-            <span
-              v-if="rule.conditions.some((fact) => !fact.mappable) || rule.actions.some((fact) => !fact.mappable)"
-              class="hint"
-            >{{ $t('settings.apiRules.notInSatchelNote') }}</span>
+            <span v-if="hasOtherParts(rule)" class="hint">{{ $t('settings.apiRules.notInSatchelNote') }}</span>
+            <span v-else class="hint">{{ $t('settings.apiRules.notExactNote') }}</span>
           </li>
         </ul>
       </div>

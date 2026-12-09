@@ -1543,10 +1543,13 @@ impl MailProvider for OutlookProvider {
     async fn create_server_rule(
         &self,
         body: &serde_json::Value,
-    ) -> crate::sync::errors::SyncResult<String> {
-        let token = self.access_token().await?;
-        let response = self
-            .client
+    ) -> Result<String, crate::providers::traits::RuleCreateError> {
+        use crate::providers::traits::RuleCreateError;
+        let token = self
+            .access_token()
+            .await
+            .map_err(RuleCreateError::not_created)?;
+        let response = crate::server_rules::remote::create_client()
             .post(format!(
                 "{}/me/mailFolders/inbox/messageRules",
                 graph_api_base()
@@ -1555,21 +1558,31 @@ impl MailProvider for OutlookProvider {
             .json(body)
             .send()
             .await
-            .map_err(|err| format!("outlook rule create failed: {err}"))?;
+            .map_err(|err| {
+                RuleCreateError::transport(&err, format!("outlook rule create failed: {err}"))
+            })?;
         let status = response.status();
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
         let text = response.text().await.unwrap_or_default();
         if !status.is_success() {
-            return Err(crate::server_rules::remote::failure(
+            return Err(crate::server_rules::remote::create_answer(
                 "outlook",
                 "rule create",
                 status.as_u16(),
+                retry_after.as_deref(),
                 &text,
             ));
         }
         serde_json::from_str::<serde_json::Value>(&text)
             .ok()
             .and_then(|value| value["id"].as_str().map(str::to_string))
-            .ok_or_else(|| "outlook rule create returned no id".into())
+            .ok_or_else(|| {
+                RuleCreateError::maybe_created("outlook rule create returned no id".into())
+            })
     }
 
     async fn get_server_rule(

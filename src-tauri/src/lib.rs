@@ -969,6 +969,7 @@ pub fn run() {
             commands::server_rules::disable_api_server_rules,
             commands::server_rules::sync_api_server_rules,
             commands::server_rules::resolve_api_server_rule,
+            commands::server_rules::confirm_server_forward,
             commands::server_rules::acknowledge_gmail_matching,
             commands::webhooks::list_webhooks,
             commands::webhooks::upsert_webhook,

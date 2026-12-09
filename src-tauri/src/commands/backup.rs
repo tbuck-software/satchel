@@ -1147,6 +1147,7 @@ async fn vet_import_row(
             row.insert("account_id".into(), input.account_id.clone());
             // Running at the provider is a choice made on this device.
             row.insert("run_on_server".into(), Some("0".into()));
+            row.insert("server_forward_ack".into(), None);
             if priority.is_some() {
                 row.insert("priority".into(), Some(input.priority.to_string()));
             }
@@ -3573,6 +3574,7 @@ mod tests {
         seed_account_with_children(&pool).await;
         let mut opted = rule_row("opted", r#"["mark_read"]"#);
         opted.push(("run_on_server", Some("1")));
+        opted.push(("server_forward_ack", Some("forward:out@example.test")));
         apply_platform_export(None, &pool, &export_with(vec![("rules", vec![opted])]))
             .await
             .unwrap();
@@ -3581,6 +3583,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(on, 0);
+        let confirmed: Option<String> =
+            sqlx::query_scalar("SELECT server_forward_ack FROM rules WHERE id = 'opted'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(confirmed, None);
     }
 
     #[tokio::test]
