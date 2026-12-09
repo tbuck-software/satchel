@@ -384,8 +384,9 @@ fn set_prop(block: &mut Vec<String>, name: &str, line: Option<String>) {
 
 /// Make a VEVENT block's reminders `wanted`: removed alarms go, new ones are
 /// added, everything else (custom alarms, AUDIO, extra ones) stays verbatim.
-fn set_alarms(block: &mut Vec<String>, wanted: &[i64], title: &str, all_day: bool) {
+fn set_alarms(block: &mut Vec<String>, wanted: &[i64], title: &str) {
     let unfolded_lines: Vec<String> = block.iter().map(|line| unfolded(line)).collect();
+    let date = reminders::all_day_date(&unfolded_lines, false);
     let mut ranges = Vec::new();
     let mut leads = Vec::new();
     let mut depth = 0usize;
@@ -403,7 +404,10 @@ fn set_alarms(block: &mut Vec<String>, wanted: &[i64], title: &str, all_day: boo
                 depth = depth.saturating_sub(1);
                 if depth == 1 && value == "VALARM" {
                     if let Some(from) = start.take() {
-                        leads.push(reminders::alarm_minutes(&unfolded_lines[from..=index]));
+                        leads.push(reminders::alarm_minutes(
+                            &unfolded_lines[from..=index],
+                            date,
+                        ));
                         ranges.push((from, index));
                     }
                 }
@@ -418,7 +422,7 @@ fn set_alarms(block: &mut Vec<String>, wanted: &[i64], title: &str, all_day: boo
         }
     }
     let end = block.len() - 1;
-    block.splice(end..end, reminders::valarm_lines(&add, title, all_day));
+    block.splice(end..end, reminders::valarm_lines(&add, title, date));
 }
 
 impl Resource {
@@ -517,7 +521,7 @@ pub(super) fn override_occurrence(
     }
     set_prop(&mut block, "SEQUENCE", Some(format!("SEQUENCE:{sequence}")));
     if let Some(minutes) = fields.reminders {
-        set_alarms(&mut block, minutes, fields.title, fields.all_day);
+        set_alarms(&mut block, minutes, fields.title);
     }
     match existing {
         Some(span) => {

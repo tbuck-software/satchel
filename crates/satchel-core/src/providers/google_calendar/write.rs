@@ -221,8 +221,10 @@ pub fn patch_body(previous: &MirroredView<'_>, fields: &EventFields<'_>) -> Valu
             time_json(fields.ends_at, fields.all_day, fields.zone),
         );
     }
-    if let Some(minutes) = fields.reminders {
-        if previous.reminders.as_deref() != Some(minutes)
+    // A date move alone leaves `reminders` out, yet Google counts them from
+    // the new date's midnight: the stored ones are written again.
+    if let Some(minutes) = fields.reminders.or(previous.reminders.as_deref()) {
+        if (fields.reminders.is_some() && previous.reminders.as_deref() != Some(minutes))
             || moves_all_day_reminders(previous.all_day, previous.starts_at, fields, minutes)
         {
             patch.insert("reminders".into(), reminders::google_reminders(minutes));
@@ -244,7 +246,7 @@ fn moves_all_day_reminders(
     was_all_day
         && fields.all_day
         && previous_start.parse().is_ok_and(|from| {
-            reminders::all_day_shifts(from, fields.starts_at.date_naive(), leads, &chrono::Local)
+            reminders::all_day_shifts(from, fields.starts_at.date_naive(), leads, &reminders::Wall)
         })
 }
 
@@ -260,8 +262,8 @@ pub struct Session {
     base: String,
     token: String,
     own: Vec<String>,
-    /// Zone of the calendar last looked up, for reading all-day reminders back.
-    zone: std::sync::Mutex<Option<Tz>>,
+    /// Zones of the calendars looked up, for reading all-day reminders back.
+    zones: std::sync::Mutex<std::collections::HashMap<String, Option<Tz>>>,
 }
 
 impl Session {
@@ -288,7 +290,7 @@ impl Session {
             base: api_base(),
             token,
             own,
-            zone: Default::default(),
+            zones: Default::default(),
         })
     }
 
@@ -300,17 +302,43 @@ impl Session {
             base,
             token: "calendar-token".into(),
             own: Vec::new(),
-            zone: Default::default(),
+            zones: Default::default(),
         }
     }
 
-    pub(crate) fn zone(&self) -> Option<Tz> {
-        self.zone.lock().ok().and_then(|zone| *zone)
+    fn zone_of(&self, calendar_id: &str) -> Option<Tz> {
+        self.zones
+            .lock()
+            .ok()
+            .and_then(|zones| zones.get(calendar_id).copied().flatten())
     }
 
-    /// The account's own addresses, for reading attendee entries.
-    pub(crate) fn own(&self) -> &[String] {
-        &self.own
+    /// The row for an event Google answered with. An all-day event's reminders
+    /// are Google's counts back from midnight in the calendar's own zone, and
+    /// the calendar's defaults are Google's raw counts too: both come from the
+    /// calendar, not from the device or from what is stored.
+    pub(crate) async fn mapped(
+        &self,
+        value: &Value,
+        calendar_id: &str,
+        fallback: &[i64],
+    ) -> Result<WrittenEvent, WriteError> {
+        let (zone, defaults) = if value["start"]["date"].is_string() {
+            match self.calendar(calendar_id).await {
+                Ok(entry) => (entry.zone(), entry.default_minutes()),
+                Err(_) => (self.zone_of(calendar_id), fallback.to_vec()),
+            }
+        } else {
+            (None, fallback.to_vec())
+        };
+        written(
+            &self.account_id,
+            value,
+            calendar_id,
+            &defaults,
+            &self.own,
+            zone,
+        )
     }
 
     fn events_url(
@@ -374,14 +402,7 @@ impl Session {
         let value = self.send(request).await?.ok_or_else(|| {
             WriteError::Remote("google calendar answered without an event".into())
         })?;
-        written(
-            &self.account_id,
-            &value,
-            calendar_id,
-            fallback,
-            &self.own,
-            self.zone(),
-        )
+        self.mapped(&value, calendar_id, fallback).await
     }
 
     /// The account's calendar list entry for `calendar_id`.
@@ -398,8 +419,9 @@ impl Session {
         let entry: super::CalendarListEntry = serde_json::from_value(value).map_err(|error| {
             WriteError::Remote(format!("google calendar answer unreadable: {error}"))
         })?;
-        if let Ok(mut zone) = self.zone.lock() {
-            *zone = entry.zone();
+        if let Ok(mut zones) = self.zones.lock() {
+            zones.insert(calendar_id.to_string(), entry.zone());
+            zones.insert(entry.id.clone(), entry.zone());
         }
         Ok(entry)
     }
@@ -435,7 +457,7 @@ impl Session {
         )?;
         let mut body = body.clone();
         if let Some(date) = body["start"]["date"].as_str().map(str::to_string) {
-            convert_popups(&mut body, &date, self.zone());
+            convert_popups(&mut body, &date, self.zone_of(calendar_id));
         }
         let body = &body;
         match self
@@ -446,14 +468,7 @@ impl Session {
                 // A retry of a create that went through: the id is ours.
                 let id = body["id"].as_str().unwrap_or_default();
                 let value = self.get(calendar_id, id).await?;
-                written(
-                    &self.account_id,
-                    &value,
-                    calendar_id,
-                    fallback,
-                    &self.own,
-                    self.zone(),
-                )
+                self.mapped(&value, calendar_id, fallback).await
             }
             other => other,
         }

@@ -834,7 +834,7 @@ fn map_event(
         let mut leads = reminders::from_graph(Some(on), event.reminder_minutes_before_start);
         if let Some((date, instant)) = first_day {
             for lead in &mut leads {
-                *lead = reminders::all_day_from_provider(date, *lead, instant, &chrono::Local);
+                *lead = reminders::all_day_from_provider(date, *lead, instant, &reminders::Wall);
             }
         }
         reminders::to_json(&leads)
@@ -1082,7 +1082,12 @@ fn graph_all_day_lead(
     lead: i64,
     start: chrono::DateTime<chrono::Utc>,
 ) -> i64 {
-    crate::calendar::reminders::all_day_to_provider(date, lead, start, &chrono::Local)
+    crate::calendar::reminders::all_day_to_provider(
+        date,
+        lead,
+        start,
+        &crate::calendar::reminders::Wall,
+    )
 }
 
 /// Graph writes `2026-07-14T16:00:00.0000000` plus a zone name. Requests ask
@@ -1285,7 +1290,12 @@ pub fn patch_body(previous: &MirroredEventView<'_>, fields: &EventFields<'_>) ->
         patch.insert("end".into(), end);
         patch.insert("isAllDay".into(), json!(fields.all_day));
     }
-    if let Some(reminder) = fields.reminder {
+    // A date move alone leaves the reminder out, yet Graph counts it from the
+    // new day's start: the stored one is written again.
+    let wanted = fields
+        .reminder
+        .or_else(|| (previous.all_day && fields.all_day).then_some(previous.reminder));
+    if let Some(reminder) = wanted {
         // A date move over a clock change alters what Graph must be told.
         let moved = previous.all_day
             && fields.all_day
@@ -1295,11 +1305,11 @@ pub fn patch_body(previous: &MirroredEventView<'_>, fields: &EventFields<'_>) ->
                         from,
                         fields.starts_at.date_naive(),
                         &[lead],
-                        &chrono::Local,
+                        &crate::calendar::reminders::Wall,
                     )
                 })
             });
-        if previous.reminder != reminder || moved {
+        if (fields.reminder.is_some() && previous.reminder != reminder) || moved {
             if let Some(source) = reminder_json(reminder).as_object() {
                 patch.extend(source.clone());
             }

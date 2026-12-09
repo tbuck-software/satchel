@@ -338,21 +338,41 @@ pub(super) fn patch_event(
     }
 
     let unfolded_lines: Vec<String> = lines.iter().map(|line| unfolded(line)).collect();
-    let mut new_alarms: Vec<String> = Vec::new();
     // Lines of the alarms the user removed or retimed; the rest stay verbatim.
     let mut dropped = std::collections::HashSet::<usize>::new();
+    let old_date = (old.all_day == 1).then(|| old_start.date_naive());
+    let new_date = input.all_day.then(|| starts_at.date_naive());
+    let mut added: Vec<i64> = Vec::new();
     if let Some(wanted) = &input.reminders {
         let wanted = super::reminders::normalize(wanted).map_err(SaveError::Validation)?;
         let leads: Vec<Option<i64>> = alarms
             .iter()
-            .map(|(from, to)| super::reminders::alarm_minutes(&unfolded_lines[*from..=*to]))
+            .map(|(from, to)| {
+                super::reminders::alarm_minutes(&unfolded_lines[*from..=*to], old_date)
+            })
             .collect();
         let (drop, add) = super::reminders::alarm_changes(&leads, &wanted);
         for ((from, to), _) in alarms.iter().zip(drop).filter(|(_, drop)| *drop) {
             dropped.extend(*from..=*to);
         }
-        new_alarms = super::reminders::valarm_lines(&add, input.title.trim(), input.all_day);
+        added = add;
     }
+    // An alarm in exact hours reads differently on a day the clocks changed.
+    if let (Some(from), Some(to)) = (old_date, new_date.filter(|to| Some(*to) != old_date)) {
+        for (start, end) in &alarms {
+            if dropped.contains(start) {
+                continue;
+            }
+            if let Some(lead) =
+                super::reminders::restated_alarm(&unfolded_lines[*start..=*end], from, to)
+            {
+                dropped.extend(*start..=*end);
+                added.push(lead);
+            }
+        }
+    }
+    added.dedup();
+    let mut new_alarms = super::reminders::valarm_lines(&added, input.title.trim(), new_date);
     let reminders_changed = !dropped.is_empty() || !new_alarms.is_empty();
     if replacements.is_empty() && !reminders_changed {
         return Ok(raw.to_string());

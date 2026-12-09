@@ -1135,7 +1135,11 @@ pub(crate) fn build_request_ics(
             attendee
         ));
     }
-    for line in reminders::valarm_lines(series.reminders, title, all_day) {
+    for line in reminders::valarm_lines(
+        series.reminders,
+        title,
+        all_day.then(|| starts_at.date_naive()),
+    ) {
         ics.push_str(&line);
         ics.push_str("\r\n");
     }

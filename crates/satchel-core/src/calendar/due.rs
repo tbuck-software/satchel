@@ -197,7 +197,7 @@ pub(super) fn firings(
                     .starts_at
                     .get(..10)
                     .and_then(|day| day.parse::<NaiveDate>().ok())
-                    .and_then(|day| reminders::all_day_instant(day, *lead, &chrono::Local))
+                    .and_then(|day| reminders::all_day_instant(day, *lead, &reminders::Wall))
             } else {
                 start.at.checked_sub_signed(Duration::minutes(*lead))
             };

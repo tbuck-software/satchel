@@ -2248,3 +2248,63 @@ async fn deleting_one_occurrence_deletes_only_that_occurrence() {
         .any(|request| request.method == "DELETE" && request.target == "/v1.0/me/events/occ-1"));
     assert!(rows(&pool).await.is_empty());
 }
+
+/// Berlin's clocks go forward on 2026-03-29: a date-only move onto the 30th
+/// changes what Graph must count, though the editor sends no reminder.
+#[test]
+fn a_date_only_move_over_the_clock_change_keeps_the_reminder_at_nine() {
+    use crate::calendar::reminders;
+    let berlin: chrono_tz::Tz = "Europe/Berlin".parse().unwrap();
+    let _wall = reminders::wall_in(berlin);
+    let previous = MirroredEventView {
+        title: "Offsite",
+        description: None,
+        location: None,
+        starts_at: "2026-03-16",
+        ends_at: "2026-03-17",
+        all_day: true,
+        rich_description: false,
+        reminder: Some(2_340),
+    };
+    let day = |text: &str| {
+        chrono::DateTime::parse_from_rfc3339(&format!("{text}T00:00:00Z"))
+            .unwrap()
+            .with_timezone(&chrono::Utc)
+    };
+    let moved = EventFields {
+        title: "Offsite",
+        starts_at: day("2026-03-30"),
+        ends_at: day("2026-03-31"),
+        all_day: true,
+        reminder: None,
+        zone: Some(berlin),
+        ..Default::default()
+    };
+    let patch = patch_body(&previous, &moved);
+    assert_eq!(patch["isReminderOn"], json!(true));
+    assert_eq!(patch["reminderMinutesBeforeStart"], json!(2_340));
+
+    // Graph counts from the start it will have: 09:00 two days before is 38
+    // hours back from midnight on the 30th, which came an hour early.
+    let current = Current {
+        change_key: None,
+        start: Some(GraphDateTime {
+            date_time: "2026-03-15T23:00:00.0000000".into(),
+            time_zone: Some("UTC".into()),
+        }),
+        is_all_day: true,
+        original_zone: Some("Europe/Berlin".into()),
+    };
+    let sent = counted_by_graph(&patch, &current);
+    assert_eq!(sent["reminderMinutesBeforeStart"], json!(2_280));
+
+    // A move between two ordinary weeks needs no reminder.
+    let quiet = EventFields {
+        starts_at: day("2026-03-20"),
+        ends_at: day("2026-03-21"),
+        ..moved.clone()
+    };
+    assert!(patch_body(&previous, &quiet)
+        .get("reminderMinutesBeforeStart")
+        .is_none());
+}

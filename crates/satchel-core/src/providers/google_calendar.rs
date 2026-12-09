@@ -618,12 +618,16 @@ pub(crate) fn all_day_leads(
     to_google: bool,
 ) -> Vec<i64> {
     use crate::calendar::reminders;
-    let Ok(date) = date.parse::<chrono::NaiveDate>() else {
+    // A mirrored all-day start reads `2026-12-09T00:00:00Z`.
+    let Some(date) = date
+        .get(..10)
+        .and_then(|day| day.parse::<chrono::NaiveDate>().ok())
+    else {
         return leads.to_vec();
     };
     let start = match calendar_zone {
         Some(zone) => reminders::midnight(date, &zone),
-        None => reminders::midnight(date, &chrono::Local),
+        None => reminders::midnight(date, &reminders::Wall),
     };
     let Some(start) = start else {
         return leads.to_vec();
@@ -632,9 +636,9 @@ pub(crate) fn all_day_leads(
         .iter()
         .map(|lead| {
             if to_google {
-                reminders::all_day_to_provider(date, *lead, start, &chrono::Local)
+                reminders::all_day_to_provider(date, *lead, start, &reminders::Wall)
             } else {
-                reminders::all_day_from_provider(date, *lead, start, &chrono::Local)
+                reminders::all_day_from_provider(date, *lead, start, &reminders::Wall)
             }
         })
         .collect();
