@@ -2644,28 +2644,30 @@ const handlers: Record<string, Handler> = {
     const accountId = String(request.account_id);
     const account = accounts.find(account => account.id === accountId);
     if (!account) throw new Error('account not found');
-    if (!['gmail', 'outlook'].includes(account.provider)) return [];
+    if (!['gmail', 'outlook'].includes(account.provider)) return { hits: [], unsupported: [] };
     const query = String(request.query ?? '').trim();
     // Eligibility comes first, as in the backend: no request, so no failure either.
-    const remote = planMockRemoteSearch(planMockSearch(query), {
+    const { plan, unsupported } = planMockRemoteSearch(planMockSearch(query), {
       accountText: `${account.email} ${account.displayName ?? ''} ${account.label ?? ''}`.toLowerCase(),
       provider: account.provider as 'gmail' | 'outlook',
       workflowLabels: account.provider === 'gmail' && !localOnlyWorkflowAccounts.has(account.id),
     });
-    if (!remote || planIsEmpty(remote)) return [];
+    if (!plan || planIsEmpty(plan)) return { hits: [], unsupported };
     if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('mockServerSearchFailure') === accountId) {
       throw new Error('network is unreachable');
     }
-    const plan = remote;
     const local = handlers.search_message_hits!({ input: { query: String(request.query ?? '').trim(), account_id: accountId, limit: 500 } }) as { hits: Array<{ id: string }> };
     const known = new Set(local.hits.map(hit => hit.id));
-    return serverMessages.filter(entry => entry.accountId === accountId
+    const hits = serverMessages.filter(entry => entry.accountId === accountId
       && !known.has(entry.message.id)
       && matchesMockSearch(plan, mockSearchContext(entry.message, entry.thread))).map(({ remoteId, message }) => ({
       remote_id: remoteId, subject: message.subject, snippet: message.bodyText,
       from: message.from.email, date: message.timestamp,
     }));
+    return { hits, unsupported };
   },
+  // The mock answers at once, so there is never a search left to stop.
+  cancel_server_search: () => undefined,
   fetch_server_search_hit: (payload) => {
     const request = input(payload);
     const entry = serverMessages.find(entry => entry.accountId === request.account_id && entry.remoteId === request.remote_id);

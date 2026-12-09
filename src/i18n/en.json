@@ -2668,6 +2668,7 @@
       "fetching": "Loading…",
       "hint": "Finds mail missing from the local search, including bodies stored only on the server.",
       "hitCount": "{count} server result | {count} server results",
+      "localOnly": "{account}: the server cannot search by {operators}. That part only covers mail on this device.",
       "noMore": "No further results on the server.",
       "note": "Server result: click to load and open the message.",
       "partialFailed": "Some accounts could not be searched: {accounts}. Retry to search these accounts.",

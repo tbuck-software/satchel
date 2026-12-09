@@ -604,6 +604,14 @@ where
     }
 }
 
+/// A read made outside sync, by server search.
+#[derive(Debug, Clone, Copy)]
+pub enum SearchRead {
+    Labels,
+    MessageList,
+    Message,
+}
+
 #[derive(Debug, Clone)]
 pub struct GmailProvider {
     credentials: OAuthCredentials,
@@ -905,6 +913,27 @@ impl GmailProvider {
             key: self.account_key(token),
             account: self.credentials.stored_account(),
         }
+    }
+
+    /// The token for [`Self::send_read`], with a stored rate limit restored.
+    pub async fn read_token(&self) -> crate::sync::errors::SyncResult<String> {
+        self.access_token().await
+    }
+
+    /// Sends a read through the account's quota pacer. Statuses other than
+    /// rate limits and refusals are the caller's to judge.
+    pub async fn send_read(
+        &self,
+        token: &str,
+        read: SearchRead,
+        build: impl Fn() -> reqwest::RequestBuilder,
+    ) -> crate::sync::errors::SyncResult<reqwest::Response> {
+        let (label, units) = match read {
+            SearchRead::Labels => ("search labels", cost::LABELS_LIST),
+            SearchRead::MessageList => ("search list", cost::MESSAGES_LIST),
+            SearchRead::Message => ("search message", cost::MESSAGES_GET),
+        };
+        send_with_rate_limit_retry(&self.request_quota(token), build, label, units).await
     }
 
     /// Fetches a single message by its Gmail id and maps it to an envelope.

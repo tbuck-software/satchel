@@ -10,7 +10,7 @@ import type {
   BackendMessageSearchResponse,
   BackendOpenedThread,
   BackendSearchListScope,
-  BackendServerSearchHit,
+  BackendServerSearchResult,
   BackendUnsubscribeMail,
   BackendUnsubscribeResult,
 } from '@/types/messages';
@@ -29,6 +29,7 @@ export type {
   BackendSearchListScope,
   BackendSearchWarning,
   BackendServerSearchHit,
+  BackendServerSearchResult,
   BackendUnsubscribeMail,
   BackendUnsubscribeResult,
 } from '@/types/messages';
@@ -176,10 +177,16 @@ export async function backendFetchServerSearchHit(input: {
 export async function backendServerSearch(input: {
   accountId: string;
   query: string;
-}): Promise<BackendServerSearchHit[]> {
-  return invoke<BackendServerSearchHit[]>('server_search', {
-    input: { account_id: input.accountId, query: input.query },
+  /** Names the search for `backendCancelServerSearch`. */
+  searchId: string;
+}): Promise<BackendServerSearchResult> {
+  return invoke<BackendServerSearchResult>('server_search', {
+    input: { account_id: input.accountId, query: input.query, search_id: input.searchId },
   });
+}
+
+export async function backendCancelServerSearch(searchId: string): Promise<void> {
+  return invoke<void>('cancel_server_search', { searchId });
 }
 
 

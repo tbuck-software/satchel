@@ -290,23 +290,40 @@ function remoteCan(op: MockConstraint, account: MockRemoteAccount): boolean {
   return false;
 }
 
+/** How the user wrote a condition; mirrors `operator_name`. */
+function operatorName({ operator, value }: MockConstraint): string {
+  if (operator === 'is') return `is:${value === 'flagged' ? 'starred' : value}`;
+  if (operator === 'in') return `in:${value}`;
+  return `${operator}:`;
+}
+
+export interface MockRemoteSearch {
+  /** Null when no request may be sent. */
+  plan: MockSearchPlan | null;
+  /** Operators the provider cannot check. */
+  unsupported: string[];
+}
+
 /**
- * The alternatives a provider search would carry for one account, or null
- * when no request may be sent. Mirrors `remote_search_query`: any warning
- * sends nothing, alternatives naming another account or using a condition the
- * provider cannot state are dropped, and exclusions alone select nothing.
+ * The alternatives a provider search would carry for one account. Mirrors
+ * `plan_remote_search`: any warning sends nothing, alternatives naming
+ * another account or using a condition the provider cannot state are
+ * dropped, and exclusions alone select nothing.
  */
-export function planMockRemoteSearch(plan: MockSearchPlan, account: MockRemoteAccount): MockSearchPlan | null {
-  if (plan.warnings.length > 0) return null;
+export function planMockRemoteSearch(plan: MockSearchPlan, account: MockRemoteAccount): MockRemoteSearch {
+  if (plan.warnings.length > 0) return { plan: null, unsupported: [] };
   const branches: MockSearchBranch[] = [];
+  const unsupported = new Set<string>();
   for (const branch of plan.branches) {
     const accountOps = branch.ops.filter((op) => op.operator === 'account');
     const rest = branch.ops.filter((op) => op.operator !== 'account');
     if (accountOps.some((op) => account.accountText.includes(op.value) === op.negated)) continue;
-    if (!rest.every((op) => remoteCan(op, account))) continue;
+    const refused = rest.filter((op) => !remoteCan(op, account));
+    refused.forEach((op) => unsupported.add(operatorName(op)));
+    if (refused.length) continue;
     const words = branch.text.filter((term) => /[\p{L}\p{N}]/u.test(term));
-    if (!rest.some((op) => !op.negated) && words.length === 0) continue;
+    if (rest.length === 0 && words.length === 0) continue;
     branches.push({ text: branch.text, excluded: branch.excluded, ops: branch.ops });
   }
-  return branches.length ? { branches, warnings: [] } : null;
+  return { plan: branches.length ? { branches, warnings: [] } : null, unsupported: [...unsupported] };
 }

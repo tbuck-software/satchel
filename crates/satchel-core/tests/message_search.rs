@@ -3,7 +3,8 @@ use sqlx::SqlitePool;
 
 use satchel_core::db::data_repairs::{is_pending, run_repair, CC_INDEX};
 use satchel_core::db::messages::{
-    remote_search_query, MessageSearchRepository, RemoteAccount, RemoteDialect, SearchQuery,
+    plan_remote_search, MessageSearchRepository, RemoteAccount, RemoteDialect, RemoteRequest,
+    RemoteSearch, SearchQuery,
 };
 use satchel_core::db::threads::{ThreadListRequest, ThreadListScope, ThreadRepository};
 
@@ -2192,6 +2193,145 @@ async fn the_list_id_repair_fills_rows_with_stored_headers() {
 }
 
 #[tokio::test]
+async fn the_list_id_repair_reads_stored_sources_for_ids_and_sizes() {
+    use satchel_core::db::data_repairs::LIST_ID;
+    let pool = pool().await;
+    seed_account(&pool).await;
+    for id in ["m-body", "m-source", "m-synced"] {
+        seed_message(
+            &pool,
+            SeedMessage {
+                id,
+                ..Default::default()
+            },
+        )
+        .await;
+    }
+    let source = format!(
+        "List-Id: <dev.lists.example.org>\r\nSubject: x\r\n\r\n{}",
+        "x".repeat(200_000)
+    )
+    .into_bytes();
+    // Only the header section counts, not a header quoted in the body.
+    let quoted = b"Subject: x\r\n\r\nList-Id: <quoted.example.org>\r\n".to_vec();
+    for (id, bytes) in [("m-source", &source), ("m-body", &quoted)] {
+        sqlx::query("UPDATE messages SET original_source = ? WHERE id = ?")
+            .bind(bytes)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    run_repair(&pool, &LIST_ID, 1, None, |_| {}).await.unwrap();
+    let rows: Vec<(String, Option<String>, Option<i64>)> =
+        sqlx::query_as("SELECT id, list_id, provider_size FROM messages ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        rows,
+        [
+            ("m-body".into(), None, Some(quoted.len() as i64)),
+            (
+                "m-source".into(),
+                Some("dev.lists.example.org".into()),
+                Some(source.len() as i64)
+            ),
+            ("m-synced".into(), None, None),
+        ]
+    );
+    assert_eq!(search_ids(&pool, "larger:100k").await, ["m-source"]);
+}
+
+#[tokio::test]
+async fn the_list_id_repair_never_stores_a_cut_header_field() {
+    use satchel_core::db::data_repairs::LIST_ID;
+    let pool = pool().await;
+    seed_account(&pool).await;
+    // `pad` bytes of header before `rest`.
+    let source = |pad: usize, rest: &str| {
+        let filler = "a".repeat(pad - "X-Pad: \r\n".len());
+        format!("X-Pad: {filler}\r\n{rest}").into_bytes()
+    };
+    let field = "List-Id: <dev.lists.example.org>\r\n\r\nbody";
+    let cases = [
+        // The first read ends after `<dev.lis`.
+        (
+            "m-cross",
+            source(64 * 1024 - "List-Id: <dev.lis".len(), field),
+        ),
+        // The field is folded across the end of the first read.
+        (
+            "m-folded",
+            source(
+                64 * 1024 - "List-Id: Dev\r\n".len(),
+                "List-Id: Dev\r\n <dev.lists.example.org>\r\n\r\nbody",
+            ),
+        ),
+        ("m-later", source(200_000, field)),
+        // A header block beyond the bound is skipped, here cut inside the field.
+        (
+            "m-huge",
+            source(1024 * 1024 - "List-Id: <dev.lis".len(), field),
+        ),
+    ];
+    for (id, bytes) in &cases {
+        seed_message(
+            &pool,
+            SeedMessage {
+                id,
+                ..Default::default()
+            },
+        )
+        .await;
+        sqlx::query("UPDATE messages SET original_source = ? WHERE id = ?")
+            .bind(bytes)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    run_repair(&pool, &LIST_ID, 10, None, |_| {}).await.unwrap();
+    let rows: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT id, list_id FROM messages ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let dev = Some("dev.lists.example.org".to_string());
+    assert_eq!(
+        rows,
+        [
+            ("m-cross".into(), dev.clone()),
+            ("m-folded".into(), dev.clone()),
+            ("m-huge".into(), None),
+            ("m-later".into(), dev),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn migration_0285_restarts_a_half_run_list_id_repair() {
+    let pool = pool().await;
+    let cursor = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT value FROM app_settings WHERE key = 'data_repair.list_id'",
+        )
+        .fetch_optional(&pool)
+        .await
+        .unwrap()
+    };
+    let migration = include_str!("../src/db/migrations/0285_list_id_repair_reads_sources.sql");
+    for before in [
+        "UPDATE app_settings SET value = '4000' WHERE key = 'data_repair.list_id'",
+        "DELETE FROM app_settings WHERE key = 'data_repair.list_id'",
+    ] {
+        sqlx::query(before).execute(&pool).await.unwrap();
+        sqlx::raw_sql(migration).execute(&pool).await.unwrap();
+        assert_eq!(cursor().await.as_deref(), Some(""), "{before}");
+    }
+}
+
+#[tokio::test]
 async fn a_sixteen_way_mixed_query_plans_without_scanning_attachments() {
     let pool = pool().await;
     seed_account(&pool).await;
@@ -2233,15 +2373,15 @@ async fn a_sixteen_way_mixed_query_plans_without_scanning_attachments() {
     );
 }
 
-fn remote(
+fn remote_plan(
     raw: &str,
     dialect: RemoteDialect,
     email: &str,
     name: &str,
     label: Option<&str>,
     workflow_labels: bool,
-) -> Option<String> {
-    remote_search_query(
+) -> RemoteSearch {
+    plan_remote_search(
         raw,
         dialect,
         &RemoteAccount {
@@ -2251,6 +2391,23 @@ fn remote(
             workflow_labels,
         },
     )
+}
+
+/// The text of a plan that needs no label condition.
+fn remote(
+    raw: &str,
+    dialect: RemoteDialect,
+    email: &str,
+    name: &str,
+    label: Option<&str>,
+    workflow_labels: bool,
+) -> Option<String> {
+    let mut requests = remote_plan(raw, dialect, email, name, label, workflow_labels).requests;
+    assert!(requests.len() <= 1, "{requests:?}");
+    requests.pop().map(|request| {
+        assert!(request.labels.is_empty() && request.excluded_labels.is_empty());
+        request.query
+    })
 }
 
 #[test]
@@ -2303,21 +2460,71 @@ fn unverifiable_alternatives_are_dropped_not_widened() {
 }
 
 #[test]
-fn gmail_workflow_state_uses_satchel_labels_only_when_authoritative() {
+fn gmail_workflow_state_selects_satchel_labels_only_when_authoritative() {
     use RemoteDialect::Gmail;
-    let with = remote("is:done invoice", Gmail, "a@b.test", "A", None, true);
-    assert_eq!(with.as_deref(), Some("label:satchel-done invoice"));
-    // Gmail's own snoozed state is never passed on.
-    let snoozed = remote("is:snoozed invoice", Gmail, "a@b.test", "A", None, true).unwrap();
-    assert!(!snoozed.contains("is:snoozed"), "{snoozed}");
+    let plan = |q, labels| remote_plan(q, Gmail, "a@b.test", "A", None, labels);
+    // The label name is never spelled in `q`.
     assert_eq!(
-        remote("is:done invoice", Gmail, "a@b.test", "A", None, false),
-        None
+        plan("is:done invoice", true).requests,
+        [RemoteRequest {
+            query: "invoice".into(),
+            labels: vec!["Satchel/Done"],
+            excluded_labels: vec![],
+        }]
     );
     assert_eq!(
-        remote("is:snoozed", Gmail, "a@b.test", "A", None, false),
-        None
+        plan("-in:snoozed", true).requests,
+        [RemoteRequest {
+            query: String::new(),
+            labels: vec![],
+            excluded_labels: vec!["Satchel/Snoozed"],
+        }]
     );
+    // A label cannot be one side of a textual `OR`: it gets its own request.
+    assert_eq!(
+        plan("(is:done invoice) OR receipt OR offer", true).requests,
+        [
+            RemoteRequest {
+                query: "(receipt) OR (offer)".into(),
+                ..Default::default()
+            },
+            RemoteRequest {
+                query: "invoice".into(),
+                labels: vec!["Satchel/Done"],
+                excluded_labels: vec![],
+            },
+        ]
+    );
+    for q in ["is:done invoice", "is:snoozed"] {
+        let local_only = plan(q, false);
+        assert!(local_only.requests.is_empty(), "{q}");
+        assert_eq!(local_only.unsupported.len(), 1, "{q}");
+    }
+}
+
+#[test]
+fn conditions_a_provider_cannot_check_are_named() {
+    use RemoteDialect::{Gmail, Graph};
+    let graph = |q| remote_plan(q, Graph, "a@b.test", "A", None, false);
+    let plan = graph("is:read list:dev in:inbox invoice");
+    assert!(plan.requests.is_empty());
+    assert_eq!(plan.unsupported, ["is:read", "list:", "in:inbox"]);
+    // The rest of an `OR` is still asked, and the dropped part is still named.
+    let plan = graph("(is:unread invoice) OR (is:starred) OR receipt");
+    assert_eq!(plan.requests.len(), 1);
+    assert_eq!(plan.requests[0].query, "receipt");
+    assert_eq!(plan.unsupported, ["is:unread", "is:starred"]);
+    assert_eq!(
+        graph("after:2026-03-01T10:00:00Z x").unsupported,
+        ["after:"]
+    );
+    // Another account's alternative says nothing about this one.
+    assert!(graph("is:read account:elsewhere").unsupported.is_empty());
+    assert_eq!(
+        remote_plan("in:todo x", Gmail, "a@b.test", "A", None, true).unsupported,
+        ["in:todo"]
+    );
+    assert!(graph("from:bob invoice").unsupported.is_empty());
 }
 
 #[test]

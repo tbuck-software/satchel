@@ -747,6 +747,7 @@ pub fn run() {
             commands::messages::eml_attachments::message_eml_attachments,
             commands::messages::search_message_hits,
             commands::server_search::server_search,
+            commands::server_search::cancel_server_search,
             commands::server_search::fetch_server_search_hit,
             commands::messages::send_message,
             commands::contacts::list_contacts,
