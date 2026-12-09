@@ -590,7 +590,8 @@ fn a_forward_keeping_a_copy_is_redirect_copy_behind_the_loop_guard() {
     );
     for test in [
         "allof (exists \"auto-submitted\", not header :is \"auto-submitted\" \"no\")",
-        "exists [\"list-id\", \"list-unsubscribe\"]",
+        "exists \"list-id\",",
+        "exists \"list-unsubscribe\",",
         "header :is \"precedence\" [\"bulk\", \"list\", \"junk\"]",
         "header :is \"return-path\" [\"<>\", \"< >\"]",
         "address :localpart :is \"from\" [\"postmaster\", \"mailer-daemon\"]",
@@ -601,6 +602,9 @@ fn a_forward_keeping_a_copy_is_redirect_copy_behind_the_loop_guard() {
     ] {
         assert!(text.contains(test), "guard lacks {test}: {text}");
     }
+    // RFC 5228 5.5: `exists` with a list is true only if all of them are there,
+    // but the local guard stops on either list header.
+    assert!(!text.contains("exists ["), "{text}");
     let guard = text.find("if not anyof (").unwrap();
     let mark = text.find("addflag \"$SatchelFwd\";").unwrap();
     assert!(

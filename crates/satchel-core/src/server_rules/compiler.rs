@@ -204,7 +204,9 @@ fn forward_loop_guard(target: &str, envelope: bool) -> String {
     };
     let mut tests = vec![
         "allof (exists \"auto-submitted\", not header :is \"auto-submitted\" \"no\")".to_string(),
-        "exists [\"list-id\", \"list-unsubscribe\"]".to_string(),
+        // One test each: `exists` with a list needs every header in it.
+        "exists \"list-id\"".to_string(),
+        "exists \"list-unsubscribe\"".to_string(),
         "header :is \"precedence\" [\"bulk\", \"list\", \"junk\"]".to_string(),
         bounce,
         "address :localpart :is \"from\" [\"postmaster\", \"mailer-daemon\"]".to_string(),
