@@ -220,6 +220,75 @@ pub async fn chat_thread_in(
     ))
 }
 
+/// A quick reply to a chat that did not go out. It never reaches the server's
+/// drafts; the chat's own composer shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatReplyDraft {
+    pub id: String,
+    pub text: String,
+}
+
+/// Keep `body` for the chat with `peer`. The same `id` is stored once.
+pub async fn keep_reply_draft(
+    conn: &mut sqlx::SqliteConnection,
+    id: &str,
+    account_id: &str,
+    thread_id: &str,
+    peer: &str,
+    body: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT OR IGNORE INTO chat_reply_drafts (id, account_id, thread_id, peer, body, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(id)
+    .bind(account_id)
+    .bind(thread_id)
+    .bind(identity(peer))
+    .bind(body)
+    .bind(chrono::Utc::now().to_rfc3339())
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Kept replies of `chat`, oldest first. A one-to-one chat also gets those
+/// whose thread is gone but whose person it is.
+pub async fn reply_drafts(
+    pool: &SqlitePool,
+    chat: &ChatThread,
+) -> Result<Vec<ChatReplyDraft>, sqlx::Error> {
+    let peer = match (chat.group_id.as_deref(), chat.recipients.as_slice()) {
+        (None, [only]) => identity(only),
+        _ => String::new(),
+    };
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT id, body FROM chat_reply_drafts AS d
+         WHERE account_id = ? AND (thread_id = ? OR (peer = ?
+               AND NOT EXISTS (SELECT 1 FROM threads WHERE threads.id = d.thread_id)))
+         ORDER BY created_at, id",
+    )
+    .bind(&chat.account_id)
+    .bind(&chat.thread_id)
+    .bind(peer)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, text)| ChatReplyDraft { id, text })
+        .collect())
+}
+
+pub async fn discard_reply_drafts(pool: &SqlitePool, ids: &[String]) -> Result<(), sqlx::Error> {
+    for id in ids {
+        sqlx::query("DELETE FROM chat_reply_drafts WHERE id = ?")
+            .bind(id)
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Whether the thread holds a chat message.
 pub async fn holds_chat(
     conn: &mut sqlx::SqliteConnection,
@@ -1700,5 +1769,47 @@ mod tests {
             repo.thread("nope").await,
             Err(ChatError::NotFound)
         ));
+    }
+
+    #[tokio::test]
+    async fn a_kept_reply_belongs_to_its_chat_or_its_person() {
+        let pool = pool().await;
+        let mut conn = pool.acquire().await.unwrap();
+        for (id, thread, peer) in [
+            ("here", "chat", "Lena@example.test"),
+            ("orphan", "gone", "lena@example.test"),
+            ("stranger", "gone", "mia@example.test"),
+        ] {
+            for _ in 0..2 {
+                keep_reply_draft(&mut conn, id, "acc", thread, peer, id)
+                    .await
+                    .unwrap();
+            }
+        }
+        drop(conn);
+        let chat = ChatThread {
+            thread_id: "chat".into(),
+            account_id: "acc".into(),
+            account_name: "Tom".into(),
+            own_address: "tom@example.test".into(),
+            group_id: None,
+            group_name: None,
+            recipients: vec!["lena@example.test".into()],
+            baseline_recipients: Vec::new(),
+            recipients_changed: false,
+            encrypted_before: false,
+            untrusted_message_ids: Vec::new(),
+            first_reply: false,
+            names: BTreeMap::new(),
+            reply_to_message_id: None,
+        };
+        let kept = reply_drafts(&pool, &chat).await.unwrap();
+        let mut ids: Vec<_> = kept.iter().map(|draft| draft.id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["here", "orphan"]);
+        discard_reply_drafts(&pool, &["here".into(), "orphan".into()])
+            .await
+            .unwrap();
+        assert!(reply_drafts(&pool, &chat).await.unwrap().is_empty());
     }
 }

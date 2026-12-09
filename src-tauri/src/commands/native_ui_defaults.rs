@@ -42,6 +42,10 @@ fn english() -> UiStrings {
         notification_reply_draft_title: "Reply saved as draft".into(),
         notification_reply_draft_message:
             "The reply could not be sent from the notification. It is in your drafts.".into(),
+        notification_reply_chat_draft_message:
+            "The reply could not be sent from the notification. It is waiting in the chat.".into(),
+        notification_reply_undo: "Undo".into(),
+        notification_reply_undone_message: "The reply was not sent. It is in your drafts.".into(),
         notification_reply_outbox_title: "Reply not sent".into(),
         notification_reply_outbox_message:
             "The reply is in your Outbox. Open it there to retry or edit it.".into(),
@@ -107,6 +111,11 @@ fn german() -> UiStrings {
         notification_reply_draft_title: "Antwort als Entwurf gespeichert".into(),
         notification_reply_draft_message:
             "Die Antwort konnte nicht aus der Benachrichtigung gesendet werden. Der Text liegt in deinen Entwürfen.".into(),
+        notification_reply_chat_draft_message:
+            "Die Antwort konnte nicht aus der Benachrichtigung gesendet werden. Der Text wartet im Chat.".into(),
+        notification_reply_undo: "Rückgängig".into(),
+        notification_reply_undone_message:
+            "Die Antwort wurde nicht gesendet. Der Text liegt in deinen Entwürfen.".into(),
         notification_reply_outbox_title: "Antwort nicht gesendet".into(),
         notification_reply_outbox_message:
             "Die Antwort liegt in deinem Postausgang. Öffne sie dort, um es erneut zu versuchen oder sie zu bearbeiten.".into(),

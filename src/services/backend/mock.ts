@@ -2215,8 +2215,11 @@ const handlers: Record<string, Handler> = {
       recipients_changed: !sameSet(baseline, recipients),
       first_reply: firstReply,
       encryption_downgrade: chat.encryptedBefore && !chat.encrypted,
+      reply_drafts: [],
     };
   },
+  // The mock has no notifications to reply from, so nothing is ever kept.
+  discard_chat_reply_drafts: () => undefined,
   send_chat_message: (payload) => {
     const scope = input(payload) as { thread_id: string; text: string; allow_unsigned?: boolean;
       expected_recipients: string[]; confirm_recipients?: boolean; allow_plaintext?: boolean };

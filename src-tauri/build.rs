@@ -247,6 +247,7 @@ const COMMANDS: &[&str] = &[
     "set_labs_flag",
     "get_chat_meta",
     "send_chat_message",
+    "discard_chat_reply_drafts",
     "list_topics",
     "upsert_topic",
     "delete_topic",

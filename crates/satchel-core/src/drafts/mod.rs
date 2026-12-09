@@ -746,6 +746,78 @@ pub async fn enqueue_send_once(
     enqueue_send(pool, queue, action, None, Some(claim_key)).await
 }
 
+/// [`save`] only if `claim_key` is not taken yet, claim and draft in one
+/// transaction, so a rerun can neither write it twice nor send it instead.
+pub async fn save_once(
+    pool: &SqlitePool,
+    queue: &SyncQueue,
+    input: &DraftInput,
+    claim_key: &str,
+    claim_value: &str,
+) -> DraftResult<bool> {
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(DraftError::unexpected)?;
+    if !claim(&mut tx, claim_key, claim_value).await? {
+        return Ok(false);
+    }
+    save_draft_in_transaction(&mut tx, queue, input).await?;
+    tx.commit().await.map_err(DraftError::unexpected)?;
+    queue.wake_worker();
+    Ok(true)
+}
+
+/// Undo a send queued by [`enqueue_send_once`] that has not started: it
+/// becomes a draft and the claim holds `prefix` plus the draft id. `false`
+/// when there is nothing left to undo.
+pub async fn undo_claimed_send(
+    pool: &SqlitePool,
+    queue: &SyncQueue,
+    claim_key: &str,
+    prefix: &str,
+) -> DraftResult<bool> {
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(DraftError::unexpected)?;
+    let queued: Option<String> = sqlx::query_scalar("SELECT value FROM app_settings WHERE key = ?")
+        .bind(claim_key)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(DraftError::unexpected)?;
+    let Some(queued) = queued else {
+        return Ok(false);
+    };
+    let draft = match restore_queued_draft_tx(&mut tx, queue, &queued).await {
+        Ok(draft) => draft,
+        // Sent, sending, or already a draft.
+        Err(DraftError::OutboxActionCannotBeDiscarded) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    sqlx::query("UPDATE app_settings SET value = ? WHERE key = ?")
+        .bind(format!("{prefix}{}", draft.id))
+        .bind(claim_key)
+        .execute(&mut *tx)
+        .await
+        .map_err(DraftError::unexpected)?;
+    tx.commit().await.map_err(DraftError::unexpected)?;
+    queue.wake_worker();
+    Ok(true)
+}
+
+async fn claim(tx: &mut Transaction<'_, Sqlite>, key: &str, value: &str) -> DraftResult<bool> {
+    let claimed =
+        sqlx::query("INSERT OR IGNORE INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)")
+            .bind(key)
+            .bind(value)
+            .bind(chrono::Utc::now().to_rfc3339())
+            .execute(&mut **tx)
+            .await
+            .map_err(DraftError::unexpected)?;
+    Ok(claimed.rows_affected() == 1)
+}
+
 async fn enqueue_send(
     pool: &SqlitePool,
     queue: &SyncQueue,
@@ -760,16 +832,7 @@ async fn enqueue_send(
         .await
         .map_err(DraftError::unexpected)?;
     if let Some(key) = claim_key {
-        let claimed = sqlx::query(
-            "INSERT OR IGNORE INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)",
-        )
-        .bind(key)
-        .bind(&action.id)
-        .bind(chrono::Utc::now().to_rfc3339())
-        .execute(&mut *tx)
-        .await
-        .map_err(DraftError::unexpected)?;
-        if claimed.rows_affected() == 0 {
+        if !claim(&mut tx, key, &action.id).await? {
             return Ok(None);
         }
     }

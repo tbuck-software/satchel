@@ -27,10 +27,21 @@ pub struct ChatMemberDto {
     pub encryption: String,
 }
 
+/// A quick reply from a notification that did not go out.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/chats/"))]
+pub struct ChatReplyDraftDto {
+    pub id: String,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ipc-types", ts(export, export_to = "app/commands/chats/"))]
 pub struct ChatMetaDto {
+    /// Unsent replies for the composer to take up.
+    pub reply_drafts: Vec<ChatReplyDraftDto>,
     pub thread_id: String,
     pub account_id: String,
     pub own_address: String,
@@ -269,6 +280,7 @@ fn meta_dto(chat: ChatThread, plan: &ChatEncryptionPlan, key_unlocked: bool) -> 
         recipients_changed: chat.recipients_changed,
         first_reply: chat.first_reply,
         encryption_downgrade: chat.encrypted_before && !plan.encrypts(),
+        reply_drafts: Vec::new(),
     }
 }
 
@@ -297,7 +309,19 @@ pub async fn get_chat_meta(
     .await
     .map_err(CommandError::unexpected)?;
     let unlocked = own_key_unlocked(state.inner(), &plan).await;
-    Ok(meta_dto(chat, &plan, unlocked))
+    let kept = satchel_core::db::chats::reply_drafts(pool.inner(), &chat)
+        .await
+        .map_err(CommandError::unexpected)?;
+    Ok(ChatMetaDto {
+        reply_drafts: kept
+            .into_iter()
+            .map(|draft| ChatReplyDraftDto {
+                id: draft.id,
+                text: draft.text,
+            })
+            .collect(),
+        ..meta_dto(chat, &plan, unlocked)
+    })
 }
 
 /// The outgoing message for a quick reply in `chat`.
@@ -327,6 +351,17 @@ pub(crate) fn chat_reply_input(
         }),
         ..Default::default()
     }
+}
+
+/// The composer sent or cleared these kept replies.
+#[tauri::command]
+pub async fn discard_chat_reply_drafts(
+    pool: tauri::State<'_, SqlitePool>,
+    ids: Vec<String>,
+) -> CommandResult<()> {
+    satchel_core::db::chats::discard_reply_drafts(pool.inner(), &ids)
+        .await
+        .map_err(CommandError::unexpected)
 }
 
 /// Send a chat line now: no Undo window, no signature, plain text. The

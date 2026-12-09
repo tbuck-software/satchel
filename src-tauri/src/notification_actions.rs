@@ -20,8 +20,8 @@ use sqlx::{sqlite::SqliteConnectOptions, SqlitePool};
 
 use crate::{
     commands::notification_reply::{
-        announce_reply, banner_reply, deliver_headless_reply, HeadlessOutcome, HeadlessReply,
-        KeyHost, ReplyBinding,
+        acknowledge_headless_reply, announce_reply, deliver_headless_reply, queue_headless_reply,
+        undo_headless_reply, HeadlessOutcome, HeadlessReply, KeyHost, ReplyBinding,
     },
     commands::threads::{set_threads_read_inner_with_queue_prefix, UpdateThreadsReadInput},
     commands::workflow::{transition_thread_for_notification, TransitionInput},
@@ -81,19 +81,55 @@ pub extern "system" fn Java_de_tbuck_satchel_background_NotificationActionNative
 }
 
 #[derive(Debug, serde::Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
+enum ReplyRequest {
+    /// Store the reply and report its undo window.
+    Queue(ReplyFields),
+    /// Send it once the window is over.
+    Deliver(ReplyFields),
+    Undo {
+        reply_id: String,
+    },
+    /// The worker removed its copy of the text.
+    Ack {
+        reply_id: String,
+    },
+}
+
+#[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ReplyRequest {
+struct ReplyFields {
     reply_id: String,
     message_id: String,
     thread_id: String,
     account_id: Option<String>,
     target: Option<String>,
+    #[serde(default)]
+    chat: bool,
     text: String,
     empty_subject: String,
 }
 
-/// Returns a `HeadlessOutcome` as JSON, or `{"status":"not_stored"}` when the
-/// text is in neither the Outbox nor the drafts and the worker must keep it.
+impl From<ReplyFields> for HeadlessReply {
+    fn from(fields: ReplyFields) -> Self {
+        Self {
+            reply_id: fields.reply_id,
+            binding: ReplyBinding {
+                message_id: fields.message_id,
+                thread_id: fields.thread_id,
+                account_id: fields.account_id,
+                target: fields.target,
+                chat: fields.chat,
+            },
+            text: fields.text,
+            empty_subject: fields.empty_subject,
+        }
+    }
+}
+
+/// Returns JSON with a `status` (`HeadlessOutcome`, `too_late`,
+/// `acknowledged`), or `not_stored` when the text is in neither the Outbox nor
+/// the drafts and the worker must keep it.
 #[allow(non_snake_case)]
 #[no_mangle]
 pub extern "system" fn Java_de_tbuck_satchel_background_NotificationActionNative_deliverNotificationReply(
@@ -103,7 +139,7 @@ pub extern "system" fn Java_de_tbuck_satchel_background_NotificationActionNative
     database_path: JString<'_>,
     request_json: JString<'_>,
 ) -> jstring {
-    let result = (|| -> Result<HeadlessOutcome, String> {
+    let result = (|| -> Result<serde_json::Value, String> {
         initialize_android_process(&mut env, &context)?;
         let database_path = java_string(&mut env, &database_path)?;
         let request: ReplyRequest = serde_json::from_str(&java_string(&mut env, &request_json)?)
@@ -119,13 +155,11 @@ pub extern "system" fn Java_de_tbuck_satchel_background_NotificationActionNative
         ))
     })();
 
-    let json = match result {
-        Ok(outcome) => serde_json::to_string(&outcome).ok(),
-        Err(error) => {
-            Some(serde_json::json!({ "status": "not_stored", "error": error }).to_string())
-        }
-    };
-    json.and_then(|json| env.new_string(json).ok())
+    let json = result
+        .unwrap_or_else(|error| serde_json::json!({ "status": "not_stored", "error": error }))
+        .to_string();
+    env.new_string(json)
+        .ok()
         .map(JString::into_raw)
         .unwrap_or(std::ptr::null_mut())
 }
@@ -133,7 +167,7 @@ pub extern "system" fn Java_de_tbuck_satchel_background_NotificationActionNative
 async fn execute_notification_reply(
     database_path: &Path,
     request: ReplyRequest,
-) -> Result<HeadlessOutcome, String> {
+) -> Result<serde_json::Value, String> {
     let profile = database_path
         .parent()
         .ok_or_else(|| "Satchel database path has no profile directory".to_string())?;
@@ -143,18 +177,29 @@ async fn execute_notification_reply(
         .await
         .map_err(|error| format!("prepare Satchel database: {error}"))?;
     let state = AppState::default();
-    let reply = HeadlessReply {
-        reply_id: request.reply_id,
-        binding: ReplyBinding {
-            message_id: request.message_id,
-            thread_id: request.thread_id,
-            account_id: request.account_id,
-            target: request.target,
-        },
-        text: request.text,
-        empty_subject: request.empty_subject,
+    let status = |status: &str| Ok(serde_json::json!({ "status": status }));
+    let encode = |outcome: &HeadlessOutcome| {
+        serde_json::to_value(outcome).map_err(|error| error.to_string())
     };
-    let outcome = deliver_headless_reply(&pool, profile, &state.queue, &reply, async |action| {
+    let keys = KeyHost::Headless(profile);
+    let reply: HeadlessReply = match request {
+        ReplyRequest::Undo { reply_id } => {
+            return match undo_headless_reply(&pool, &state.queue, &reply_id).await? {
+                true => status("undone"),
+                false => status("too_late"),
+            };
+        }
+        ReplyRequest::Ack { reply_id } => {
+            acknowledge_headless_reply(&pool, &reply_id).await?;
+            return status("acknowledged");
+        }
+        ReplyRequest::Queue(fields) => {
+            let outcome = queue_headless_reply(&pool, keys, &state.queue, &fields.into()).await?;
+            return encode(&outcome);
+        }
+        ReplyRequest::Deliver(fields) => fields.into(),
+    };
+    let outcome = deliver_headless_reply(&pool, keys, &state.queue, &reply, async |action| {
         execute_send_action_in(&pool, SendHost::Headless(profile), &state, action)
             .await
             .map(|_| ())
@@ -177,7 +222,7 @@ async fn execute_notification_reply(
             tracing::warn!(target: "notify", "quick reply: mark read failed: {error}");
         }
     }
-    Ok(outcome)
+    encode(&outcome)
 }
 
 #[derive(Debug, Serialize)]
@@ -222,7 +267,7 @@ struct BackgroundMailNotification {
     subject: String,
     preview: String,
     sound: bool,
-    /// `direct`, `composer` or `none` (`BannerReply`).
+    /// `direct`, `chat`, `composer` or `none` (`BannerReply`).
     reply: &'static str,
     reply_target: Option<String>,
 }
@@ -425,14 +470,16 @@ async fn execute_background_mail_sync_inner(
         .parent()
         .ok_or_else(|| "Satchel database path has no profile directory".to_string())?;
     let mut notifications = Vec::with_capacity(rows.len());
-    for (index, notification) in rows.into_iter().enumerate() {
-        let keys = KeyHost::Headless(profile);
-        // Provider lookups are bounded, so a backlog cannot stall the worker.
-        let (reply, reply_target) = if index < HEADER_LOOKUPS_PER_RUN {
-            announce_reply(&pool, keys, &notification.event_id).await
-        } else {
-            banner_reply(&pool, keys, &notification.event_id).await
-        };
+    // Provider lookups are bounded, so a backlog cannot stall the worker.
+    let mut lookups = HEADER_LOOKUPS_PER_RUN;
+    for notification in rows {
+        let (reply, reply_target) = announce_reply(
+            &pool,
+            KeyHost::Headless(profile),
+            &notification.event_id,
+            &mut lookups,
+        )
+        .await;
         notifications.push(BackgroundMailNotification {
             event_id: notification.event_id,
             thread_id: Some(notification.thread_id),

@@ -923,6 +923,7 @@ pub fn run() {
             commands::labs::set_labs_flag,
             commands::chats::get_chat_meta,
             commands::chats::send_chat_message,
+            commands::chats::discard_chat_reply_drafts,
             commands::topics::list_topics,
             commands::topics::upsert_topic,
             commands::topics::delete_topic,

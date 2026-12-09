@@ -163,9 +163,12 @@ struct GraphInternetHeader {
     value: String,
 }
 
-/// What a notification needs to know about a message's list headers.
+/// What a notification's inline Reply needs to know about a message.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct ListHeaders {
+pub struct AnnouncementHeaders {
+    /// `None` when the From header cannot be counted.
+    pub from_mailbox_count: Option<i64>,
+    pub chat: Option<crate::chat::ChatHeaders>,
     pub list_id: Option<String>,
     pub list_unsubscribe: Option<String>,
     /// `PidTagMessageSize`; Graph has no size property of its own.
@@ -185,8 +188,21 @@ struct GraphExtendedProperty {
     value: String,
 }
 
+/// The From mailboxes; a second From field makes them uncountable. Graph's
+/// `from` property names one sender whatever the header says.
+fn from_header_count(headers: &[GraphInternetHeader]) -> Option<i64> {
+    let mut fields = headers
+        .iter()
+        .filter(|header| header.name.eq_ignore_ascii_case("From"));
+    let first = fields.next()?;
+    match fields.next() {
+        Some(_) => None,
+        None => crate::providers::traits::from_mailbox_count(&first.value),
+    }
+}
+
 /// `None` when Graph returned no headers: their absence proves nothing.
-fn list_headers_from(message: GraphListHeaderMessage) -> Option<ListHeaders> {
+fn announcement_headers_from(message: GraphListHeaderMessage) -> Option<AnnouncementHeaders> {
     let headers = message.headers.filter(|headers| !headers.is_empty())?;
     let value = |name: &str| {
         headers
@@ -194,7 +210,9 @@ fn list_headers_from(message: GraphListHeaderMessage) -> Option<ListHeaders> {
             .find(|header| header.name.eq_ignore_ascii_case(name))
             .map(|header| header.value.clone())
     };
-    Some(ListHeaders {
+    Some(AnnouncementHeaders {
+        from_mailbox_count: from_header_count(&headers),
+        chat: crate::chat::chat_headers_from(value),
         list_id: value("List-Id")
             .as_deref()
             .and_then(crate::providers::traits::normalize_list_id),
@@ -292,11 +310,11 @@ impl OutlookProvider {
         self.credentials.access_token(OAuthProvider::Outlook).await
     }
 
-    /// The list headers of one message, for when delta left them out.
-    pub async fn fetch_list_headers(
+    /// The headers of one message, for when delta left them out.
+    pub async fn fetch_announcement_headers(
         &self,
         remote_id: &str,
-    ) -> crate::sync::errors::SyncResult<Option<ListHeaders>> {
+    ) -> crate::sync::errors::SyncResult<Option<AnnouncementHeaders>> {
         let token = self.access_token().await?;
         let mut url = Url::parse(&format!("{}/me/messages/{remote_id}", graph_api_base()))
             .map_err(|err| format!("invalid outlook message URL: {err}"))?;
@@ -320,7 +338,7 @@ impl OutlookProvider {
             .json()
             .await
             .map_err(|err| format!("outlook list headers parse failed: {err}"))?;
-        Ok(list_headers_from(message))
+        Ok(announcement_headers_from(message))
     }
 
     /// Fetches a single message by its Graph id and maps it to an envelope,
@@ -2077,6 +2095,10 @@ fn map_graph_message(message: GraphMessage) -> MessageEnvelope {
         .as_deref()
         .and_then(crate::providers::traits::normalize_list_id);
     let chat = crate::chat::chat_headers_from(header_value);
+    let from_mailbox_count = message
+        .internet_message_headers
+        .as_deref()
+        .and_then(from_header_count);
     let autocrypt_headers = message
         .internet_message_headers
         .as_deref()
@@ -2215,8 +2237,7 @@ fn map_graph_message(message: GraphMessage) -> MessageEnvelope {
         list_id,
         // Graph has no cheap size property; search falls back on attachments.
         provider_size: None,
-        // Graph names a single `from`.
-        from_mailbox_count: Some(1),
+        from_mailbox_count,
         auth_spf,
         auth_dkim,
         auth_dmarc,
@@ -2454,7 +2475,7 @@ mod tests {
         }
 
         let looked_up = |value: serde_json::Value| {
-            super::list_headers_from(serde_json::from_value(value).unwrap())
+            super::announcement_headers_from(serde_json::from_value(value).unwrap())
         };
         assert_eq!(looked_up(serde_json::json!({})), None);
         let found = looked_up(serde_json::json!({
@@ -2465,6 +2486,49 @@ mod tests {
         assert_eq!(found.list_id, None);
         assert_eq!(found.list_unsubscribe.as_deref(), Some("<mailto:u@x.test>"));
         assert_eq!(found.size, Some(2048));
+        assert_eq!((found.from_mailbox_count, found.chat), (None, None));
+    }
+
+    /// Graph's `from` property names one sender; only the header can prove it,
+    /// and only the headers say whether this is a chat.
+    #[test]
+    fn sender_count_and_chat_come_from_the_headers() {
+        let from = |value: &str| serde_json::json!({ "name": "From", "value": value });
+        let chat = serde_json::json!({ "name": "Chat-Version", "value": "1.0" });
+        for (headers, count, is_chat) in [
+            (serde_json::json!([from("Ann <a@x.test>")]), Some(1), false),
+            (
+                serde_json::json!([from("a@x.test, b@x.test"), chat]),
+                Some(2),
+                true,
+            ),
+            (
+                serde_json::json!([from("a@x.test"), from("b@x.test")]),
+                None,
+                false,
+            ),
+            (serde_json::json!([chat]), None, true),
+        ] {
+            let value = serde_json::json!({
+                "id": "m",
+                "from": { "emailAddress": { "address": "a@x.test" } },
+                "internetMessageHeaders": headers,
+            });
+            let envelope = map_graph_message(serde_json::from_value(value.clone()).unwrap());
+            let looked_up =
+                super::announcement_headers_from(serde_json::from_value(value).unwrap()).unwrap();
+            for (found, chat) in [
+                (envelope.from_mailbox_count, envelope.chat),
+                (looked_up.from_mailbox_count, looked_up.chat),
+            ] {
+                assert_eq!((found, chat.is_some()), (count, is_chat), "{headers}");
+            }
+        }
+        let headerless = serde_json::json!({
+            "id": "m", "from": { "emailAddress": { "address": "a@x.test" } }
+        });
+        let envelope = map_graph_message(serde_json::from_value(headerless).unwrap());
+        assert_eq!(envelope.from_mailbox_count, None);
     }
 
     #[test]

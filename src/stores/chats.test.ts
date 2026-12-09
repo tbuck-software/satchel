@@ -2,6 +2,8 @@ import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   backendCommandsAvailable,
+  backendDiscardChatReplyDrafts,
+  backendGetChatMeta,
   backendListThreads,
   backendSendChatMessage,
 } from '@/services/backend';
@@ -9,6 +11,7 @@ import { useChatsStore } from './chats';
 
 vi.mock('@/services/backend', () => ({
   backendCommandsAvailable: vi.fn(() => true),
+  backendDiscardChatReplyDrafts: vi.fn(),
   backendGetChatMeta: vi.fn(),
   backendListThreads: vi.fn(),
   backendSendChatMessage: vi.fn(),
@@ -71,6 +74,22 @@ describe('chats store', () => {
     const store = useChatsStore();
     await expect(store.send('c1', 'hi', choices)).rejects.toThrow('refused');
     expect(backendListThreads).not.toHaveBeenCalled();
+  });
+
+  it('takes an unsent notification reply into the composer once, until it is cleared', async () => {
+    vi.mocked(backendGetChatMeta).mockResolvedValue({ reply_drafts: [{ id: 'r1', text: 'on my way' }] } as never);
+    vi.mocked(backendDiscardChatReplyDrafts).mockResolvedValue(undefined);
+    const store = useChatsStore();
+    store.setDraft('c1', 'typed here');
+    await store.meta('c1');
+    await store.meta('c1');
+    expect(store.drafts.get('c1')).toBe('typed here\non my way');
+    expect(backendDiscardChatReplyDrafts).not.toHaveBeenCalled();
+
+    store.setDraft('c1', '');
+    expect(backendDiscardChatReplyDrafts).toHaveBeenCalledWith(['r1']);
+    await store.meta('c1');
+    expect(store.drafts.get('c1')).toBeUndefined();
   });
 
   it('clears the unread count of a chat as soon as it is read', async () => {

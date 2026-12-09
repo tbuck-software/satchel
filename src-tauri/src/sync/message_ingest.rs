@@ -1088,7 +1088,8 @@ async fn persist_provider_message(
             chat_group_name = COALESCE(excluded.chat_group_name, messages.chat_group_name),
             list_id = COALESCE(excluded.list_id, messages.list_id),
             provider_size = COALESCE(excluded.provider_size, messages.provider_size),
-            from_mailbox_count = COALESCE(excluded.from_mailbox_count, messages.from_mailbox_count),
+            from_mailbox_count = CASE WHEN excluded.list_headers_seen = 1 THEN excluded.from_mailbox_count
+                ELSE COALESCE(excluded.from_mailbox_count, messages.from_mailbox_count) END,
             list_headers_seen = COALESCE(excluded.list_headers_seen, messages.list_headers_seen),
             remote_draft_id = COALESCE(excluded.remote_draft_id, messages.remote_draft_id),
             remote_workflow_marker = CASE WHEN ? THEN excluded.remote_workflow_marker ELSE messages.remote_workflow_marker END,

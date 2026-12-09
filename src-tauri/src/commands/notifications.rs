@@ -566,6 +566,7 @@ pub async fn show_mail_notification(
                 pool.inner(),
                 crate::commands::notification_reply::KeyHost::Headless(&profile),
                 event_id,
+                &mut 1,
             )
             .await;
             (reply.as_android(), target)
@@ -606,6 +607,7 @@ pub async fn show_mail_notification(
                 pool.inner(),
                 crate::commands::notification_reply::KeyHost::App(app, state.inner()),
                 event_id,
+                &mut 1,
             )
             .await;
             match crate::utils::mac_notify::deliver(
