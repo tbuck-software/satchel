@@ -5,5 +5,6 @@ CREATE TABLE IF NOT EXISTS gmail_flag_rechecks (
     account_id TEXT NOT NULL,
     remote_id TEXT NOT NULL,
     created_at TEXT NOT NULL,
+    last_attempt_at TEXT,
     PRIMARY KEY (account_id, remote_id)
 );

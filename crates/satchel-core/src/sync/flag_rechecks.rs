@@ -31,7 +31,8 @@ pub async fn hold_in_transaction(
     Ok(())
 }
 
-/// Up to `limit` waiting ids, oldest first; expired ones are dropped.
+/// Up to `limit` waiting ids, the untried and then the longest untried first,
+/// so more than `limit` of them all get a turn. Expired ones are dropped.
 pub async fn due(
     pool: &SqlitePool,
     account_id: &str,
@@ -48,15 +49,28 @@ pub async fn due(
     .execute(pool)
     .await
     .map_err(|err| err.to_string())?;
-    sqlx::query_scalar(
+    let ids: Vec<String> = sqlx::query_scalar(
         "SELECT remote_id FROM gmail_flag_rechecks WHERE account_id = ?
-         ORDER BY created_at, remote_id LIMIT ?",
+         ORDER BY last_attempt_at IS NOT NULL, julianday(last_attempt_at), created_at, remote_id
+         LIMIT ?",
     )
     .bind(account_id)
     .bind(limit)
     .fetch_all(pool)
     .await
-    .map_err(|err| err.to_string())
+    .map_err(|err| err.to_string())?;
+    // Stamped before the lookup: a failing one must not keep its turn.
+    sqlx::query(
+        "UPDATE gmail_flag_rechecks SET last_attempt_at = ?
+         WHERE account_id = ? AND remote_id IN (SELECT value FROM json_each(?))",
+    )
+    .bind(now.to_rfc3339())
+    .bind(account_id)
+    .bind(serde_json::to_string(&ids).map_err(|err| err.to_string())?)
+    .execute(pool)
+    .await
+    .map_err(|err| err.to_string())?;
+    Ok(ids)
 }
 
 /// Drop the looked-up `ids` except those held back again.
@@ -118,5 +132,37 @@ mod tests {
 
         let later = Utc::now() + Duration::days(RECHECK_LIFETIME_DAYS + 1);
         assert!(due(&pool, "a", later, 10).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn ids_beyond_the_limit_come_before_the_ones_already_tried() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!("./src/db/migrations")
+            .run(&pool)
+            .await
+            .unwrap();
+        let held: Vec<_> = (0..51)
+            .map(|n| RemoteFlagUpdate {
+                remote_id: format!("m{n:02}"),
+                is_read: true,
+                is_starred: false,
+                resume_cursor: None,
+            })
+            .collect();
+        let mut tx = pool.begin().await.unwrap();
+        hold_in_transaction(&mut tx, "a", &held).await.unwrap();
+        tx.commit().await.unwrap();
+        let now = Utc::now();
+
+        let first = due(&pool, "a", now, 50).await.unwrap();
+        assert!(!first.contains(&"m50".to_string()));
+        let second = due(&pool, "a", now + Duration::minutes(1), 50)
+            .await
+            .unwrap();
+        assert_eq!(second[0], "m50");
     }
 }
