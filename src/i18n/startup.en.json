@@ -50,8 +50,7 @@
       "replyWaiting": "Your reply from the notification is kept. Satchel offers it again once the open dialog or draft is closed."
     },
     "outbox": {
-      "needsAttention": "{count} email needs attention in Outbox. | {count} emails need attention in Outbox.",
-      "sendFailed": "{count} email could not be sent. | {count} emails could not be sent."
+      "needsAttention": "{count} email needs attention in Outbox. | {count} emails need attention in Outbox."
     },
     "plugins": {
       "autoDisabled": "The plugin {plugin} kept timing out and was switched off. You can switch it back on under Settings → Integrations."
@@ -506,7 +505,6 @@
       "deleteConfirmRemote": "The event is also deleted from the calendar on the server. This cannot be undone.",
       "untitled": "(No title)"
     },
-    "hint": "Clicking an empty day or time slot creates an event. Events from mails with an {ics} attachment are detected automatically.",
     "range": {
       "allDayMulti": "{start} – {end}, all day",
       "allDaySingle": "{day}, all day",
@@ -573,47 +571,29 @@
     "syncMail": "Sync email"
   },
   "common": {
-    "add": "Add",
     "all": "All",
     "back": "Back",
     "block": "Block",
     "cancel": "Cancel",
-    "confirm": "Confirm",
     "delete": "Delete",
-    "disabled": "Disabled",
     "done": "Done",
-    "download": "Download",
     "forward": "Forward",
-    "hide": "Hide",
     "loading": "Loading…",
     "more": "More",
-    "no": "No",
-    "off": "Off",
-    "ok": "OK",
-    "on": "On",
-    "previous": "Previous",
     "reply": "Reply",
     "retry": "Try again",
     "search": "Search",
-    "select": "Select",
     "settings": "Settings",
     "show": "Show",
     "today": "Today",
     "todayAt": "today, {time}",
     "unknown": "Unknown",
-    "yes": "Yes",
     "yesterday": "Yesterday",
     "you": "You"
   },
   "compose": {
-    "status": {
-      "saveFailed": "Saving failed: {error}"
-    },
     "subject": {
       "replyFallback": "Reply"
-    },
-    "templates": {
-      "button": "Template…"
     },
     "title": {
       "new": "New message",
@@ -706,7 +686,6 @@
     "spam": "Spam",
     "todo": "Todo",
     "trash": "Trash",
-    "waiting": "Waiting",
     "waitingForReply": "Waiting for a reply"
   },
   "inbox": {
@@ -772,25 +751,10 @@
     "viewList": "List"
   },
   "mail": {
-    "attachment": {
-      "attachment": "Attachment"
-    },
-    "message": {
-      "source": "Source",
-      "sourceTitle": "Show the headers and raw data of this message"
-    },
-    "pgp": {
-      "passphrasePrompt": "PGP passphrase for this key (optional):"
-    },
-    "smime": {
-      "passphrasePrompt": "S/MIME certificate passphrase (optional):",
-      "signerLabel": "Signed by"
-    },
     "source": {
       "defaultFilename": "Message",
       "desktopOnly": "The source is only available in the desktop app.",
-      "fileType": "Email message",
-      "loadFailed": "The source could not be loaded."
+      "fileType": "Email message"
     },
     "spoofing": {
       "auth": "Sender authentication failed ({mechanisms}). Be careful with links and attachments.",
@@ -917,26 +881,7 @@
     "domainAllowedToast": "All senders from {'@'}{domain} allowed",
     "title": "New senders"
   },
-  "notifications": {
-    "actions": {
-      "archive": "Done",
-      "markRead": "Mark as read",
-      "trash": "Delete"
-    },
-    "newMail": {
-      "body": "{from}: {subject}",
-      "title": "New mail"
-    },
-    "newMailMany": {
-      "body": "in {account}",
-      "title": "{count} new message | {count} new messages"
-    }
-  },
   "onboarding": {
-    "preferences": {
-      "keyboardNav": "Keyboard navigation",
-      "keyboardNavHint": "Navigate with {j} and {k}, sort with a single keystroke."
-    },
     "services": {
       "calendar": "Calendar",
       "contacts": "Contacts",
@@ -946,120 +891,18 @@
   },
   "settings": {
     "accounts": {
-      "detail": {
-        "server": "On the server"
-      },
-      "groupware": {
-        "badge": "CalDAV / CardDAV"
-      },
       "names": {
         "saveFailed": "The names could not be saved."
-      },
-      "password": {
-        "label": "Password"
       },
       "reauth": {
         "failed": "Sign-in failed: {error}"
       },
       "reconnect": {
-        "cancelled": "The sign-in was cancelled.",
-        "doneCalendar": "Reconnected: {email}. {count} Google events synced.",
-        "doneCalendarError": "Reconnected: {email}. Calendar: {error}",
         "timeout": "The sign-in took too long. Please try again."
-      },
-      "removed": "Account deleted: {email}",
-      "status": {
-        "upToDate": "Up to date"
-      },
-      "sync": {
-        "backfillProgress": "{done}/{total} ({percent}%)",
-        "backfillProgressPlain": "{done} done",
-        "backfillStatus": "Mail backfill: {progress}, {remaining} remaining ({accounts}), {threads}",
-        "finishedWithBackfill": "Mail sync: {messages} ({accounts}), backfill {progress}, {remaining} remaining for {pending}, {threads}",
-        "syncImapNow": "Sync IMAP now"
       }
     },
-    "aliases": {
-      "title": "Sender addresses"
-    },
-    "api": {
-      "copiedToClipboard": "Copied to the clipboard.",
-      "copyFailed": "Copying failed: {error}",
-      "copyNow": "Copy it now – this token is shown only once.",
-      "copyToken": "Copy token",
-      "createToken": "Create token",
-      "defaultTokenName": "Local access",
-      "descriptionAfter": ". LLM profiles may not send email; ingest tokens for webhooks are created directly at the source under “Feeds & sources”.",
-      "descriptionBefore": "Tokens for the local API at",
-      "empty": "No tokens created yet.",
-      "fullAccessConfirm": "Full access allows every local API action. Really create this token?",
-      "profile": "Profile",
-      "profiles": {
-        "full": "Full access",
-        "organizer": "LLM: read & organise",
-        "readonly": "LLM: read only"
-      },
-      "recentAccess": "Recent API access",
-      "revoke": "Revoke",
-      "title": "API & LLM access"
-    },
-    "backup": {
-      "exportPlatform": "Export platform data…",
-      "importPlatform": "Import platform data…"
-    },
-    "blocked": {
-      "exampleDomain": "spam.example.com",
-      "hintAfter": ". Matches are archived automatically on arrival.",
-      "hintBefore": "Email address or domain pattern, for example"
-    },
-    "images": {
-      "title": "Remote images"
-    },
-    "mobileSync": {
-      "apnsEnvironment": "APNs environment",
-      "apnsProduction": "Production",
-      "apnsSandbox": "Development / sandbox",
-      "clearConfiguration": "Remove configuration",
-      "deviceRegistered": "Relay device registered",
-      "keychainIos": "iOS keychain",
-      "keystoreAndroid": "Android keystore",
-      "reconcileNow": "Sync now",
-      "relayAccountId": "Relay account ID",
-      "relayAccountIdPlaceholder": "UUID from the relay configuration",
-      "relayDescription": "Connects Satchel to your self-hosted relay for push notices and background sync.",
-      "relayTitle": "Mobile background sync",
-      "relayUrl": "Relay URL",
-      "relayUrlPlaceholder": "https://relay.example.com",
-      "setupRelay": "Set up relay",
-      "setupToken": "Setup token",
-      "setupTokenPlaceholder": "At least 32 characters",
-      "statusCleared": "Relay configuration and local credentials were removed.",
-      "statusConfigured": "Mobile background sync is set up.",
-      "statusConfiguredNoPush": "Background sync is set up. Push still needs the FCM project configuration.",
-      "statusConfiguredPush": "Background sync and push are set up.",
-      "statusReconciled": "Sync with the relay finished.",
-      "tokenStorageNote": "Removed from the form once handed over and stored in the protected {store}."
-    },
-    "notifications": {
-      "days": "days",
-      "scopeAll": "All new mail",
-      "scopeInbox": "Personal inbox only",
-      "seconds": "sec",
-      "sendingTitle": "Sending"
-    },
-    "pgp": {
-      "keysTitle": "OpenPGP keys",
-      "noPassphraseStoredEnter": "No passphrase stored. Enter the passphrase to unlock this key.",
-      "title": "OpenPGP"
-    },
     "plugins": {
-      "bearerToken": "Bearer {token}",
-      "localApiTitle": "Local API / MCP",
-      "noContent": "No content.",
-      "title": "Integrations"
-    },
-    "providerFeatures": {
-      "title": "Provider features"
+      "noContent": "No content."
     },
     "pushDevices": {
       "failed": "Could not connect. Check the network and the message on the computer, then try again."
@@ -1068,36 +911,8 @@
       "failed": "Could not connect. Check your network connection and try again.",
       "unavailable": "The shared push service is unavailable in this build."
     },
-    "rules": {
-      "empty": "No rules yet.",
-      "title": "Automatic rules"
-    },
-    "signatures": {
-      "title": "Signatures"
-    },
     "smartFolders": {
-      "loadFailed": "Could not load smart folders. Try again.",
-      "title": "Smart folders (saved searches)"
-    },
-    "smime": {
-      "title": "S/MIME certificates"
-    },
-    "swipes": {
-      "title": "Swipe gestures"
-    },
-    "templates": {
-      "title": "Templates",
-      "variablesHint": "Variables {recipient}, {myName} and {date} are replaced on insert."
-    },
-    "theme": {
-      "vim": "Vim navigation",
-      "vimHint": "Navigate with j/k and work through messages from the keyboard."
-    },
-    "tray": {
-      "title": "Background operation"
-    },
-    "vacation": {
-      "title": "Out of office"
+      "loadFailed": "Could not load smart folders. Try again."
     }
   },
   "shortcuts": {
@@ -1270,11 +1085,7 @@
       "mailbox": "Mailbox focused",
       "navigation": "Navigation"
     },
-    "goTo": "Go to {view}",
-    "groups": {
-      "navigation": "Navigation",
-      "triage": "Triage"
-    }
+    "goTo": "Go to {view}"
   },
   "sweep": {
     "noSender": "Only you write in this conversation; there is no sender to clean up.",
@@ -1470,17 +1281,10 @@
       "new": "New topic",
       "unread": "{name} — {count} unread"
     },
-    "picker": {
-      "title": "Add to topic"
-    },
     "title": "Topics"
   },
   "ui": {
     "resizeSidebar": "Resize the sidebar",
-    "send": "Send",
-    "undoKeyHint": "{key} to undo"
-  },
-  "webhooks": {
-    "name": "Name"
+    "send": "Send"
   }
 }

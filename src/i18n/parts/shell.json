@@ -39,8 +39,7 @@
         "replyWaiting": "Your reply from the notification is kept. Satchel offers it again once the open dialog or draft is closed."
       },
       "outbox": {
-        "needsAttention": "{count} email needs attention in Outbox. | {count} emails need attention in Outbox.",
-        "sendFailed": "{count} email could not be sent. | {count} emails could not be sent."
+        "needsAttention": "{count} email needs attention in Outbox. | {count} emails need attention in Outbox."
       },
       "signatures": {
         "discovered": "Found {count} signature in your sent mail. | Found {count} signatures in your sent mail."
@@ -468,9 +467,7 @@
         "calendar": "Calendar",
         "compose": "Compose",
         "more": "Fixed combinations",
-        "navigation": "Navigation",
-        "search": "Search & commands",
-        "triage": "Triage"
+        "search": "Search & commands"
       },
       "helper": {
         "calendarStep": "Previous / next period",
@@ -509,8 +506,7 @@
       "toastQueueAria": "{count} undo actions, show the previous one",
       "toastQueue": "{count} undo actions – show the previous one",
       "toastQueuePosition": "{index} of {count}",
-      "undoAnnouncement": "{label}. Press {key} to undo.",
-      "undoKeyHint": "{key} to undo"
+      "undoAnnouncement": "{label}. Press {key} to undo."
     }
   },
   "de": {
@@ -553,8 +549,7 @@
         "replyWaiting": "Deine Antwort aus der Benachrichtigung bleibt erhalten. Satchel bietet sie wieder an, sobald der offene Dialog oder Entwurf geschlossen ist."
       },
       "outbox": {
-        "needsAttention": "{count} E-Mail im Postausgang benötigt Aufmerksamkeit. | {count} E-Mails im Postausgang benötigen Aufmerksamkeit.",
-        "sendFailed": "{count} E-Mail konnte nicht gesendet werden. | {count} E-Mails konnten nicht gesendet werden."
+        "needsAttention": "{count} E-Mail im Postausgang benötigt Aufmerksamkeit. | {count} E-Mails im Postausgang benötigen Aufmerksamkeit."
       },
       "signatures": {
         "discovered": "{count} Signatur in gesendeten Nachrichten gefunden. | {count} Signaturen in gesendeten Nachrichten gefunden."
@@ -982,9 +977,7 @@
         "calendar": "Kalender",
         "compose": "Verfassen",
         "more": "Feste Kombinationen",
-        "navigation": "Navigation",
-        "search": "Suche & Befehle",
-        "triage": "Triage"
+        "search": "Suche & Befehle"
       },
       "helper": {
         "calendarStep": "Voriger / nächster Zeitraum",
@@ -1023,8 +1016,7 @@
       "toastQueueAria": "{count} Rückgängig-Aktionen, vorherige anzeigen",
       "toastQueue": "{count} Rückgängig-Aktionen – vorherige anzeigen",
       "toastQueuePosition": "{index} von {count}",
-      "undoAnnouncement": "{label}. Mit {key} rückgängig machen.",
-      "undoKeyHint": "{key} macht rückgängig"
+      "undoAnnouncement": "{label}. Mit {key} rückgängig machen."
     }
   }
 }

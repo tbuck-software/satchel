@@ -50,8 +50,7 @@
       "replyWaiting": "Deine Antwort aus der Benachrichtigung bleibt erhalten. Satchel bietet sie wieder an, sobald der offene Dialog oder Entwurf geschlossen ist."
     },
     "outbox": {
-      "needsAttention": "{count} E-Mail im Postausgang benötigt Aufmerksamkeit. | {count} E-Mails im Postausgang benötigen Aufmerksamkeit.",
-      "sendFailed": "{count} E-Mail konnte nicht gesendet werden. | {count} E-Mails konnten nicht gesendet werden."
+      "needsAttention": "{count} E-Mail im Postausgang benötigt Aufmerksamkeit. | {count} E-Mails im Postausgang benötigen Aufmerksamkeit."
     },
     "plugins": {
       "autoDisabled": "Das Plugin {plugin} lief wiederholt in Zeitüberschreitungen und wurde abgeschaltet. Unter Einstellungen → Integrationen lässt es sich wieder einschalten."
@@ -506,7 +505,6 @@
       "deleteConfirmRemote": "Der Termin wird auch im Kalender auf dem Server gelöscht. Das lässt sich nicht rückgängig machen.",
       "untitled": "(ohne Titel)"
     },
-    "hint": "Klick auf einen freien Tag oder eine freie Uhrzeit legt einen Termin an. Auto-erkannt werden Termine aus Mails mit {ics}-Anhang.",
     "range": {
       "allDayMulti": "{start} – {end}, ganztägig",
       "allDaySingle": "{day}, ganztägig",
@@ -573,47 +571,29 @@
     "syncMail": "E-Mails synchronisieren"
   },
   "common": {
-    "add": "Hinzufügen",
     "all": "Alle",
     "back": "Zurück",
     "block": "Blockieren",
     "cancel": "Abbrechen",
-    "confirm": "Bestätigen",
     "delete": "Löschen",
-    "disabled": "Inaktiv",
     "done": "Erledigt",
-    "download": "Herunterladen",
     "forward": "Weiterleiten",
-    "hide": "Ausblenden",
     "loading": "Wird geladen…",
     "more": "Mehr",
-    "no": "Nein",
-    "off": "Aus",
-    "ok": "OK",
-    "on": "An",
-    "previous": "Zurück",
     "reply": "Antworten",
     "retry": "Erneut versuchen",
     "search": "Suchen",
-    "select": "Auswählen",
     "settings": "Einstellungen",
     "show": "Anzeigen",
     "today": "Heute",
     "todayAt": "heute, {time}",
     "unknown": "Unbekannt",
-    "yes": "Ja",
     "yesterday": "Gestern",
     "you": "Du"
   },
   "compose": {
-    "status": {
-      "saveFailed": "Speichern fehlgeschlagen: {error}"
-    },
     "subject": {
       "replyFallback": "Antwort"
-    },
-    "templates": {
-      "button": "Vorlage…"
     },
     "title": {
       "new": "Neue Nachricht",
@@ -706,7 +686,6 @@
     "spam": "Spam",
     "todo": "Todo",
     "trash": "Papierkorb",
-    "waiting": "Wartet",
     "waitingForReply": "Warten auf Antwort"
   },
   "inbox": {
@@ -772,25 +751,10 @@
     "viewList": "Liste"
   },
   "mail": {
-    "attachment": {
-      "attachment": "Anhang"
-    },
-    "message": {
-      "source": "Quelltext",
-      "sourceTitle": "Kopfzeilen und Rohdaten dieser Nachricht anzeigen"
-    },
-    "pgp": {
-      "passphrasePrompt": "Passphrase für diesen PGP-Schlüssel (optional):"
-    },
-    "smime": {
-      "passphrasePrompt": "Passphrase für das S/MIME-Zertifikat (optional):",
-      "signerLabel": "Signiert von"
-    },
     "source": {
       "defaultFilename": "Nachricht",
       "desktopOnly": "Der Quelltext ist nur in der Desktop-App verfügbar.",
-      "fileType": "E-Mail-Nachricht",
-      "loadFailed": "Quelltext konnte nicht geladen werden."
+      "fileType": "E-Mail-Nachricht"
     },
     "spoofing": {
       "auth": "Absenderauthentifizierung fehlgeschlagen ({mechanisms}). Vorsicht bei Links und Anhängen.",
@@ -917,26 +881,7 @@
     "domainAllowedToast": "Alle Absender von {'@'}{domain} zugelassen",
     "title": "Neue Absender"
   },
-  "notifications": {
-    "actions": {
-      "archive": "Erledigt",
-      "markRead": "Gelesen",
-      "trash": "Löschen"
-    },
-    "newMail": {
-      "body": "{from}: {subject}",
-      "title": "Neue E-Mail"
-    },
-    "newMailMany": {
-      "body": "in {account}",
-      "title": "{count} neue E-Mail | {count} neue E-Mails"
-    }
-  },
   "onboarding": {
-    "preferences": {
-      "keyboardNav": "Tastatur-Navigation",
-      "keyboardNavHint": "Mit {j} und {k} navigieren, mit einem Tastendruck sortieren."
-    },
     "services": {
       "calendar": "Kalender",
       "contacts": "Kontakte",
@@ -946,120 +891,18 @@
   },
   "settings": {
     "accounts": {
-      "detail": {
-        "server": "Auf dem Server"
-      },
-      "groupware": {
-        "badge": "CalDAV / CardDAV"
-      },
       "names": {
         "saveFailed": "Die Namen konnten nicht gespeichert werden."
-      },
-      "password": {
-        "label": "Passwort"
       },
       "reauth": {
         "failed": "Anmeldung fehlgeschlagen: {error}"
       },
       "reconnect": {
-        "cancelled": "Die Anmeldung wurde abgebrochen.",
-        "doneCalendar": "Neu verbunden: {email}. {count} Google-Termine synchronisiert.",
-        "doneCalendarError": "Neu verbunden: {email}. Kalender: {error}",
         "timeout": "Die Anmeldung hat zu lange gedauert. Bitte erneut versuchen."
-      },
-      "removed": "Konto gelöscht: {email}",
-      "status": {
-        "upToDate": "Aktuell"
-      },
-      "sync": {
-        "backfillProgress": "{done}/{total} ({percent}%)",
-        "backfillProgressPlain": "{done} erledigt",
-        "backfillStatus": "Mail-Nachladen: {progress}, {remaining} verbleibend ({accounts}), {threads}",
-        "finishedWithBackfill": "Mail-Sync: {messages} ({accounts}), Nachladen {progress}, {remaining} verbleibend für {pending}, {threads}",
-        "syncImapNow": "IMAP jetzt synchronisieren"
       }
     },
-    "aliases": {
-      "title": "Absenderadressen"
-    },
-    "api": {
-      "copiedToClipboard": "In die Zwischenablage kopiert.",
-      "copyFailed": "Kopieren fehlgeschlagen: {error}",
-      "copyNow": "Jetzt kopieren – dieser Token wird nur einmal angezeigt.",
-      "copyToken": "Token kopieren",
-      "createToken": "Token erzeugen",
-      "defaultTokenName": "Lokaler Zugriff",
-      "descriptionAfter": ". LLM-Profile besitzen keine Berechtigung zum Versenden von E-Mails; Ingest-Tokens für Webhooks erzeugst du direkt an der Quelle unter „Feeds & Quellen“.",
-      "descriptionBefore": "Tokens für die lokale API unter",
-      "empty": "Noch keine Tokens erzeugt.",
-      "fullAccessConfirm": "Vollzugriff erlaubt alle lokalen API-Aktionen. Token wirklich erzeugen?",
-      "profile": "Profil",
-      "profiles": {
-        "full": "Vollzugriff",
-        "organizer": "LLM: lesen & organisieren",
-        "readonly": "LLM: nur lesen"
-      },
-      "recentAccess": "Letzte API-Zugriffe",
-      "revoke": "Widerrufen",
-      "title": "API- & LLM-Zugriff"
-    },
-    "backup": {
-      "exportPlatform": "Plattformdaten exportieren…",
-      "importPlatform": "Plattformdaten importieren…"
-    },
-    "blocked": {
-      "exampleDomain": "spam.example.com",
-      "hintAfter": ". Treffer landen automatisch im Archiv beim Eingang.",
-      "hintBefore": "E-Mail-Adresse oder Domain-Pattern, zum Beispiel"
-    },
-    "images": {
-      "title": "Externe Bilder"
-    },
-    "mobileSync": {
-      "apnsEnvironment": "APNs-Umgebung",
-      "apnsProduction": "Produktion",
-      "apnsSandbox": "Entwicklung / Sandbox",
-      "clearConfiguration": "Konfiguration entfernen",
-      "deviceRegistered": "Relay-Gerät registriert",
-      "keychainIos": "iOS-Keychain",
-      "keystoreAndroid": "Android-Keystore",
-      "reconcileNow": "Jetzt abgleichen",
-      "relayAccountId": "Relay-Konto-ID",
-      "relayAccountIdPlaceholder": "UUID aus der Relay-Konfiguration",
-      "relayDescription": "Verbindet Satchel mit deinem selbst gehosteten Relay für Push-Hinweise und Hintergrundabgleich.",
-      "relayTitle": "Mobiler Hintergrundabgleich",
-      "relayUrl": "Relay-URL",
-      "relayUrlPlaceholder": "https://relay.example.de",
-      "setupRelay": "Relay einrichten",
-      "setupToken": "Einrichtungstoken",
-      "setupTokenPlaceholder": "Mindestens 32 Zeichen",
-      "statusCleared": "Relay-Konfiguration und lokale Zugangsdaten wurden entfernt.",
-      "statusConfigured": "Mobiler Hintergrundabgleich wurde eingerichtet.",
-      "statusConfiguredNoPush": "Hintergrundabgleich wurde eingerichtet. Für Push fehlt noch die FCM-Projektkonfiguration.",
-      "statusConfiguredPush": "Hintergrundabgleich und Push wurden eingerichtet.",
-      "statusReconciled": "Abgleich mit dem Relay abgeschlossen.",
-      "tokenStorageNote": "Wird nach der Übergabe aus dem Formular entfernt und im geschützten {store} gespeichert."
-    },
-    "notifications": {
-      "days": "Tage",
-      "scopeAll": "Alle neuen Mails",
-      "scopeInbox": "Nur persönliche Inbox",
-      "seconds": "Sek.",
-      "sendingTitle": "Senden"
-    },
-    "pgp": {
-      "keysTitle": "OpenPGP-Schlüssel",
-      "noPassphraseStoredEnter": "Keine Passphrase gespeichert. Passphrase eingeben, um diesen Schlüssel zu entsperren.",
-      "title": "OpenPGP"
-    },
     "plugins": {
-      "bearerToken": "Bearer {token}",
-      "localApiTitle": "Local API / MCP",
-      "noContent": "Kein Inhalt.",
-      "title": "Integrationen"
-    },
-    "providerFeatures": {
-      "title": "Provider-Features"
+      "noContent": "Kein Inhalt."
     },
     "pushDevices": {
       "failed": "Verbindung fehlgeschlagen. Prüfe das Netzwerk und die Meldung auf dem Rechner und versuche es erneut."
@@ -1068,36 +911,8 @@
       "failed": "Verbindung fehlgeschlagen. Prüfe deine Netzwerkverbindung und versuche es erneut.",
       "unavailable": "Der gemeinsame Push-Dienst ist in dieser Version noch nicht verfügbar."
     },
-    "rules": {
-      "empty": "Noch keine Regeln angelegt.",
-      "title": "Automatische Regeln"
-    },
-    "signatures": {
-      "title": "Signaturen"
-    },
     "smartFolders": {
-      "loadFailed": "Intelligente Ordner konnten nicht geladen werden. Bitte erneut versuchen.",
-      "title": "Smart Folders (gespeicherte Suchen)"
-    },
-    "smime": {
-      "title": "S/MIME-Zertifikate"
-    },
-    "swipes": {
-      "title": "Wischgesten"
-    },
-    "templates": {
-      "title": "Vorlagen",
-      "variablesHint": "Variablen {recipient}, {myName} und {date} werden beim Einfügen ersetzt."
-    },
-    "theme": {
-      "vim": "Vim-Navigation",
-      "vimHint": "Mit j/k navigieren und Nachrichten per Tastatur bearbeiten."
-    },
-    "tray": {
-      "title": "Hintergrundbetrieb"
-    },
-    "vacation": {
-      "title": "Out of Office / Abwesenheit"
+      "loadFailed": "Intelligente Ordner konnten nicht geladen werden. Bitte erneut versuchen."
     }
   },
   "shortcuts": {
@@ -1270,11 +1085,7 @@
       "mailbox": "Mailbox fokussiert",
       "navigation": "Navigation"
     },
-    "goTo": "{view} öffnen",
-    "groups": {
-      "navigation": "Navigation",
-      "triage": "Triage"
-    }
+    "goTo": "{view} öffnen"
   },
   "sweep": {
     "noSender": "In dieser Unterhaltung schreibst nur du; es gibt keinen Absender zum Aufräumen.",
@@ -1470,17 +1281,10 @@
       "new": "Neues Thema",
       "unread": "{name} — {count} ungelesen"
     },
-    "picker": {
-      "title": "Zu Thema hinzufügen"
-    },
     "title": "Themen"
   },
   "ui": {
     "resizeSidebar": "Seitenleistenbreite ändern",
-    "send": "Senden",
-    "undoKeyHint": "{key} macht rückgängig"
-  },
-  "webhooks": {
-    "name": "Name"
+    "send": "Senden"
   }
 }

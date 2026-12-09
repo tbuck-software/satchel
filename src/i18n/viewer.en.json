@@ -26,7 +26,6 @@
   },
   "mail": {
     "attachment": {
-      "attachment": "Attachment",
       "chooseFile": "Choose a file",
       "dropHere": "Drop attachments here or",
       "executableBody": "This is a program (.{extension}), not a document. Opening it hands it to the operating system, which will run it.",
