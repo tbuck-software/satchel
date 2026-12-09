@@ -36,10 +36,15 @@ type Wrapper = Awaited<ReturnType<typeof mountStep>>['wrapper'];
 const button = (wrapper: Wrapper, label: string) =>
   wrapper.findAll('button').find((candidate) => candidate.text() === label)!;
 const tick = (wrapper: Wrapper, offer: string) => wrapper.get(`[data-offer="${offer}"] input`).setValue(true);
+const pendingState = () => sendCommand<{ state: string; account_id: string } | null>('pending_permission_step');
 const inputs = (command: string) => sent.filter((entry) => entry.command === command).map((entry) => entry.input);
 
-beforeEach(() => {
+beforeEach(async () => {
   setActivePinia(createPinia());
+  // Records an earlier test left behind.
+  for (let left = await pendingState(); left; left = await pendingState()) {
+    await sendCommand('finish_permission_step', { accountId: left.account_id, state: left.state });
+  }
   sent.length = 0;
   replies.clear();
 });
@@ -68,6 +73,51 @@ describe('the "Also connect" step', () => {
     expect(inputs('dismiss_permission_hint')).toEqual([]);
     expect(useAccountsStore().accounts.find((entry) => entry.id === id)?.dismissedPermissions)
       .toEqual(['contacts', 'contacts_write']);
+    // The step acknowledges exactly the flow it started before it goes on.
+    expect(await pendingState()).toBeNull();
+    expect(inputs('finish_permission_step')).toEqual([{ accountId: id, state: expect.stringMatching(/^flow-/) }]);
+  });
+
+  it('keeps the record, says so, and lets a second Continue go on when acknowledging fails', async () => {
+    const { wrapper } = await mountStep();
+    await tick(wrapper, 'calendar');
+    replies.set('finish_permission_step', () => { throw new Error('backend.errors.databaseBusy'); });
+    await button(wrapper, 'Connect').trigger('click');
+    await vi.waitFor(() => expect(wrapper.find('[role="alert"]').exists()).toBe(true), { timeout: 4000 });
+
+    expect(wrapper.emitted('done')).toBeUndefined();
+    expect((await pendingState())).not.toBeNull();
+    await button(wrapper, 'Continue').trigger('click');
+    await vi.waitFor(() => expect(wrapper.emitted('done')).toHaveLength(1));
+  });
+
+  it('acknowledges a started consent too when the step is skipped', async () => {
+    window.history.replaceState({}, '', '/?mockDeclinePermission=calendar,calendar_write');
+    const { id, wrapper } = await mountStep();
+    await tick(wrapper, 'calendar');
+    await button(wrapper, 'Connect').trigger('click');
+    await vi.waitFor(() => expect(wrapper.find('.outcome').exists()).toBe(true), { timeout: 4000 });
+    await button(wrapper, 'Continue').trigger('click');
+
+    await vi.waitFor(() => expect(wrapper.emitted('done')).toHaveLength(1));
+    expect(inputs('finish_permission_step')).toEqual([{ accountId: id, state: expect.stringMatching(/^flow-/) }]);
+  });
+
+  it('a retry replaces the first attempt, and only the retry is the step to acknowledge', async () => {
+    window.history.replaceState({}, '', '/?mockDeclinePermission=none');
+    const { id, wrapper } = await mountStep();
+    // A first attempt the client gave up on: started, never answered.
+    const first = await sendCommand<{ state: string }>('start_oauth_flow', {
+      input: { account_id: id, provider: 'gmail', purpose: null, purposes: ['calendar', 'calendar_write'], offered: ALL, wizard_step: true },
+    });
+    await tick(wrapper, 'rules');
+    await button(wrapper, 'Connect').trigger('click');
+    await vi.waitFor(() => expect(wrapper.emitted('done')).toHaveLength(1), { timeout: 4000 });
+
+    const late = await sendCommand<{ status: string; error: string | null }>('poll_oauth_flow', { input: { state: first.state } });
+    expect(late).toMatchObject({ status: 'failed', error: 'backend.errors.oauthFlowSuperseded' });
+    expect(await pendingState()).toBeNull();
+    expect(inputs('finish_permission_step')).toEqual([{ accountId: id, state: expect.not.stringMatching(first.state) }]);
   });
 
   it('reports each offer when the provider screen left one out', async () => {
@@ -114,7 +164,7 @@ describe('the "Also connect" step after a restart', () => {
       input: { display_name: 'A', label: null, email: 'again@gmail.test', provider: 'gmail', config: {} },
     });
     const { state } = await sendCommand<{ state: string }>('start_oauth_flow', {
-      input: { account_id: id, provider: 'gmail', purpose: null, purposes: selected, offered: ALL },
+      input: { account_id: id, provider: 'gmail', purpose: null, purposes: selected, offered: ALL, wizard_step: true },
     });
     await useAccountsStore().load();
     const wrapper = mount(AlsoConnectStep, {
@@ -132,6 +182,20 @@ describe('the "Also connect" step after a restart', () => {
       .toEqual(['CalendarConnected', 'Server rulesNot granted']);
     expect(wrapper.find('input[type="checkbox"]').exists()).toBe(false);
     expect(inputs('start_oauth_flow')).toEqual([]);
+    // Only the user's own way out acknowledges it.
+    expect(inputs('finish_permission_step')).toEqual([]);
+    expect(await pendingState()).toMatchObject({ account_id: expect.any(String) });
+  });
+
+  it('acknowledges the recovered consent when the outcome is continued from', async () => {
+    window.history.replaceState({}, '', '/?mockDeclinePermission=rules');
+    const { id, wrapper } = await mountRecovered();
+    await vi.waitFor(() => expect(wrapper.find('.outcome').exists()).toBe(true), { timeout: 4000 });
+    await button(wrapper, 'Continue').trigger('click');
+
+    await vi.waitFor(() => expect(wrapper.emitted('done')).toHaveLength(1));
+    expect(inputs('finish_permission_step')).toEqual([{ accountId: id, state: expect.stringMatching(/^flow-/) }]);
+    expect(await pendingState()).toBeNull();
   });
 
   it('takes a denial as "not now" for everything', async () => {

@@ -60,6 +60,8 @@ const AlsoConnectStep = defineAsyncComponent(() => import('./AlsoConnectStep.vue
 /** The signed-in account that still has optional permissions to offer. */
 const permissionAccountId = ref('');
 const recoveredStep = ref<BackendPendingPermissionStep | null>(null);
+/** The consent the permission step stands for, until the step acknowledges it. */
+let permissionFlow: { accountId: string; state: string } | null = null;
 const receiving = ref(false);
 function finishTransfer() {
   receiving.value = false;
@@ -347,12 +349,26 @@ function completeConnectionStep() {
   step.value = isAccountSetup.value ? 4 : 3;
 }
 
-// Leaving the step, by any route, consumes a recorded consent.
-watch(() => (step.value === 5 ? permissionAccountId.value : ''), (_, left) => {
-  if (!left) return;
+function trackPermissionFlow(state: string) {
+  permissionFlow = { accountId: permissionAccountId.value, state };
+}
+
+function permissionStepDone() {
+  permissionFlow = null;
   recoveredStep.value = null;
-  if (commandsAvailable) void Promise.resolve(backendFinishPermissionStep(left)).catch(() => undefined);
-});
+  completeConnectionStep();
+}
+
+/** The step was left some other way than its own buttons: acknowledge, best effort. */
+function abandonPermissionStep() {
+  const flow = permissionFlow;
+  permissionFlow = null;
+  recoveredStep.value = null;
+  if (flow && commandsAvailable) {
+    void Promise.resolve(backendFinishPermissionStep(flow.accountId, flow.state)).catch(() => undefined);
+  }
+}
+onBeforeUnmount(abandonPermissionStep);
 
 /** The optional consent outlived the process: return to it, not to the start. */
 async function recoverPermissionStep(): Promise<boolean> {
@@ -360,7 +376,12 @@ async function recoverPermissionStep(): Promise<boolean> {
   if (!pending) return false;
   await accounts.load();
   const account = accounts.accounts.find((entry) => entry.id === pending.account_id);
-  if (!account) return false;
+  if (!account) {
+    // Its account is gone; the record would otherwise reopen the wizard at every start.
+    await backendFinishPermissionStep(pending.account_id, pending.state).catch(() => undefined);
+    return false;
+  }
+  permissionFlow = { accountId: pending.account_id, state: pending.state };
   accounts.setActiveAccount(account.id);
   email.value = account.email;
   providerOverride.value = account.provider === 'outlook' ? 'outlook' : 'gmail';
@@ -415,6 +436,7 @@ function stepBack() {
     password.value = '';
   }
   pendingReceiveOnly.value = null;
+  abandonPermissionStep();
   permissionAccountId.value = '';
   step.value = 1;
 }
@@ -698,12 +720,11 @@ async function resumeOAuthFlow(flow: BackendOpenOauthFlow) {
 
 onMounted(async () => {
   if (!commandsAvailable || !wizardVisible.value) return;
-  if (!settings.onboardingComplete) {
-    try {
-      if (await recoverPermissionStep()) return;
-    } catch {
-      // Nothing recoverable; an open sign-in may still be.
-    }
+  // Also in account setup: a consent outlives the first run.
+  try {
+    if (await recoverPermissionStep()) return;
+  } catch {
+    // Nothing recoverable; an open sign-in may still be.
   }
   try {
     // An optional consent is no sign-in to resume.
@@ -1077,7 +1098,7 @@ function finish() {
 
             <div v-else-if="step === 5" key="permissions" class="panel">
               <h2 tabindex="-1">{{ $t('onboarding.steps.permissions') }}</h2>
-              <AlsoConnectStep :account-id="permissionAccountId" :recovered="recoveredStep" @done="completeConnectionStep" />
+              <AlsoConnectStep :account-id="permissionAccountId" :recovered="recoveredStep" @flow="trackPermissionFlow" @done="permissionStepDone" />
             </div>
 
             <div v-else-if="step === 3" key="preferences" class="panel preferences-panel">

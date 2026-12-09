@@ -1,5 +1,5 @@
 import { useI18n } from 'vue-i18n';
-import { backendDismissPermissionHint, type BackendPendingPermissionStep } from '@/services/backend';
+import { backendDismissPermissionHint, backendFinishPermissionStep, type BackendPendingPermissionStep } from '@/services/backend';
 import { useAccountsStore } from '@/stores/accounts';
 import { useInvitesStore } from '@/stores/invites';
 import { backendErrorKey } from '@/utils/backendErrors';
@@ -60,11 +60,15 @@ export function usePermissionGrant() {
    * One consent for all offers. Returns what the user left out on the provider's
    * page. `wizard`: everything the setup step showed, ticked or not.
    */
-  function grant(accountId: string, offers: PermissionOffer[], wizard?: { offered: PermissionOffer[] }) {
+  function grant(
+    accountId: string,
+    offers: PermissionOffer[],
+    wizard?: { offered: PermissionOffer[]; onStarted?: (state: string) => void },
+  ) {
     const asked = purposesOf(offers);
     const offered = wizard && purposesOf(wizard.offered);
     return settle(accountId, asked, offered ?? asked, () =>
-      accounts.startReauth(accountId, asked, offered && { offered }));
+      accounts.startReauth(accountId, asked, wizard && { offered: offered ?? asked, onStarted: wizard.onStarted }));
   }
 
   /** `grant`, for a consent another process started. */
@@ -73,5 +77,8 @@ export function usePermissionGrant() {
       () => accounts.awaitOAuthFlow(pending.state));
   }
 
-  return { offerTitle, dismiss, grant, resume };
+  /** Acknowledge one wizard flow's recorded consent; a retry's newer one stays. */
+  const finish = (accountId: string, state: string) => backendFinishPermissionStep(accountId, state);
+
+  return { offerTitle, dismiss, grant, resume, finish };
 }

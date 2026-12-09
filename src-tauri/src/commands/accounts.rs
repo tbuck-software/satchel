@@ -449,6 +449,7 @@ impl From<AccountError> for CommandError {
             AccountError::OAuthRefreshTokenMissing => {
                 Self::new("backend.errors.oauthRefreshTokenMissing")
             }
+            AccountError::OAuthFlowSuperseded => Self::new("backend.errors.oauthFlowSuperseded"),
             AccountError::OAuthIdentityMismatch => {
                 Self::new("backend.errors.oauthIdentityMismatch")
             }

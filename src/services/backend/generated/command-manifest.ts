@@ -1161,6 +1161,12 @@ export default {
                     "shape": {
                         "kind": "value"
                     }
+                },
+                "state": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
                 }
             }
         },

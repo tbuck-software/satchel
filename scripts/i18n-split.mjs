@@ -150,6 +150,9 @@ export const LAZY_COMMAND_KEYS = {
     'availabilityTimeZoneInvalid', 'availabilityWorkingHoursInvalid'),
   ...owned('src/stores/sweepRules.ts', 'senderSweepActionInvalid', 'senderSweepFolderInvalid',
     'senderSweepRuleNotFound', 'senderSweepTrashNeedsAge'),
+  // A consent that adds access; the plain sign-in (banner, transfer) never raises it.
+  ...owned([...settings('PermissionHint', 'ApiServerRules', 'GoogleConnections'), 'src/components/onboarding/AlsoConnectStep.vue',
+    'src/views/CalendarView.vue', 'src/stores/contactCards.ts'], 'oauthRefreshTokenMissing'),
   ...owned(settings('AccountTransfer'), 'accountTransfer', 'transferSignIn'),
   ...owned(settings('DiagnosticsPane'), 'logsFolderUnavailable'),
   ...owned(settings('InlineImageBackfill'), 'inlineBackfillAlreadyRunning'),

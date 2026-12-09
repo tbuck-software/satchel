@@ -21,6 +21,7 @@ import { useConnectionStore } from '@/stores/connection';
 import { useOutboxStore } from '@/stores/outbox';
 import { useMailSync } from '@/composables/useMailSync';
 import { formatListTime } from '@/utils/listTime';
+import { offersToHint } from '@/utils/permissionOffers';
 
 const props = defineProps<{ open: boolean }>();
 const emit = defineEmits<{ close: []; review: [] }>();
@@ -32,6 +33,7 @@ const { syncing, syncMail } = useMailSync();
 const content = ref<HTMLElement | null>(null);
 
 const reauthNeeded = computed(() => Boolean(accounts.credentialLock) || accounts.accountsWithAuthError.length > 0);
+const hasPermissionHint = computed(() => accounts.accounts.some((account) => offersToHint(account).length > 0));
 const failureCount = computed(() => outbox.attentionCount);
 const lastSynced = computed(() => {
   if (!connection.online) return t('app.sync.status.offline');
@@ -64,7 +66,7 @@ watch(() => props.open, async (open) => {
         </div>
         <div class="status-sheet__notices">
           <AccountReauthBanner v-if="reauthNeeded" variant="card" />
-          <PermissionHint v-else />
+          <PermissionHint v-else-if="hasPermissionHint" />
           <ConnectionBanner variant="card" :host="false" />
           <AppBanner
             v-if="failureCount > 0"

@@ -319,8 +319,9 @@ export async function backendPendingPermissionStep(): Promise<BackendPendingPerm
 }
 
 
-export async function backendFinishPermissionStep(accountId: string): Promise<void> {
-  return invoke('finish_permission_step', { accountId });
+/** Acknowledge exactly this flow's step; a newer attempt's step stays. */
+export async function backendFinishPermissionStep(accountId: string, state: string): Promise<void> {
+  return invoke('finish_permission_step', { accountId, state });
 }
 
 

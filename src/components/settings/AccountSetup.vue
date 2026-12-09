@@ -15,6 +15,7 @@ import type { Account } from '@/types/mail';
 import { providerLabel, syncErrorText, syncProgressLabel, syncStatusLabel } from './accountStatus';
 import AccountDetail from './AccountDetail.vue';
 import PermissionHint from './PermissionHint.vue';
+import { offersToHint } from '@/utils/permissionOffers';
 import AccountAvatar from '@/components/common/AccountAvatar.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import ModalShell from '@/components/ui/ModalShell.vue';
@@ -49,6 +50,7 @@ onMounted(() => {
 });
 
 const emailAccounts = computed(() => accounts.emailAccounts);
+const hasPermissionHint = computed(() => emailAccounts.value.some((account) => offersToHint(account).length > 0));
 const firstLoadError = computed(() => emailAccounts.value.length === 0 ? connection.backendErrorFor('accounts') : null);
 const retrying = ref(false);
 
@@ -124,7 +126,7 @@ function statusOf(account: Account): { tone: Tone; text: string } {
     />
 
     <section v-else class="accounts__section">
-      <PermissionHint all />
+      <PermissionHint v-if="hasPermissionHint" all />
       <SectionHeading :label="$t('settings.accounts.mailAccounts')" :count="emailAccounts.length" />
       <ul class="accounts__list" role="list">
         <li v-for="account in emailAccounts" :key="account.id" class="accounts__item">

@@ -1551,6 +1551,10 @@ const googleRulesScope = 'https://www.googleapis.com/auth/gmail.settings.basic';
 const outlookRulesScope = 'https://graph.microsoft.com/MailboxSettings.ReadWrite';
 const oauthScopes = new Map<string, string[]>();
 const oauthFlows = new Map<string, { accountId: string; scopes: string[]; offered: string[] }>();
+/** Flows a newer attempt for the same account replaced. */
+const supersededFlows = new Set<string>();
+/** The setup wizard's optional consents, kept until acknowledged (`finish_permission_step`). */
+const permissionSteps = new Map<string, { state: string; account_id: string; selected: string[]; offered: string[] }>();
 const dismissedPermissions = new Map<string, string[]>();
 const googleContactsReadScope = 'https://www.googleapis.com/auth/contacts.readonly';
 const googlePurposeScopes: Record<string, string[]> = {
@@ -1976,6 +1980,7 @@ const handlers: Record<string, Handler> = {
   start_oauth_flow: (payload) => {
     const input = payload.input as {
       account_id: string; purpose?: string | null; purposes?: string[] | null; offered?: string[] | null;
+      wizard_step?: boolean | null;
     };
     const scopes = [...(oauthScopes.get(input.account_id) ?? defaultScopes(input.account_id))];
     const outlook = accounts.find((account) => account.id === input.account_id)?.provider === 'outlook';
@@ -1995,7 +2000,16 @@ const handlers: Record<string, Handler> = {
     }
     const state = `flow-${oauthFlows.size + 1}`;
     const offered = set.length ? [...new Set([...(input.offered ?? []), ...set])] : [];
+    // A newer attempt replaces the open ones of its account, and their wizard step.
+    for (const [older, flow] of oauthFlows) {
+      if (flow.accountId !== input.account_id) continue;
+      supersededFlows.add(older);
+      permissionSteps.delete(older);
+    }
     oauthFlows.set(state, { accountId: input.account_id, scopes, offered });
+    if (input.wizard_step && set.length) {
+      permissionSteps.set(state, { state, account_id: input.account_id, selected: [...set], offered });
+    }
     return { state, authorization_url: 'https://accounts.google.com/o/oauth2/v2/auth',
       expires_at: new Date(Date.now() + 900_000).toISOString(), browser_opened: true, browser_error: null };
   },
@@ -2003,6 +2017,9 @@ const handlers: Record<string, Handler> = {
     const input = payload.input as { state: string };
     const flow = oauthFlows.get(input.state);
     if (!flow) return { status: 'failed', result: null, error: 'backend.errors.oauthFlowNotFound' };
+    if (supersededFlows.has(input.state)) {
+      return { status: 'failed', result: null, error: 'backend.errors.oauthFlowSuperseded' };
+    }
     oauthScopes.set(flow.accountId, flow.scopes);
     const provider = accounts.find((account) => account.id === flow.accountId)?.provider;
     const needed = provider === 'outlook' ? outlookPurposeScopes : googlePurposeScopes;
@@ -2133,8 +2150,11 @@ const handlers: Record<string, Handler> = {
   },
   // The mock completes a flow on its first poll, so none is ever left open.
   list_open_oauth_flows: () => [],
-  pending_permission_step: () => null,
-  finish_permission_step: () => {},
+  pending_permission_step: () => [...permissionSteps.values()].at(-1) ?? null,
+  finish_permission_step: (payload) => {
+    const step = permissionSteps.get(String(payload.state));
+    if (step && step.account_id === payload.accountId) permissionSteps.delete(step.state);
+  },
   discover_account: ({ input }) => {
     const { email } = input as { email: string };
     const domain = email.split('@')[1] ?? '';

@@ -17,10 +17,14 @@ const props = defineProps<{
   /** A consent from before a restart: show its outcome instead of asking again. */
   recovered?: RecoveredConsent | null;
 }>();
-const emit = defineEmits<{ done: [] }>();
+const emit = defineEmits<{
+  /** The consent the step now stands for: the wizard acknowledges it if it is closed some other way. */
+  flow: [state: string];
+  done: [];
+}>();
 const { t } = useI18n();
 const accounts = useAccountsStore();
-const { offerTitle, dismiss, grant, resume } = usePermissionGrant();
+const { offerTitle, dismiss, grant, resume, finish } = usePermissionGrant();
 
 const account = accounts.accounts.find((entry) => entry.id === props.accountId);
 // Fixed when the step opens: the list must not change under the checkboxes.
@@ -42,6 +46,34 @@ const declined = ref<PermissionOffer[] | null>(null);
 let left = false;
 onBeforeUnmount(() => { left = true; });
 
+/** The newest consent started or recovered here; the one to acknowledge on the way out. */
+let flowState = props.recovered?.state ?? '';
+function track(state: string) {
+  flowState = state;
+  emit('flow', state);
+}
+const leaving = ref(false);
+/** Acknowledging failed once; the next press goes on regardless, the step reappears next start. */
+const leaveFailed = ref(false);
+
+/** Acknowledge the recorded consent, and only then go on. */
+async function leave() {
+  if (leaving.value) return;
+  if (flowState && !leaveFailed.value) {
+    leaving.value = true;
+    try {
+      await finish(props.accountId, flowState);
+    } catch (cause) {
+      error.value = backendErrorLabel(cause);
+      leaveFailed.value = true;
+      return;
+    } finally {
+      leaving.value = false;
+    }
+  }
+  if (!left) emit('done');
+}
+
 function tick(id: PermissionOffer['id'], value: boolean) {
   ticked.value = value ? [...ticked.value, id] : ticked.value.filter((entry) => entry !== id);
 }
@@ -52,7 +84,7 @@ async function settle(consent: () => Promise<PermissionOffer[]>) {
   try {
     const missing = await consent();
     if (left) return;
-    if (missing.length === 0) emit('done');
+    if (missing.length === 0) await leave();
     else declined.value = missing;
   } catch (cause) {
     error.value = backendErrorLabel(cause);
@@ -64,7 +96,7 @@ async function settle(consent: () => Promise<PermissionOffer[]>) {
 function connect() {
   if (busy.value || chosen.value.length === 0) return;
   const asked = chosen.value;
-  void settle(() => grant(props.accountId, asked, { offered: offers }));
+  void settle(() => grant(props.accountId, asked, { offered: offers, onStarted: track }));
 }
 
 onMounted(() => {
@@ -75,14 +107,14 @@ onMounted(() => {
 
 async function skip() {
   if (skipFailed.value) {
-    emit('done');
+    await leave();
     return;
   }
   if (skipping.value) return;
   skipping.value = true;
   try {
     await dismiss(props.accountId, offers);
-    emit('done');
+    await leave();
   } catch (cause) {
     error.value = backendErrorLabel(cause);
     skipFailed.value = true;
@@ -110,8 +142,9 @@ const outcome = computed(() => chosen.value.map((offer) => {
         </li>
       </ul>
       <p class="copy">{{ t('permissions.step.later') }}</p>
+      <p v-if="error" class="error" role="alert">{{ error }}</p>
       <div class="actions">
-        <AppButton variant="primary" size="sm" @click="emit('done')">{{ t('permissions.step.continue') }}</AppButton>
+        <AppButton variant="primary" size="sm" :disabled="leaving" @click="void leave()">{{ t('permissions.step.continue') }}</AppButton>
       </div>
     </template>
 
@@ -130,8 +163,8 @@ const outcome = computed(() => chosen.value.map((offer) => {
       <p v-if="busy" class="copy" role="status">{{ t('permissions.step.waiting') }}</p>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <div class="actions">
-        <AppButton variant="ghost" size="sm" :disabled="skipping" @click="void skip()">
-          {{ skipFailed ? t('permissions.step.continue') : t('permissions.step.skip') }}
+        <AppButton variant="ghost" size="sm" :disabled="skipping || leaving" @click="void skip()">
+          {{ skipFailed || leaveFailed ? t('permissions.step.continue') : t('permissions.step.skip') }}
         </AppButton>
         <AppButton variant="primary" size="sm" :disabled="busy || chosen.length === 0" @click="connect">
           {{ t('permissions.step.connect') }}

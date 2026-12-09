@@ -294,7 +294,7 @@ export const useAccountsStore = defineStore('accounts', () => {
   async function startReauth(
     accountId: string,
     purpose?: OAuthPurpose | OAuthPurpose[],
-    wizard?: { offered: OAuthPurpose[] },
+    wizard?: { offered: OAuthPurpose[]; onStarted?: (state: string) => void },
   ) {
     const account = accounts.value.find((a) => a.id === accountId);
     if (!account) return;
@@ -307,6 +307,7 @@ export const useAccountsStore = defineStore('accounts', () => {
       ...(typeof purpose === 'string' ? { purpose } : { purposes: purpose }),
       ...(wizard && { offered: wizard.offered, wizardStep: true }),
     });
+    wizard?.onStarted?.(flow.state);
     // A phone has no desktop session for the Rust opener; open it from the shell.
     if (!flow.browser_opened) {
       const { openOAuthAuthorizationUrl } = await import('@/utils/mobileOAuth');

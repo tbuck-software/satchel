@@ -235,6 +235,8 @@ pub enum AccountError {
     OAuthIdentityMismatch,
     #[error("the provider returned no refresh token for this consent")]
     OAuthRefreshTokenMissing,
+    #[error("a later authorization for this account replaced this one")]
+    OAuthFlowSuperseded,
     #[error("an IMAP account cannot be replaced by OAuth")]
     OAuthImapConflict,
     #[error("oauth account configuration is invalid")]
@@ -1180,6 +1182,12 @@ impl<'a> AccountRepository<'a> {
 
         wait_for_credentials().await?;
         let mut transaction = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        // A later attempt for this account may have replaced this one meanwhile.
+        if let Some(state) = state {
+            if !super::oauth::flow_is_open(&mut transaction, state, session_account_id).await? {
+                return Err(AccountError::OAuthFlowSuperseded);
+            }
+        }
         let session_account =
             load_stored_oauth_account_in_transaction(&mut transaction, session_account_id)
                 .await?
