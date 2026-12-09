@@ -115,6 +115,66 @@ where
         .await
 }
 
+/// Inline images without a local copy: how many, and their size in bytes.
+/// `decrypted_pattern` is a `LIKE` pattern of ids to leave out.
+pub async fn missing_inline_images<'e, E>(
+    executor: E,
+    decrypted_pattern: &str,
+) -> Result<(i64, i64), sqlx::Error>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
+    sqlx::query_as(
+        "SELECT COUNT(*), COALESCE(SUM(COALESCE(size, 0)), 0)
+         FROM attachments
+         WHERE is_inline = 1 AND cached_path IS NULL AND content_type LIKE 'image/%'
+           AND id NOT LIKE ?",
+    )
+    .bind(decrypted_pattern)
+    .fetch_one(executor)
+    .await
+}
+
+pub async fn cached_inline_images<'e, E>(
+    executor: E,
+    decrypted_pattern: &str,
+) -> Result<i64, sqlx::Error>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM attachments
+         WHERE is_inline = 1 AND cached_path IS NOT NULL AND content_type LIKE 'image/%'
+           AND id NOT LIKE ?",
+    )
+    .bind(decrypted_pattern)
+    .fetch_one(executor)
+    .await
+}
+
+/// Ids of inline images to fetch, newest message first.
+pub async fn inline_backfill_queue<'e, E>(
+    executor: E,
+    decrypted_pattern: &str,
+) -> Result<Vec<String>, sqlx::Error>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
+    sqlx::query_scalar(
+        "SELECT a.id
+         FROM attachments a
+         JOIN messages m ON m.id = a.message_id
+         WHERE a.is_inline = 1
+           AND a.cached_path IS NULL
+           AND a.content_type LIKE 'image/%'
+           AND a.id NOT LIKE ?
+         ORDER BY m.date DESC",
+    )
+    .bind(decrypted_pattern)
+    .fetch_all(executor)
+    .await
+}
+
 /// Final filename and type after a fetch.
 pub async fn set_name_and_type(
     conn: &mut SqliteConnection,

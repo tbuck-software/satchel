@@ -1081,6 +1081,70 @@ where
     .await
 }
 
+/// Subject of the account's message, `None` when missing or without one.
+pub async fn subject_in_account<'e, E>(
+    executor: E,
+    message_id: Option<&str>,
+    account_id: &str,
+) -> Result<Option<String>, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = Sqlite>,
+{
+    let subject: Option<Option<String>> =
+        sqlx::query_scalar("SELECT subject FROM messages WHERE id = ? AND account_id = ?")
+            .bind(message_id)
+            .bind(account_id)
+            .fetch_optional(executor)
+            .await?;
+    Ok(subject.flatten())
+}
+
+/// Subject of the thread, `None` when missing or without one.
+pub async fn thread_subject<'e, E>(
+    executor: E,
+    thread_id: &str,
+) -> Result<Option<String>, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = Sqlite>,
+{
+    let subject: Option<Option<String>> =
+        sqlx::query_scalar("SELECT subject FROM threads WHERE id = ?")
+            .bind(thread_id)
+            .fetch_optional(executor)
+            .await?;
+    Ok(subject.flatten())
+}
+
+/// Subject of the newest message a provider reference names. A `None` folder
+/// or UIDVALIDITY matches any.
+pub async fn subject_by_remote_ref<'e, E>(
+    executor: E,
+    account_id: &str,
+    remote_id: &str,
+    source_folder: Option<&str>,
+    source_uidvalidity: Option<u32>,
+) -> Result<Option<String>, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = Sqlite>,
+{
+    let subject: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT m.subject FROM messages m LEFT JOIN folders f ON f.id = m.folder_id AND f.account_id = m.account_id
+         WHERE m.account_id = ? AND m.remote_id = ?
+           AND (? IS NULL OR COALESCE(f.remote_id, f.full_path) = ?)
+           AND (? IS NULL OR m.remote_uidvalidity = ?)
+         ORDER BY m.date DESC LIMIT 1",
+    )
+    .bind(account_id)
+    .bind(remote_id)
+    .bind(source_folder)
+    .bind(source_folder)
+    .bind(source_uidvalidity)
+    .bind(source_uidvalidity)
+    .fetch_optional(executor)
+    .await?;
+    Ok(subject.flatten())
+}
+
 #[cfg(test)]
 mod tests {
     use super::search_pred::{like_pattern, parse_search_date, parse_search_size};

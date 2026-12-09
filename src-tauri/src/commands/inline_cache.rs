@@ -161,44 +161,20 @@ pub fn stop_inline_image_backfill() {
 
 /// Inline images without a local copy: how many, and their size in bytes.
 async fn missing_inline_images(pool: &SqlitePool) -> Result<(i64, i64), sqlx::Error> {
-    sqlx::query_as(
-        "SELECT COUNT(*), COALESCE(SUM(COALESCE(size, 0)), 0)
-         FROM attachments
-         WHERE is_inline = 1 AND cached_path IS NULL AND content_type LIKE 'image/%'
-           AND id NOT LIKE ?",
-    )
-    .bind(decrypted::attachment_id_pattern())
-    .fetch_one(pool)
-    .await
+    satchel_core::db::attachments::missing_inline_images(pool, &decrypted::attachment_id_pattern())
+        .await
 }
 
 async fn cached_inline_images(pool: &SqlitePool) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT COUNT(*) FROM attachments
-         WHERE is_inline = 1 AND cached_path IS NOT NULL AND content_type LIKE 'image/%'
-           AND id NOT LIKE ?",
-    )
-    .bind(decrypted::attachment_id_pattern())
-    .fetch_one(pool)
-    .await
+    satchel_core::db::attachments::cached_inline_images(pool, &decrypted::attachment_id_pattern())
+        .await
 }
 
 /// The images a run fetches. Newest first: the mail most likely to be opened
 /// next heals first.
 async fn backfill_queue(pool: &SqlitePool) -> Result<Vec<String>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT a.id
-         FROM attachments a
-         JOIN messages m ON m.id = a.message_id
-         WHERE a.is_inline = 1
-           AND a.cached_path IS NULL
-           AND a.content_type LIKE 'image/%'
-           AND a.id NOT LIKE ?
-         ORDER BY m.date DESC",
-    )
-    .bind(decrypted::attachment_id_pattern())
-    .fetch_all(pool)
-    .await
+    satchel_core::db::attachments::inline_backfill_queue(pool, &decrypted::attachment_id_pattern())
+        .await
 }
 
 async fn run_backfill(app: &AppHandle, pool: &SqlitePool) {

@@ -135,13 +135,11 @@ pub(crate) async fn mobile_reply_target(
             .await
             .map_err(failed)?;
     if !chat {
-        let verified: Option<String> =
-            sqlx::query_scalar("SELECT id FROM messages WHERE id = ? AND thread_id = ?")
-                .bind(message_id)
-                .bind(thread_id)
-                .fetch_optional(&mut *conn)
-                .await
-                .map_err(failed)?;
+        let verified = satchel_core::db::reply_context::message_id_in_thread(
+            &mut *conn, message_id, thread_id,
+        )
+        .await
+        .map_err(failed)?;
         return Ok(NotificationTarget {
             thread_id: thread_id.into(),
             message_id: verified,
@@ -150,19 +148,14 @@ pub(crate) async fn mobile_reply_target(
     }
     let text = text.trim();
     // An unacknowledged response is delivered again: keep the text once.
-    let kept: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM chat_reply_drafts WHERE thread_id = ? AND body = ?)",
-    )
-    .bind(thread_id)
-    .bind(text)
-    .fetch_one(&mut *conn)
-    .await
-    .map_err(failed)?;
+    let kept = satchel_core::db::chats::reply_draft_kept(&mut conn, thread_id, text)
+        .await
+        .map_err(failed)?;
     if !text.is_empty() && !kept {
-        let account_id: String = sqlx::query_scalar("SELECT account_id FROM threads WHERE id = ?")
-            .bind(thread_id)
-            .fetch_one(&mut *conn)
+        let account_id = satchel_core::db::reply_context::thread_account(&mut *conn, thread_id)
             .await
+            .map_err(failed)?
+            .ok_or(sqlx::Error::RowNotFound)
             .map_err(failed)?;
         satchel_core::db::chats::keep_reply_draft(
             &mut conn,

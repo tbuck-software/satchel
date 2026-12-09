@@ -260,3 +260,19 @@ where
         .fetch_optional(executor)
         .await
 }
+
+/// `message_id` when that message is in the thread.
+pub async fn message_id_in_thread<'e, E>(
+    executor: E,
+    message_id: Option<&str>,
+    thread_id: &str,
+) -> Result<Option<String>, sqlx::Error>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
+    sqlx::query_scalar("SELECT id FROM messages WHERE id = ? AND thread_id = ?")
+        .bind(message_id)
+        .bind(thread_id)
+        .fetch_optional(executor)
+        .await
+}

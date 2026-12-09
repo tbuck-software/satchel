@@ -252,6 +252,21 @@ pub async fn keep_reply_draft(
     Ok(())
 }
 
+/// Whether this exact text is already kept for the thread.
+pub async fn reply_draft_kept(
+    conn: &mut sqlx::SqliteConnection,
+    thread_id: &str,
+    body: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM chat_reply_drafts WHERE thread_id = ? AND body = ?)",
+    )
+    .bind(thread_id)
+    .bind(body)
+    .fetch_one(conn)
+    .await
+}
+
 /// Kept replies of `chat`, oldest first. A one-to-one chat also gets those
 /// whose thread is gone but whose person it is.
 pub async fn reply_drafts(
