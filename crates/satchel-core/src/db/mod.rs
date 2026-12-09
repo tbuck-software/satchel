@@ -16,6 +16,8 @@ pub mod contact_groups;
 pub mod contacts;
 pub mod content_eviction;
 pub mod data_repairs;
+pub mod desktop_push_links;
+pub mod diagnostics;
 pub mod folders;
 pub mod followups;
 pub mod known_senders;

@@ -1,5 +1,8 @@
+use satchel_core::db::diagnostics::{
+    self as store, AccountStatusRow, OutboxEntryRow, QueueEntryRow, StatusCountRow, SyncLeaseRow,
+};
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, SqlitePool};
+use sqlx::SqlitePool;
 
 use crate::commands::error::CommandResult;
 
@@ -121,7 +124,7 @@ const RECENT_LIMIT: i64 = 20;
 /// Enough rows to cover a morning of mail without turning the pane into a log.
 const OUTBOX_RECENT_LIMIT: i64 = 30;
 
-#[derive(Debug, Clone, Serialize, FromRow)]
+#[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(
     feature = "ipc-types",
@@ -140,14 +143,6 @@ pub struct DiagnosticsAccountDto {
     pub last_oauth_error_at: Option<String>,
 }
 
-#[derive(Debug, FromRow)]
-struct StatusCountRow {
-    status: String,
-    entries: i64,
-    total_retries: i64,
-    max_retries: i64,
-}
-
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(
@@ -161,6 +156,23 @@ pub struct DiagnosticsStatusCountDto {
     pub max_retries: u64,
 }
 
+impl From<AccountStatusRow> for DiagnosticsAccountDto {
+    fn from(row: AccountStatusRow) -> Self {
+        Self {
+            id: row.id,
+            email: row.email,
+            display_name: row.display_name,
+            provider: row.provider,
+            sync_status: row.sync_status,
+            last_sync_at: row.last_sync_at,
+            last_sync_error: row.last_sync_error,
+            last_sync_error_at: row.last_sync_error_at,
+            last_oauth_error: row.last_oauth_error,
+            last_oauth_error_at: row.last_oauth_error_at,
+        }
+    }
+}
+
 impl From<StatusCountRow> for DiagnosticsStatusCountDto {
     fn from(row: StatusCountRow) -> Self {
         Self {
@@ -170,18 +182,6 @@ impl From<StatusCountRow> for DiagnosticsStatusCountDto {
             max_retries: row.max_retries.max(0) as u64,
         }
     }
-}
-
-#[derive(Debug, FromRow)]
-struct QueueEntryRow {
-    id: String,
-    account_id: String,
-    action_type: String,
-    status: String,
-    error: Option<String>,
-    attempts: i64,
-    next_due: Option<String>,
-    updated_at: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -276,20 +276,6 @@ pub struct DiagnosticsOutboxReasonCountDto {
     pub entries: u64,
 }
 
-#[derive(Debug, FromRow)]
-struct OutboxEntryRow {
-    message_id: String,
-    state: String,
-    created_at: String,
-    delivered_at: Option<String>,
-    last_error: Option<String>,
-    subject: Option<String>,
-    from_name: Option<String>,
-    from_address: Option<String>,
-    date: Option<String>,
-    account_id: Option<String>,
-}
-
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(
@@ -356,16 +342,6 @@ pub struct DiagnosticsNotificationOutboxDto {
     pub recent: Vec<DiagnosticsOutboxEntryDto>,
 }
 
-#[derive(Debug, FromRow)]
-struct SyncLeaseRow {
-    account_id: String,
-    email: Option<String>,
-    owner_token: String,
-    lease_expires_at: String,
-    updated_at: String,
-    expired: i64,
-}
-
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
 #[cfg_attr(
@@ -411,29 +387,11 @@ pub struct DiagnosticsOverviewDto {
     pub rate_limits: Vec<DiagnosticsRateLimitDto>,
 }
 
-const STATUS_COUNT_SQL: &str = "SELECT COALESCE(status, 'pending') AS status,
-        COUNT(1) AS entries,
-        COALESCE(SUM(retry_count), 0) AS total_retries,
-        COALESCE(MAX(retry_count), 0) AS max_retries
- FROM sync_queue";
-
-const QUEUE_ENTRY_SQL: &str = "SELECT id, account_id, action_type,
-        COALESCE(status, 'pending') AS status,
-        last_error AS error,
-        COALESCE(retry_count, 0) AS attempts,
-        next_retry_at AS next_due,
-        updated_at
- FROM sync_queue";
-
 async fn status_counts(
     pool: &SqlitePool,
     notifications: bool,
 ) -> Result<Vec<StatusCountRow>, String> {
-    let matcher = if notifications { "LIKE" } else { "NOT LIKE" };
-    let sql = format!("{STATUS_COUNT_SQL} WHERE id {matcher} ? GROUP BY 1 ORDER BY 1");
-    sqlx::query_as::<_, StatusCountRow>(&sql)
-        .bind(NOTIFICATION_ID_PREFIX)
-        .fetch_all(pool)
+    store::status_counts(pool, NOTIFICATION_ID_PREFIX, notifications)
         .await
         .map_err(|err| err.to_string())
 }
@@ -442,19 +400,9 @@ async fn status_counts(
 async fn rate_limits(pool: &SqlitePool) -> Result<Vec<DiagnosticsRateLimitDto>, String> {
     use crate::sync::rate_limit_state::{GMAIL_BLOCK_STREAK_PREFIX, GMAIL_BLOCK_UNTIL_PREFIX};
 
-    let rows: Vec<(String, String, String, String, Option<String>)> = sqlx::query_as(
-        "SELECT a.id, a.email, until.value, until.updated_at, streak.value
-         FROM accounts a
-         JOIN app_settings until ON until.key = ? || a.id
-         LEFT JOIN app_settings streak ON streak.key = ? || a.id
-         WHERE a.provider = 'gmail' AND julianday(until.value) > julianday('now')
-         ORDER BY a.email, a.id",
-    )
-    .bind(GMAIL_BLOCK_UNTIL_PREFIX)
-    .bind(GMAIL_BLOCK_STREAK_PREFIX)
-    .fetch_all(pool)
-    .await
-    .map_err(|err| err.to_string())?;
+    let rows = store::gmail_rate_limits(pool, GMAIL_BLOCK_UNTIL_PREFIX, GMAIL_BLOCK_STREAK_PREFIX)
+        .await
+        .map_err(|err| err.to_string())?;
 
     Ok(rows
         .into_iter()
@@ -473,38 +421,20 @@ async fn rate_limits(pool: &SqlitePool) -> Result<Vec<DiagnosticsRateLimitDto>, 
         .collect())
 }
 
-/// Rows from the last day, grouped on the reason code in front of the colon.
-/// A `not_bundled_fallback` on a delivered row counts too: the banner was
-/// shown, but a click on it did nothing, which reads the same from outside.
-const OUTBOX_REASON_SQL: &str = "SELECT
-        TRIM(CASE WHEN INSTR(last_error, ':') > 0
-                  THEN SUBSTR(last_error, 1, INSTR(last_error, ':') - 1)
-                  ELSE last_error END) AS reason,
-        COUNT(1) AS entries
- FROM notification_outbox
- WHERE last_error IS NOT NULL AND TRIM(last_error) <> ''
-   AND julianday(COALESCE(delivered_at, created_at)) >= julianday('now', '-1 day')
- GROUP BY 1
- ORDER BY 2 DESC, 1";
-
 async fn notification_outbox(
     pool: &SqlitePool,
 ) -> Result<DiagnosticsNotificationOutboxDto, String> {
-    let by_state = sqlx::query_as::<_, (String, i64)>(
-        "SELECT state, COUNT(1) FROM notification_outbox GROUP BY 1 ORDER BY 1",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|err| err.to_string())?
-    .into_iter()
-    .map(|(state, entries)| DiagnosticsOutboxStateCountDto {
-        state,
-        entries: entries.max(0) as u64,
-    })
-    .collect();
+    let by_state = store::outbox_counts_by_state(pool)
+        .await
+        .map_err(|err| err.to_string())?
+        .into_iter()
+        .map(|(state, entries)| DiagnosticsOutboxStateCountDto {
+            state,
+            entries: entries.max(0) as u64,
+        })
+        .collect();
 
-    let reasons_24h = sqlx::query_as::<_, (String, i64)>(OUTBOX_REASON_SQL)
-        .fetch_all(pool)
+    let reasons_24h = store::outbox_reasons_last_day(pool)
         .await
         .map_err(|err| err.to_string())?
         .into_iter()
@@ -514,23 +444,12 @@ async fn notification_outbox(
         })
         .collect();
 
-    // LEFT JOIN: `filter_message_gone` rows have no message any more, and the
-    // FK cascade may or may not have caught up.
-    let recent = sqlx::query_as::<_, OutboxEntryRow>(
-        "SELECT o.message_id, o.state, o.created_at, o.delivered_at, o.last_error,
-                m.subject, m.from_name, m.from_address, m.date, m.account_id
-         FROM notification_outbox o
-         LEFT JOIN messages m ON m.id = o.message_id
-         ORDER BY COALESCE(o.delivered_at, o.created_at) DESC, o.message_id DESC
-         LIMIT ?",
-    )
-    .bind(OUTBOX_RECENT_LIMIT)
-    .fetch_all(pool)
-    .await
-    .map_err(|err| err.to_string())?
-    .into_iter()
-    .map(Into::into)
-    .collect();
+    let recent = store::recent_outbox(pool, OUTBOX_RECENT_LIMIT)
+        .await
+        .map_err(|err| err.to_string())?
+        .into_iter()
+        .map(Into::into)
+        .collect();
 
     Ok(DiagnosticsNotificationOutboxDto {
         by_state,
@@ -540,21 +459,12 @@ async fn notification_outbox(
 }
 
 async fn sync_leases(pool: &SqlitePool) -> Result<Vec<DiagnosticsSyncLeaseDto>, String> {
-    Ok(sqlx::query_as::<_, SyncLeaseRow>(
-        "SELECT l.account_id, a.email, l.owner_token, l.lease_expires_at, l.updated_at,
-                CASE WHEN julianday(l.lease_expires_at) IS NULL
-                       OR julianday(l.lease_expires_at) < julianday('now')
-                     THEN 1 ELSE 0 END AS expired
-         FROM account_sync_leases l
-         LEFT JOIN accounts a ON a.id = l.account_id
-         ORDER BY l.lease_expires_at DESC",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|err| err.to_string())?
-    .into_iter()
-    .map(Into::into)
-    .collect())
+    Ok(store::sync_leases(pool)
+        .await
+        .map_err(|err| err.to_string())?
+        .into_iter()
+        .map(Into::into)
+        .collect())
 }
 
 #[tauri::command]
@@ -567,46 +477,23 @@ pub async fn diagnostics_overview(
 }
 
 pub async fn build_overview(pool: &SqlitePool) -> Result<DiagnosticsOverviewDto, String> {
-    let accounts = sqlx::query_as::<_, DiagnosticsAccountDto>(
-        "SELECT id, email, display_name, provider,
-                COALESCE(sync_status, 'idle') AS sync_status,
-                last_sync_at, last_sync_error, last_sync_error_at,
-                last_oauth_error, last_oauth_error_at
-         FROM accounts
-         WHERE is_active = 1
-         ORDER BY email ASC",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|err| err.to_string())?;
+    let accounts = store::active_accounts(pool)
+        .await
+        .map_err(|err| err.to_string())?
+        .into_iter()
+        .map(Into::into)
+        .collect();
 
     let queue_by_status = status_counts(pool, false).await?;
     let notification_by_status = status_counts(pool, true).await?;
 
-    let recent_failures = sqlx::query_as::<_, QueueEntryRow>(&format!(
-        "{QUEUE_ENTRY_SQL}
-         WHERE id NOT LIKE ?
-           AND (status = 'failed' OR last_error IS NOT NULL)
-         ORDER BY updated_at DESC
-         LIMIT ?"
-    ))
-    .bind(NOTIFICATION_ID_PREFIX)
-    .bind(RECENT_LIMIT)
-    .fetch_all(pool)
-    .await
-    .map_err(|err| err.to_string())?;
+    let recent_failures = store::recent_failures(pool, NOTIFICATION_ID_PREFIX, RECENT_LIMIT)
+        .await
+        .map_err(|err| err.to_string())?;
 
-    let recent_notifications = sqlx::query_as::<_, QueueEntryRow>(&format!(
-        "{QUEUE_ENTRY_SQL}
-         WHERE id LIKE ?
-         ORDER BY updated_at DESC
-         LIMIT ?"
-    ))
-    .bind(NOTIFICATION_ID_PREFIX)
-    .bind(RECENT_LIMIT)
-    .fetch_all(pool)
-    .await
-    .map_err(|err| err.to_string())?;
+    let recent_notifications = store::recent_matching(pool, NOTIFICATION_ID_PREFIX, RECENT_LIMIT)
+        .await
+        .map_err(|err| err.to_string())?;
 
     Ok(DiagnosticsOverviewDto {
         generated_at: chrono::Utc::now().to_rfc3339(),

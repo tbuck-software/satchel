@@ -20,7 +20,6 @@ const KNOWN: &[(&str, usize)] = &[
     ("app_update.rs", 5),
     ("attachments.rs", 6),
     ("backup.rs", 20),
-    ("diagnostics.rs", 9),
     ("groupware.rs", 2),
     ("inline_cache.rs", 3),
     ("message_body.rs", 2),
@@ -32,7 +31,6 @@ const KNOWN: &[(&str, usize)] = &[
     ("outbox.rs", 3),
     ("plugins.rs", 2),
     ("provider_features.rs", 6),
-    ("relay_push/desktop.rs", 10),
     ("server_rules.rs", 6),
     ("server_search.rs", 5),
     ("smime.rs", 1),
@@ -45,7 +43,7 @@ const KNOWN: &[(&str, usize)] = &[
 
 /// The most `sqlx::query*` calls the commands may hold in total. Lower it with
 /// every file that shrinks; never raise it.
-const BUDGET: usize = 109;
+const BUDGET: usize = 90;
 
 const MARKERS: &[&str] = &["sqlx::query", "QueryBuilder::"];
 
