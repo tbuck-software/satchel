@@ -108,6 +108,13 @@ const SUPERVISOR_STOP_GRACE: Duration = Duration::from_secs(8);
 /// What quitting waits for LOGOUT, across all accounts.
 pub const QUIT_LOGOUT_BUDGET: Duration = Duration::from_secs(1);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuitLogout {
+    Start,
+    Running,
+    Done,
+}
+
 /// Ask the supervisor to stop, then abort it if it has not by the deadline.
 async fn stop_account(entry: ActiveAccount) {
     stop_account_within(entry, SUPERVISOR_STOP_GRACE).await;
@@ -175,6 +182,7 @@ pub enum IdleCommand {
 
 #[derive(Clone)]
 pub struct IdleControl {
+    quit: Arc<std::sync::atomic::AtomicU8>,
     sender: mpsc::UnboundedSender<IdleCommand>,
     active: ActiveAccounts,
     connections: IdleGauge,
@@ -188,6 +196,7 @@ impl IdleControl {
         let connections = IdleGauge::default();
         (
             Self {
+                quit: Default::default(),
                 sender,
                 active,
                 connections,
@@ -196,32 +205,45 @@ impl IdleControl {
         )
     }
 
-    /// Ask every supervisor to end its IDLE and log out, and wait at most
-    /// `budget` for all of them together. Call only while quitting: it blocks
-    /// the calling thread while the runtime's workers send the LOGOUTs.
-    /// Returns `false` when a connection was still open at the deadline; the
-    /// server then times it out.
-    pub fn log_out_within(&self, budget: Duration) -> bool {
-        let deadline = std::time::Instant::now() + budget;
-        let mut signalled = false;
-        loop {
-            // The map is only ever locked briefly; try again until it is free.
-            if !signalled {
-                if let Ok(active) = self.active.try_lock() {
-                    for entry in active.values() {
-                        let _ = entry.shutdown.send(true);
-                    }
-                    signalled = true;
-                }
-            }
-            if signalled && self.connections.is_idle() {
-                return true;
-            }
-            if std::time::Instant::now() >= deadline {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(10));
+    /// Ask every supervisor to end its IDLE and log out. Never blocks; `false`
+    /// when the account map was busy and nothing could be signalled.
+    pub fn signal_logout(&self) -> bool {
+        let Ok(active) = self.active.try_lock() else {
+            return false;
+        };
+        for entry in active.values() {
+            let _ = entry.shutdown.send(true);
         }
+        true
+    }
+
+    /// [`Self::signal_logout`], then wait at most `budget` for every connection
+    /// to close. `false` leaves the rest to the server's timeout.
+    pub async fn log_out_within(&self, budget: Duration) -> bool {
+        tokio::time::timeout(budget, async {
+            while !(self.signal_logout() && self.connections.is_idle()) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .is_ok()
+    }
+
+    /// Where quitting stands: the first caller starts the logout, and the
+    /// process stays until [`Self::quit_logout_finished`].
+    pub fn quit_logout(&self) -> QuitLogout {
+        match self
+            .quit
+            .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+        {
+            Ok(_) => QuitLogout::Start,
+            Err(1) => QuitLogout::Running,
+            Err(_) => QuitLogout::Done,
+        }
+    }
+
+    pub fn quit_logout_finished(&self) {
+        self.quit.store(2, Ordering::SeqCst);
     }
 
     pub fn add_account(&self, id: impl Into<String>) {
@@ -245,6 +267,7 @@ pub fn spawn_idle_supervisors(
         sender: tx.clone(),
         active: active.clone(),
         connections: connections.clone(),
+        quit: Default::default(),
     };
 
     let pool_root = pool.clone();
@@ -933,7 +956,18 @@ mod tests {
         stop_account_within(entry, Duration::from_millis(100)).await;
         assert!(started.elapsed() < Duration::from_secs(2));
     }
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[test]
+    fn a_quit_waits_for_one_logout() {
+        let (control, _commands) = IdleControl::test_channel();
+        assert_eq!(control.quit_logout(), QuitLogout::Start);
+        // A second Quit while the first is logging out must not cut it short.
+        assert_eq!(control.quit_logout(), QuitLogout::Running);
+        control.quit_logout_finished();
+        assert_eq!(control.quit_logout(), QuitLogout::Done);
+    }
+
+    // Single-threaded: a wait that blocked the thread would never finish.
+    #[tokio::test]
     async fn quitting_signals_every_supervisor_and_waits_for_the_logouts() {
         let (control, _commands) = IdleControl::test_channel();
         let logged_out = Arc::new(AtomicBool::new(false));
@@ -956,7 +990,7 @@ mod tests {
         let (poller, poller_stop) = active(std::future::pending());
         control.active.lock().await.insert("gmail".into(), poller);
 
-        assert!(control.log_out_within(Duration::from_secs(5)));
+        assert!(control.log_out_within(Duration::from_secs(5)).await);
         assert!(logged_out.load(Ordering::SeqCst));
         assert!(*poller_stop.borrow());
     }
@@ -966,7 +1000,7 @@ mod tests {
         let (control, _commands) = IdleControl::test_channel();
         let _stuck = control.connections.open();
         let started = std::time::Instant::now();
-        assert!(!control.log_out_within(Duration::from_millis(100)));
+        assert!(!control.log_out_within(Duration::from_millis(100)).await);
         assert!(started.elapsed() < Duration::from_secs(2));
     }
 }
