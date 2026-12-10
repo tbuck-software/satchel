@@ -501,9 +501,9 @@ describe('composer fields and actions', () => {
       const keys = composerBackupPersistence.keys() ?? [];
       expect(keys).not.toContain('copy-of-draft');
       expect(keys).toHaveLength(1);
-      const stored = JSON.stringify({ ...localStorage });
-      expect(stored).toContain('My text');
-      expect(stored).not.toContain('draft-1');
+      const [copy] = Object.values({ ...localStorage }).map((raw) => JSON.parse(raw) as { draftId: string | null; content: { body: string } });
+      expect(copy?.content.body).toBe('My text');
+      expect(copy?.draftId).not.toBe('draft-1');
     } finally { done(); }
   });
 
