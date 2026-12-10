@@ -374,6 +374,30 @@ describe('mbox import progress', () => {
     expect(wrapper.get('[data-testid="import-progress"]').text()).toContain('3 of 12 tables');
   });
 
+  it('takes the bar and Cancel away when the import is rejected', async () => {
+    let reject: (error: Error) => void = () => {};
+    backend.backendImportPlatformData.mockReturnValue(
+      new Promise((_, fail) => {
+        reject = fail;
+      }),
+    );
+    backend.backendChooseOpenFile.mockResolvedValue('/export.json');
+    const wrapper = await mountBackup();
+    await vi.waitFor(() => expect(events.handlers.has('import:progress')).toBe(true));
+    await button(wrapper, 'Import…').trigger('click');
+    await emitProgress({ kind: 'platform', total: 12 });
+    await wrapper.vm.$nextTick();
+    expect(button(wrapper, 'Cancel').exists()).toBe(true);
+
+    await emitProgress({ kind: 'platform', total: 12, running: false, finished_reason: 'error' });
+    reject(new Error('rejected'));
+    await flushPromises();
+
+    expect(wrapper.find('[role="progressbar"]').exists()).toBe(false);
+    expect(wrapper.findAll('button').some((b) => b.text().includes('Cancel'))).toBe(false);
+    expect(wrapper.get('[role="alert"]').text()).toContain('rejected');
+  });
+
   it('asks the backend to stop and says how far it got', async () => {
     backend.backendImportMbox.mockResolvedValue({
       path: '/archive.mbox',

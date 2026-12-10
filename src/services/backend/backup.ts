@@ -57,11 +57,9 @@ export async function backendCancelImport(): Promise<void> {
 
 export async function backendExportPlatformData(input: {
   path: string;
-  redactSensitive?: boolean;
 }): Promise<BackendPlatformDataResult> {
   return invoke<BackendPlatformDataResult>('export_platform_data', {
     path: input.path,
-    redactSensitive: input.redactSensitive ?? true,
   });
 }
 
