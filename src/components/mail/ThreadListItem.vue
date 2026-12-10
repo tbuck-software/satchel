@@ -41,7 +41,7 @@ const ContextMenu = defineAsyncSurface(async () => {
   ]);
   MenuItem.value = item.default;
   return menu.default;
-});
+}, { transient: true });
 const SenderFilingMenu = defineAsyncComponent(() => import('@/components/mail/SenderFilingMenu.vue'));
 
 defineOptions({ inheritAttrs: false });

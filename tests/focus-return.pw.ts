@@ -353,6 +353,21 @@ test('a menu still loading is withdrawn by navigating elsewhere', async ({ page 
   await expect(account).not.toBeFocused();
 });
 
+test('a thread row menu still loading is withdrawn by a press elsewhere', async ({ page }) => {
+  const arrive = await holdChunk(page, 'ContextMenu.vue');
+  await page.goto('/');
+  await row(page).click({ button: 'right' });
+  // The list, and with it the row that asked, stays on screen.
+  const other = page.getByRole('option').filter({ hasNotText: SUBJECT }).first();
+  await other.click();
+  await expect(other).toHaveAttribute('aria-current', 'true');
+  const loaded = page.waitForResponse((response) => response.url().includes('/ContextMenu.vue'));
+  arrive();
+  await loaded;
+  await page.waitForTimeout(300);
+  await expect(page.getByRole('menu')).toHaveCount(0);
+});
+
 test('cancelling a loading list filter menu leaves focus where the user tabbed to', async ({ page }) => {
   const arrive = await holdChunk(page, 'ListFilterMenuPanel.vue');
   await page.goto('/');
