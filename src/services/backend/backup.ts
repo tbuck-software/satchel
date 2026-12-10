@@ -170,6 +170,12 @@ export async function backendCredentialsStatus(): Promise<BackendCredentialsStat
 }
 
 
+/** Let the system ask for keychain access, after the app has said why. */
+export async function backendUnlockCredentialKey(): Promise<void> {
+  return invoke<void>('unlock_credential_key');
+}
+
+
 /** Clear the secrets a lost master key sealed, keep mail, mint a new key. */
 export async function backendResetStoredCredentials(): Promise<BackendCredentialsResetReport> {
   return invoke<BackendCredentialsResetReport>('reset_stored_credentials');

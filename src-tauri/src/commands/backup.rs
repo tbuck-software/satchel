@@ -1630,6 +1630,10 @@ pub struct CredentialsStatus {
     pub master_key_present: bool,
     /// The key is gone, not merely unreachable: only a reset or a backup recovers.
     pub master_key_lost: bool,
+    /// The system would ask before the key can be read; explain, then unlock.
+    pub keychain_prompt_pending: bool,
+    /// That question was denied or cancelled.
+    pub keychain_access_denied: bool,
     pub database_bytes: u64,
     /// A restore is staged and takes effect on the next start.
     pub restore_pending: bool,
@@ -2026,9 +2030,11 @@ const ADOPT_PLAIN_KEY_REQUIRED: &str = "backend.errors.restoreAdoptPlainKeyRequi
 
 fn live_profile_key(app: &tauri::AppHandle) -> CommandResult<LiveKey> {
     let profile = profile_dir(app)?;
-    Ok(LiveKey::from_load(
-        crate::utils::crypto::load_or_create_master_key(&profile),
-    ))
+    match crate::utils::crypto::load_or_create_master_key(&profile) {
+        // The window explains and asks again; a restore without the key would only fail.
+        Err(error) if crate::utils::crypto::is_keychain_access_error(&error) => Err(error.into()),
+        loaded => Ok(LiveKey::from_load(loaded)),
+    }
 }
 
 /// Re-seals under the live key, or hands a locked profile the backup's key
@@ -2155,8 +2161,7 @@ pub async fn credentials_status(
     // The loader refuses a key that does not open this database, so "present" is
     // also "the right one".
     let key = crate::utils::crypto::load_or_create_master_key(&profile);
-    let master_key_present = key.is_ok();
-    let master_key_lost = key.is_err_and(|error| error == master_key_guard::CREDENTIAL_KEY_MISSING);
+    let failed_with = |expected: &str| key.as_ref().is_err_and(|error| error == expected);
     let database_bytes = std::fs::metadata(profile.join("satchel.db"))
         .map(|meta| meta.len())
         .unwrap_or(0);
@@ -2165,11 +2170,44 @@ pub async fn credentials_status(
         total_accounts,
         encrypted_accounts,
         plaintext_accounts: (total_accounts - encrypted_accounts).max(0),
-        master_key_present,
-        master_key_lost,
+        master_key_present: key.is_ok(),
+        master_key_lost: failed_with(master_key_guard::CREDENTIAL_KEY_MISSING),
+        keychain_prompt_pending: failed_with(crate::utils::crypto::KEYCHAIN_PROMPT_PENDING),
+        keychain_access_denied: failed_with(crate::utils::crypto::KEYCHAIN_ACCESS_DENIED),
         database_bytes,
         restore_pending: satchel_core::backup::restore_pending(&profile),
     })
+}
+
+/// The user has read why the system will ask for keychain access, or wants to
+/// try again after refusing: ask now. A lost key is not an error here, the
+/// status reports it.
+#[tauri::command]
+pub async fn unlock_credential_key(
+    app: tauri::AppHandle,
+    pool: tauri::State<'_, SqlitePool>,
+) -> CommandResult<()> {
+    let profile = profile_dir(&app)?;
+    let unlocked =
+        tokio::task::spawn_blocking(move || crate::utils::crypto::unlock_master_key(&profile))
+            .await
+            .map_err(|err| err.to_string())?;
+    match unlocked {
+        Ok(()) => {
+            // The startup check could not run without the key.
+            if let Err(error) = crate::utils::crypto::verify_master_key_against(pool.inner()).await
+            {
+                tracing::warn!(%error, "credential key check skipped");
+            }
+            Ok(())
+        }
+        Err(error) if error == master_key_guard::CREDENTIAL_KEY_MISSING => Ok(()),
+        Err(error) if crate::utils::crypto::is_keychain_access_error(&error) => Err(error.into()),
+        Err(error) => {
+            tracing::warn!(%error, "credential key still unavailable");
+            Err("backend.errors.credentialKeyUnavailable".to_string().into())
+        }
+    }
 }
 
 /// Counts of what a reset cleared, for the confirmation toast.

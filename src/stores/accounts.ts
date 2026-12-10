@@ -9,6 +9,7 @@ import {
   type BackendAccountVisibilityStatus,
   backendClearAccountOauthError,
   backendCredentialsStatus,
+  backendUnlockCredentialKey,
   backendResetStoredCredentials,
   backendGetSourceCapabilities,
   backendListAccounts,
@@ -199,7 +200,13 @@ export const useAccountsStore = defineStore('accounts', () => {
    * hold values Satchel did not encrypt. Either way the accounts stay locked,
    * and a log line nobody reads is not how the user should find out.
    */
-  const credentialLock = ref<{ keyUnavailable: boolean; keyLost: boolean; unreadableAccounts: number } | null>(null);
+  const credentialLock = ref<{
+    keyUnavailable: boolean;
+    keyLost: boolean;
+    /** The system's keychain question: not asked yet, or refused. */
+    keychain: 'prompt' | 'denied' | null;
+    unreadableAccounts: number;
+  } | null>(null);
 
   async function loadCredentialLock() {
     if (!backendCommandsAvailable()) return;
@@ -209,11 +216,22 @@ export const useAccountsStore = defineStore('accounts', () => {
         ? {
           keyUnavailable: !status.master_key_present,
           keyLost: status.master_key_lost,
+          keychain: status.keychain_prompt_pending ? 'prompt'
+            : status.keychain_access_denied ? 'denied' : null,
           unreadableAccounts: status.plaintext_accounts,
         }
         : null;
     } catch {
       credentialLock.value = null;
+    }
+  }
+
+  /** Ask the system for the key now; the banner follows the outcome. */
+  async function unlockCredentialKey() {
+    try {
+      await backendUnlockCredentialKey();
+    } finally {
+      await Promise.all([loadCredentialLock(), load()]);
     }
   }
 
@@ -429,6 +447,7 @@ export const useAccountsStore = defineStore('accounts', () => {
     credentialLock,
     loadCredentialLock,
     resetStoredCredentials,
+    unlockCredentialKey,
     setActiveAccount,
     addAccount,
     load,

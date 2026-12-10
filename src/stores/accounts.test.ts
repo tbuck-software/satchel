@@ -95,7 +95,8 @@ describe('account refresh', () => {
     vi.mocked(backendCommandsAvailable).mockReturnValue(true);
     vi.mocked(backendCredentialsStatus).mockResolvedValue({
       total_accounts: 2, encrypted_accounts: 2, plaintext_accounts: 0,
-      master_key_present: true, master_key_lost: false, database_bytes: 0, restore_pending: false,
+      master_key_present: true, master_key_lost: false,
+      keychain_prompt_pending: false, keychain_access_denied: false, database_bytes: 0, restore_pending: false,
     });
     listAccounts.mockResolvedValue([{ id: 'mail', display_name: 'Mail', email: 'mail@example.com', provider: 'imap' }, { id: 'feed', display_name: 'Feed', email: 'feed@example.com', provider: 'rss' }] as never);
     getCapabilities.mockResolvedValue({});
@@ -135,6 +136,8 @@ describe('credential lock', () => {
     plaintext_accounts: 0,
     master_key_present: true,
     master_key_lost: false,
+    keychain_prompt_pending: false,
+    keychain_access_denied: false,
     database_bytes: 0,
     restore_pending: false,
     ...overrides,
@@ -146,7 +149,7 @@ describe('credential lock', () => {
 
     await store.loadCredentialLock();
 
-    expect(store.credentialLock).toEqual({ keyUnavailable: true, keyLost: false, unreadableAccounts: 0 });
+    expect(store.credentialLock).toEqual({ keyUnavailable: true, keyLost: false, keychain: null, unreadableAccounts: 0 });
   });
 
   it('tells a lost key from an unreachable keychain', async () => {
@@ -157,7 +160,21 @@ describe('credential lock', () => {
 
     await store.loadCredentialLock();
 
-    expect(store.credentialLock).toEqual({ keyUnavailable: true, keyLost: true, unreadableAccounts: 0 });
+    expect(store.credentialLock).toEqual({ keyUnavailable: true, keyLost: true, keychain: null, unreadableAccounts: 0 });
+  });
+
+  it.each([
+    ['keychain_prompt_pending', 'prompt'],
+    ['keychain_access_denied', 'denied'],
+  ] as const)('keeps a key behind the system question apart from a lost one: %s', async (field, keychain) => {
+    vi.mocked(backendCredentialsStatus).mockResolvedValue(
+      status({ master_key_present: false, [field]: true }),
+    );
+    const store = useAccountsStore();
+
+    await store.loadCredentialLock();
+
+    expect(store.credentialLock).toEqual({ keyUnavailable: true, keyLost: false, keychain, unreadableAccounts: 0 });
   });
 
   it('counts rows Satchel did not encrypt', async () => {
@@ -168,7 +185,7 @@ describe('credential lock', () => {
 
     await store.loadCredentialLock();
 
-    expect(store.credentialLock).toEqual({ keyUnavailable: false, keyLost: false, unreadableAccounts: 1 });
+    expect(store.credentialLock).toEqual({ keyUnavailable: false, keyLost: false, keychain: null, unreadableAccounts: 1 });
   });
 
   it('says nothing when every credential can be used', async () => {

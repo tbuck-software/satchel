@@ -1008,6 +1008,7 @@ pub fn run() {
             commands::backup::cancel_pending_restore,
             commands::backup::prune_backups,
             commands::backup::credentials_status,
+            commands::backup::unlock_credential_key,
             commands::backup::reset_stored_credentials,
             commands::provider_features::list_provider_labels,
             commands::provider_features::refresh_provider_labels,

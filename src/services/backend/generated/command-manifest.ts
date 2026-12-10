@@ -3796,6 +3796,10 @@ export default {
                 }
             }
         },
+        "unlock_credential_key": {
+            "kind": "object",
+            "fields": {}
+        },
         "unlock_pgp_keys": {
             "kind": "object",
             "fields": {

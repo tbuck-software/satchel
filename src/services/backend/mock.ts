@@ -3346,9 +3346,12 @@ const handlers: Record<string, Handler> = {
     plaintext_accounts: 0,
     master_key_present: true,
     master_key_lost: false,
+    keychain_prompt_pending: false,
+    keychain_access_denied: false,
     database_bytes: 0,
     restore_pending: false,
   }),
+  unlock_credential_key: () => null,
 
   /* --- odds and ends the bootstrap asks for --------------------------- */
   run_imap_sync: () => ({
