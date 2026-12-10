@@ -368,6 +368,7 @@ header p {
 
 .calendar-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-sm);
   padding: var(--space-sm) var(--space-md);
