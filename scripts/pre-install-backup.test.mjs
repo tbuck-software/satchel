@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { backupProfile, INDEX_STATEMENTS, PROFILE_KEY_MARKER } from './pre-install-backup.mjs';
+import { backupProfile, INDEX_STATEMENTS, PROFILE_KEY_MARKER, STAGING_PREFIX } from './pre-install-backup.mjs';
 
 let profile = '';
 
@@ -73,6 +73,13 @@ describe('installer backup', () => {
       'pre-install-2020-01-01T00-00-00-000Z',
       ...[3, 4, 5].map((second) => `pre-install-2026-12-10T10-00-0${second}-000Z`),
     ]);
+  });
+
+  it('stages under the prefix Backup & Export never offers for restore', () => {
+    const rust = readFileSync(new URL('../crates/satchel-core/src/backup/publication.rs', import.meta.url), 'utf8');
+    expect(rust).toContain(`const STAGING_PREFIX: &str = "${STAGING_PREFIX}";`);
+    const script = readFileSync(new URL('./pre-install-backup.mjs', import.meta.url), 'utf8');
+    expect(script).toContain('mkdtempSync(join(backups, STAGING_PREFIX))');
   });
 
   it('is the only way the installers back up, and none of them reads the keychain', () => {

@@ -22,7 +22,7 @@ export const PROFILE_KEY_MARKER = 'sealed-with-profile-key';
 /** Older installers kept a key copy in the keychain and left this in the backup. */
 const KEY_COPY_MARKER = 'master-key.keychain';
 // Backup & Export never lists this prefix.
-const STAGING_PREFIX = '.satchel-backup-';
+export const STAGING_PREFIX = '.satchel-backup-';
 const KEPT = 3;
 
 /** @param {string} database @param {string} input @param {string} [cwd] */
