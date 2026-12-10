@@ -953,6 +953,8 @@ export function useAppBootstrap(): void {
           {
             // Android plugin actions carry extra. iOS mail responses exclusively use
             // mobile:notification-route; desktop uses mail:focus-thread.
+            // No reply text arrives here, which no native queue would hold: Android
+            // posts mail banners natively, and plugin ones get no action type.
             name: 'notification:action',
             register: async () => {
               const { onAction, registerActionTypes } = await import('@tauri-apps/plugin-notification');
