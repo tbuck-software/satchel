@@ -103,14 +103,9 @@ unsafe extern "C-unwind" fn application_should_terminate(
     if SHUTDOWN.replied() {
         return NSApplicationTerminateReply::TerminateNow;
     }
-    // Before the updater's shortcut: this claim stops its restart.
     if SHUTDOWN.started() || system_is_ending() {
         prepare_for_shutdown(app);
         return NSApplicationTerminateReply::TerminateLater;
-    }
-    // The updater saved every draft and is leaving.
-    if app_update::exit_is_prepared(app) {
-        return NSApplicationTerminateReply::TerminateNow;
     }
     // Dock, App Switcher, AppleScript: cancel and do exactly what Cmd-Q does.
     tracing::info!("terminate without a quit reason: quitting like Cmd-Q");
@@ -138,6 +133,7 @@ fn prepare_for_shutdown(app: &AppHandle) {
         return;
     }
     tracing::info!("preparing for logout or shutdown");
+    app.state::<app_update::UpdateState>().bar_replacement();
     draft_flush::abandon_round();
     arm_backstop();
 
@@ -254,7 +250,7 @@ impl Steps for AppSteps {
     }
 
     async fn finish_install(&self) {
-        while app_update::installation_in_progress(&self.0) {
+        while self.0.state::<app_update::UpdateState>().replacing() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }

@@ -1108,7 +1108,7 @@ pub fn run() {
                     api.prevent_exit();
                     return;
                 }
-                if !commands::app_update::exit_is_prepared(app)
+                if !commands::app_update::take_prepared_exit(app)
                     && commands::draft_flush::request_exit(app)
                 {
                     api.prevent_exit();

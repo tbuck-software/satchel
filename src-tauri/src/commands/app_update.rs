@@ -139,8 +139,78 @@ pub struct UpdateState {
     ready: AtomicBool,
     installing: AtomicBool,
     exit_prepared: AtomicBool,
+    gate: ReplaceGate,
     flush: Mutex<Option<FlushRound>>,
     notify: tokio::sync::Notify,
+}
+
+#[cfg(desktop)]
+impl UpdateState {
+    /// Lets the one exit request an install issues pass without another draft round.
+    fn authorize_exit(&self) {
+        self.exit_prepared
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn take_exit_authorization(&self) -> bool {
+        self.exit_prepared
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// A system shutdown has started: no replacement begins from here on.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn bar_replacement(&self) {
+        self.gate.bar();
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn replacing(&self) -> bool {
+        self.gate.replacing()
+    }
+}
+
+/// Replacing the bundle and starting a system shutdown exclude each other.
+#[cfg(desktop)]
+#[derive(Default)]
+struct ReplaceGate(AtomicU8);
+
+#[cfg(desktop)]
+const REPLACING: u8 = 1;
+#[cfg(any(target_os = "macos", all(test, desktop)))]
+const BARRED: u8 = 2;
+
+#[cfg(desktop)]
+impl ReplaceGate {
+    /// `None` once barred.
+    fn enter(&self) -> Option<Replacing<'_>> {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.0
+            .compare_exchange(0, REPLACING, SeqCst, SeqCst)
+            .ok()
+            .map(|_| Replacing(self))
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn bar(&self) {
+        self.0.fetch_or(BARRED, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn replacing(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst) & REPLACING != 0
+    }
+}
+
+#[cfg(desktop)]
+struct Replacing<'a>(&'a ReplaceGate);
+
+#[cfg(desktop)]
+impl Drop for Replacing<'_> {
+    fn drop(&mut self) {
+        self.0
+             .0
+            .fetch_and(!REPLACING, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 #[cfg(desktop)]
@@ -482,9 +552,32 @@ async fn install_pending_update(app: &tauri::AppHandle, drafts_flushed: bool) ->
     let state = app.state::<UpdateState>();
     let mut pending = state.pending.lock().await;
     let pending = pending.as_mut().ok_or("backend.errors.updateUnavailable")?;
-    if !drafts_flushed {
-        flush_composers(app, &state).await?;
-    }
+    let flush = async {
+        if drafts_flushed {
+            Ok(())
+        } else {
+            flush_composers(app, &state).await
+        }
+    };
+    flush_then_replace(&state.gate, flush, || replace_bundle(pending)).await?;
+    state.ready.store(false, Relaxed);
+    Ok(())
+}
+
+/// The gate is entered after every await, so a shutdown that began meanwhile wins.
+#[cfg(desktop)]
+async fn flush_then_replace(
+    gate: &ReplaceGate,
+    flush: impl std::future::Future<Output = Result<(), String>>,
+    replace: impl FnOnce() -> CommandResult<()>,
+) -> CommandResult<()> {
+    flush.await?;
+    let _replacing = gate.enter().ok_or("backend.errors.updateUnavailable")?;
+    replace()
+}
+
+#[cfg(desktop)]
+fn replace_bundle(pending: &mut PendingUpdate) -> CommandResult<()> {
     if !pending.installed {
         let bytes = pending
             .bytes
@@ -519,10 +612,6 @@ async fn install_pending_update(app: &tauri::AppHandle, drafts_flushed: bool) ->
         tracing::warn!(%error, "verified update installed but quarantine cleanup failed");
         "backend.errors.updateRestartPreparationFailed"
     })?;
-    state.ready.store(false, Relaxed);
-    // Both restart and regular quit have already saved every draft. The
-    // ordinary quit bridge must not turn a requested restart into exit(0).
-    state.exit_prepared.store(true, Relaxed);
     Ok(())
 }
 
@@ -542,7 +631,10 @@ pub async fn install_app_update(app: tauri::AppHandle) -> CommandResult<()> {
         // Decided on the main thread, where a shutdown starts.
         let _ = app.run_on_main_thread(move || {
             match after_install(installed, crate::system_shutting_down()) {
-                AfterInstall::Finish => handle.request_restart(),
+                AfterInstall::Finish => {
+                    handle.state::<UpdateState>().authorize_exit();
+                    handle.request_restart();
+                }
                 AfterInstall::StayOpen => crate::resume_after_refused_quit(&handle),
                 AfterInstall::LeaveToSystem => {}
             }
@@ -556,11 +648,10 @@ pub async fn install_app_update(app: tauri::AppHandle) -> CommandResult<()> {
     }
 }
 
+/// Whether this exit request is the one an install saved the drafts for.
 #[cfg(desktop)]
-pub(crate) fn exit_is_prepared(app: &tauri::AppHandle) -> bool {
-    app.state::<UpdateState>()
-        .exit_prepared
-        .load(std::sync::atomic::Ordering::Relaxed)
+pub(crate) fn take_prepared_exit(app: &tauri::AppHandle) -> bool {
+    app.state::<UpdateState>().take_exit_authorization()
 }
 
 #[cfg(desktop)]
@@ -617,7 +708,10 @@ pub(crate) fn install_on_exit(app: &tauri::AppHandle) -> bool {
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
             match after_install(installed, crate::system_shutting_down()) {
-                AfterInstall::Finish => handle.exit(0),
+                AfterInstall::Finish => {
+                    handle.state::<UpdateState>().authorize_exit();
+                    handle.exit(0);
+                }
                 AfterInstall::StayOpen => crate::resume_after_refused_quit(&handle),
                 AfterInstall::LeaveToSystem => {}
             }
@@ -629,6 +723,52 @@ pub(crate) fn install_on_exit(app: &tauri::AppHandle) -> bool {
 #[cfg(all(test, desktop))]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_shutdown_that_starts_during_the_draft_save_keeps_the_bundle() {
+        let gate = ReplaceGate::default();
+        let (acknowledge, acknowledged) = tokio::sync::oneshot::channel::<()>();
+        let mut replaced = false;
+        let install = flush_then_replace(
+            &gate,
+            async { acknowledged.await.map_err(|error| error.to_string()) },
+            || {
+                replaced = true;
+                Ok(())
+            },
+        );
+        let shutdown = async {
+            gate.bar();
+            acknowledge.send(()).unwrap();
+        };
+        let (result, ()) = tokio::join!(install, shutdown);
+        assert!(result.is_err());
+        assert!(!replaced);
+    }
+
+    #[tokio::test]
+    async fn a_shutdown_sees_a_replacement_that_got_there_first() {
+        let gate = ReplaceGate::default();
+        let result = flush_then_replace(&gate, std::future::ready(Ok(())), || {
+            gate.bar();
+            assert!(gate.replacing(), "the shutdown has to wait for this one");
+            Ok(())
+        })
+        .await;
+        assert!(result.is_ok());
+        assert!(!gate.replacing());
+        assert!(gate.enter().is_none());
+    }
+
+    #[test]
+    fn an_install_authorizes_a_single_exit_request() {
+        let state = UpdateState::default();
+        assert!(!state.take_exit_authorization());
+        state.authorize_exit();
+        assert!(state.take_exit_authorization());
+        // That exit can still be refused; the next one asks the composers again.
+        assert!(!state.take_exit_authorization());
+    }
 
     async fn offered(
         channel: UpdateChannel,

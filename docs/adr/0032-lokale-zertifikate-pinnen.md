@@ -130,6 +130,6 @@ warten“.
 
 **Ein Update startet die App nicht neu,** wenn inzwischen abgemeldet wird. Eine
 laufende Installation wird innerhalb der Frist abgewartet, eine neue beginnt
-nicht.
+nicht, auch wenn der Download schon auf die Entwürfe wartet.
 
 „Sofort beenden“ und Signale wie `SIGKILL` bleiben ohne Vorbereitung.
