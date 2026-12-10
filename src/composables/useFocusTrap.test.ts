@@ -514,6 +514,22 @@ describe('useFocusTrap return focus after a click', () => {
       expect(wrapper.find('.first').exists()).toBe(false);
     });
 
+    it('adds no second level for a surface the store already counts, and still cancels it', async () => {
+      const $ = page('<button id="trigger">open</button>');
+      const ui = useUiStore();
+      const { Lazy } = lazy({ dismiss: () => ui.closeOmni(), counted: false });
+      open(defineComponent({ setup: () => () => (ui.omniOpen ? h(Lazy) : null) }));
+      click($('#trigger'));
+      ui.omniOpen = true;
+      await later();
+      expect(ui.overlayDepth).toBe(1);
+      keydown(document.body, 'Escape');
+      await settled();
+      expect(ui.omniOpen).toBe(false);
+      expect(ui.overlayDepth).toBe(0);
+      expect(document.activeElement).toBe($('#trigger'));
+    });
+
     it('withdraws a pending menu on a press elsewhere or a navigation, leaving focus there', async () => {
       const $ = page('<button id="trigger">open</button><button id="other">other</button>');
       const router = createRouter({

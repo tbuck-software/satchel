@@ -54,6 +54,8 @@ export interface AsyncSurfaceOptions {
    * surface's own `close`, `dismiss` or `cancel` listener, so state held elsewhere needs this.
    */
   dismiss?: () => unknown;
+  /** `false` where the UI store already counts the surface on the back stack. */
+  counted?: boolean;
   /** A menu: a press or a navigation while it loads withdraws it, and focus stays where it went. */
   transient?: boolean;
 }
@@ -66,7 +68,7 @@ export interface AsyncSurfaceOptions {
  */
 export function defineAsyncSurface<T extends Component>(
   loader: AsyncComponentLoader<T>,
-  { request = 'open', dismiss, transient = false }: AsyncSurfaceOptions = {},
+  { request = 'open', dismiss, counted = true, transient = false }: AsyncSurfaceOptions = {},
 ): T {
   let loaded = false;
   const waiting = new Set<() => void>();
@@ -144,7 +146,7 @@ export function defineAsyncSurface<T extends Component>(
           event.preventDefault();
           ui.dismissTopmostOverlay();
         };
-        const unregister = ui.registerOverlay({ isOpen: () => true, dismiss: cancel });
+        const unregister = ui.registerOverlay({ isOpen: () => true, dismiss: cancel, counted });
         window.addEventListener('keydown', onKeydown);
         const withdraw = () => {
           close();

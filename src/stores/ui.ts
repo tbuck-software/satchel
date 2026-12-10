@@ -228,14 +228,15 @@ export const useUiStore = defineStore('ui', () => {
    * plain captured boolean would be read once and never again.
    */
   const externalOverlays = ref<
-    Array<{ id: number; isOpen: () => boolean; dismiss: () => void }>
+    Array<{ id: number; isOpen: () => boolean; dismiss: () => void; counted?: boolean }>
   >([]);
   const backNavigations = ref<
     Array<{ id: number; isOpen: () => boolean; dismiss: () => void }>
   >([]);
   let nextOverlayId = 0;
 
-  function registerOverlay(entry: { isOpen: () => boolean; dismiss: () => void }) {
+  /** `counted: false` for a stand-in whose surface `overlayDepth` already counts. */
+  function registerOverlay(entry: { isOpen: () => boolean; dismiss: () => void; counted?: boolean }) {
     // Identified by id rather than by reference: what goes into the ref comes
     // back out as a reactive proxy, so `item !== entry` never matches and the
     // entry would outlive the component that registered it.
@@ -262,7 +263,7 @@ export const useUiStore = defineStore('ui', () => {
   }
 
   const overlayDepth = computed(() => {
-    let depth = externalOverlays.value.filter((entry) => entry.isOpen()).length;
+    let depth = externalOverlays.value.filter((entry) => entry.counted !== false && entry.isOpen()).length;
     depth += backNavigations.value.filter((entry) => entry.isOpen()).length;
     if (omniOpen.value) depth += 1;
     if (shortcutsOpen.value) depth += 1;

@@ -297,6 +297,30 @@ test('a palette cancelled before its chunk arrived does not claim the next one',
   await expect(row(page)).toBeFocused();
 });
 
+for (const [name, file, open, title] of [
+  ['palette', 'OmniSearch.vue', 'ControlOrMeta+k', 'Search and commands'],
+  ['shortcut list', 'ShortcutHelper.vue', 'Shift+?', 'Keyboard shortcuts'],
+  // No shortcut: the sidebar button.
+  ['settings dialog', 'SettingsModal.vue', '', 'Settings'],
+] as const) {
+  test(`one Back closes a ${name} asked for before its chunk was there`, async ({ page }) => {
+    const arrive = await holdChunk(page, file);
+    await page.goto('/');
+    await expect(row(page)).toBeVisible();
+    const level = () => page.evaluate(() => (history.state as { satchelLevel?: number } | null)?.satchelLevel ?? 0);
+    if (open) await page.keyboard.press(open);
+    else await page.locator('aside').getByRole('button', { name: 'Settings', exact: true }).click();
+    await expect.poll(level).toBeGreaterThan(0);
+    expect(await level()).toBe(1);
+    arrive();
+    const surface = dialog(page, title);
+    await expect(surface).toBeVisible();
+    expect(await level()).toBe(1);
+    await page.goBack();
+    await expect(surface).toHaveCount(0);
+  });
+}
+
 test('Escape while a menu is loading cancels it', async ({ page }) => {
   const arrive = await holdChunk(page, 'SidebarAccountMenu.vue');
   await page.goto('/?mockVisibility=1');

@@ -74,7 +74,7 @@ provide(
   IMAGE_GUARD_PHONE_ACTIONS,
   defineAsyncComponent(() => import('@/components/mail/ImageGuardPhoneActions.vue')),
 );
-const OmniSearch = defineAsyncSurface(loadOmniSearch, { dismiss: () => ui.closeOmni() });
+const OmniSearch = defineAsyncSurface(loadOmniSearch, { dismiss: () => ui.closeOmni(), counted: false });
 // Phone-only, and shown only while the backend reports trouble: neither is
 // needed to draw the first desktop frame.
 const ComposeFab = defineAsyncComponent(() => import('@/components/layout/ComposeFab.vue'));
@@ -86,7 +86,7 @@ const MailboxSwitcherSheet = defineAsyncSurface(
 const ConnectionBanner = defineAsyncComponent(() => import('@/components/layout/ConnectionBanner.vue'));
 const ShortcutHelper = defineAsyncSurface(
   () => import('@/components/navigation/ShortcutHelper.vue'),
-  { dismiss: () => ui.toggleShortcuts() },
+  { dismiss: () => ui.toggleShortcuts(), counted: false },
 );
 const FilePickerOverlay = defineAsyncSurface(
   () => import('@/components/mail/FilePickerOverlay.vue'),
@@ -96,7 +96,7 @@ const FilePickerOverlay = defineAsyncSurface(
 const OnboardingFlow = defineAsyncSurface(() => import('@/components/onboarding/OnboardingFlow.vue'));
 const SettingsModal = defineAsyncSurface(
   () => import('@/components/settings/SettingsModal.vue'),
-  { dismiss: () => ui.closeSettings() },
+  { dismiss: () => ui.closeSettings(), counted: false },
 );
 // The shared yes/no and one-line dialogs: their state lives in `useConfirm` /
 // `usePrompt`, so the frame (ModalShell, focus trap) loads with the first question.
