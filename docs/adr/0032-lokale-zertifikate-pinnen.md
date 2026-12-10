@@ -117,7 +117,8 @@ antwortet Satchel immer mit Ja, auch wenn ein Fenster seinen Entwurf nicht
 speichern kann. Der Fehlschlag wird protokolliert; erhalten bleiben der zuletzt
 gespeicherte Stand in der Datenbank und die lokale Kopie des Textes (bei sehr
 großem HTML ohne Formatierung). Anhänge, die noch nicht gespeichert waren,
-gehen dabei verloren.
+gehen dabei verloren, auch bei einem Konflikt mit einem anderen Fenster: Der
+Text wird lokal gesichert, die Anhang-Bytes nicht.
 
 Ablehnen kann nur das interaktive Beenden (Cmd+Q, Dock, AppleScript). Lehnt es
 ab, nachdem IDLE schon abgemeldet war, startet Satchel die Konto-Supervisoren

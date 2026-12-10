@@ -343,7 +343,7 @@ export function useComposerDraftPersistence(options: ComposerDraftPersistenceOpt
   async function flushBeforeExit(): Promise<boolean> {
     const saved = await saveBeforeExit();
     // A macOS shutdown leaves either way, so the local copy has to be current.
-    if (!saved && saveError.value?.kind === 'failed') options.keepLocalCopy?.();
+    if (!saved) options.keepLocalCopy?.();
     return saved;
   }
 

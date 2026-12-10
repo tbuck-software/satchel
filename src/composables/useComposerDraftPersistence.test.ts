@@ -749,7 +749,8 @@ describe('flushing before the app exits', () => {
     composer.attachments.value = [pdf];
 
     await expect(flushOpenComposerDrafts()).resolves.toBe(false);
-    expect(keepLocalCopy).not.toHaveBeenCalled();
+    // The text is stored although the quit stays blocked: a system quit leaves anyway.
+    expect(keepLocalCopy).toHaveBeenCalledOnce();
     expect(composer.persistence.saveError.value?.kind).toBe('conflict');
 
     await expect(composer.persistence.saveAsNewDraft()).resolves.toBe('draft-stable-id');
@@ -776,7 +777,7 @@ describe('flushing before the app exits', () => {
     composer.save.mockRejectedValueOnce({ key: 'backend.errors.draftChangedElsewhere' });
 
     await expect(flushOpenComposerDrafts()).resolves.toBe(false);
-    expect(keepLocalCopy).not.toHaveBeenCalled();
+    expect(keepLocalCopy).toHaveBeenCalledOnce();
   });
 
   it('reaches every open composer and forgets the closed ones', async () => {
