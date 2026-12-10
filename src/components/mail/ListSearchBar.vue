@@ -105,8 +105,15 @@ function clear() {
   align-items: center;
   gap: var(--space-1-5);
   min-width: 0;
-  padding: 0 var(--space-lg) var(--space-2-5);
+  padding: 0 var(--space-sm) var(--space-2-5);
   background: var(--bg-list);
+}
+
+/* Edges on the list's cards; the list below reserves a classic scrollbar's gutter. */
+@media (pointer: fine) {
+  .list-search-bar {
+    padding-inline-end: calc(var(--space-sm) + var(--scrollbar-size));
+  }
 }
 
 .list-search-bar__hint {
