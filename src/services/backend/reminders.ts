@@ -9,7 +9,9 @@ export type { NotificationPermission, ReminderStatus, ShownReminder };
 // Not part of the barrel, so startup does not carry these calls.
 
 export async function backendReminderStatus(): Promise<ReminderStatus> {
-  return invoke<ReminderStatus>('notification_permission_status');
+  // The command used to answer with the bare permission.
+  const answer = await invoke<ReminderStatus | NotificationPermission>('notification_permission_status');
+  return typeof answer === 'string' ? { state: answer, exactAlarms: true } : answer;
 }
 
 export async function backendOpenNotificationSettings(): Promise<void> {
