@@ -48,6 +48,7 @@ import { answerConfirms } from '@/test/dialogs';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { emit, listen } from '@tauri-apps/api/event';
 import { onAction, registerActionTypes } from '@tauri-apps/plugin-notification';
+import { getCurrent, onOpenUrl } from '@tauri-apps/plugin-deep-link';
 
 vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn(async () => () => {}),
@@ -616,6 +617,37 @@ describe('bootstrap entries', () => {
     finish(true);
     await pending;
     expect(backendMobileNotificationResponseHandled).toHaveBeenCalledExactlyOnceWith('background-response');
+    wrapper.unmount();
+  });
+
+  it('treats an external mailto link as a prefill nobody has to rescue', async () => {
+    const pinia = createPinia();
+    const wrapper = boot(useAppBootstrap, pinia);
+    await flushPromises();
+    const composer = useComposerStore(pinia);
+    onTestFinished(() => { vi.mocked(getCurrent).mockResolvedValue(null); });
+    const follow = async (url: string) => {
+      // The handler takes only a URL the platform confirms.
+      vi.mocked(getCurrent).mockResolvedValue([url]);
+      for (const [listener] of vi.mocked(onOpenUrl).mock.calls) listener([url]);
+      await flushPromises();
+    };
+
+    await follow('mailto:mara@example.com?subject=Hallo&body=Text');
+    expect(composer.request).toMatchObject({ to: ['mara@example.com'], subject: 'Hallo', body: 'Text' });
+    expect(composer.request).not.toHaveProperty('unsavedContent');
+    // Escape while the composer is still loading drops it.
+    expect(composer.cancelPending()).toBe(true);
+
+    await follow('mailto:ben@example.com?subject=Again');
+    const host = mount(ComposerHost, { global: { plugins: [pinia, router] }, attachTo: document.body });
+    await flushPromises();
+    useUiStore(pinia).dismissTopmostOverlay();
+    await flushPromises();
+    expect(composeForm.closeWithoutSaving).toHaveBeenCalledOnce();
+    expect(composeForm.persistDraft).not.toHaveBeenCalled();
+    expect(composer.isOpen).toBe(false);
+    host.unmount();
     wrapper.unmount();
   });
 

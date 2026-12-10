@@ -1064,8 +1064,7 @@ export function useAppBootstrap(): void {
             // From a browser or another app; running or cold start alike.
             name: 'mailto:open',
             register: () => installMailtoOpenHandler((target) => {
-              const { recipients, subject, body } = target;
-              composer.openEmail(recipients, { subject, body, unsavedContent: true });
+              composer.openEmail(target.recipients, { subject: target.subject, body: target.body });
             }),
           },
           {

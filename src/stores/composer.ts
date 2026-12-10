@@ -19,8 +19,8 @@ export interface ComposerRequest {
   /** Files that arrive with the request, such as a share from another app. */
   attachments?: BackendOutgoingAttachment[];
   /**
-   * The request was handed over from outside (share, notification reply,
-   * mailto) and its content may exist nowhere else until a draft is saved.
+   * The request was acknowledged to the platform (native share, notification
+   * reply), so its content may exist nowhere else until a draft is saved.
    * Every close path asks `holdsOnlyCopy`, even while the form reports it untouched.
    */
   unsavedContent?: boolean;
@@ -200,7 +200,7 @@ export const useComposerStore = defineStore('composer', () => {
 
   function openEmail(
     to: string[],
-    options: { subject?: string; body?: string; unsavedContent?: boolean } = {},
+    options: { subject?: string; body?: string } = {},
   ) {
     return open({ mode: 'new', to, ...options });
   }
