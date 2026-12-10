@@ -396,7 +396,7 @@ export function useAppBootstrap(): void {
 
     mobileNavigationInFlight = (async () => {
       // Native hands the tap over once: what acts on it loads first.
-      await import('@/mobile/notificationActions');
+      if (backendSupportsNativeCommands()) await import('@/mobile/notificationActions');
       const pending = await backendConsumePendingMobileNotification();
       const threadId = pending.threadId?.trim();
       if (threadId) {
