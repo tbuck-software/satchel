@@ -3,10 +3,10 @@ import { createHash, createPublicKey, timingSafeEqual, verify } from 'node:crypt
 
 export const RELEASE_REPOSITORY = 'tbuck-software/satchel';
 export const PLATFORMS = /** @type {const} */ ({
-  'aarch64-apple-darwin': { platform: 'darwin-aarch64', name: 'mac-arm64', updater: '.app.tar.gz', installer: '.dmg' },
-  'x86_64-apple-darwin': { platform: 'darwin-x86_64', name: 'mac-x64', updater: '.app.tar.gz', installer: '.dmg' },
-  'x86_64-unknown-linux-gnu': { platform: 'linux-x86_64', name: 'linux-x64', updater: '.AppImage', installer: /** @type {string | null} */ (null) },
-  'x86_64-pc-windows-msvc': { platform: 'windows-x86_64', name: 'windows-x64', updater: '-setup.exe', installer: /** @type {string | null} */ (null) },
+  'aarch64-apple-darwin': { platform: 'darwin-aarch64', name: 'mac-arm64', updater: '.app.tar.gz', updaterDir: 'macos', installer: '.dmg', installerDir: 'dmg' },
+  'x86_64-apple-darwin': { platform: 'darwin-x86_64', name: 'mac-x64', updater: '.app.tar.gz', updaterDir: 'macos', installer: '.dmg', installerDir: 'dmg' },
+  'x86_64-unknown-linux-gnu': { platform: 'linux-x86_64', name: 'linux-x64', updater: '.AppImage', updaterDir: 'appimage', installer: /** @type {string | null} */ (null), installerDir: /** @type {string | null} */ (null) },
+  'x86_64-pc-windows-msvc': { platform: 'windows-x86_64', name: 'windows-x64', updater: '-setup.exe', updaterDir: 'nsis', installer: /** @type {string | null} */ (null), installerDir: /** @type {string | null} */ (null) },
 });
 
 /** @param {string} value */

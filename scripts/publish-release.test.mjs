@@ -35,10 +35,13 @@ if (args[0] === 'api') console.log(JSON.stringify([{ref: ${JSON.stringify(`refs/
     GITHUB_REPOSITORY: 'tbuck-software/satchel', GITHUB_REF: 'refs/heads/main' };
   for (const [target, platform] of Object.entries(PLATFORMS)) {
     const bundle = join(root, 'target', target, 'release/bundle');
-    mkdirSync(bundle, { recursive: true });
-    writeFileSync(join(bundle, `Satchel${platform.updater}`), 'signed package fixture');
-    writeFileSync(join(bundle, `Satchel${platform.updater}.sig`), 'signature fixture');
-    if (platform.installer) writeFileSync(join(bundle, `Satchel${platform.installer}`), 'installer fixture');
+    mkdirSync(join(bundle, platform.updaterDir), { recursive: true });
+    writeFileSync(join(bundle, platform.updaterDir, `Satchel${platform.updater}`), 'signed package fixture');
+    writeFileSync(join(bundle, platform.updaterDir, `Satchel${platform.updater}.sig`), 'signature fixture');
+    if (platform.installer && platform.installerDir) {
+      mkdirSync(join(bundle, platform.installerDir), { recursive: true });
+      writeFileSync(join(bundle, platform.installerDir, `Satchel${platform.installer}`), 'installer fixture');
+    }
     execFileSync(process.execPath, [collect, target], { cwd: root, env, stdio: 'pipe' });
     const artifacts = join(root, 'output/release-artifacts', target);
     for (const name of readdirSync(artifacts)) copyFileSync(join(artifacts, name), join(root, 'output/release-assets', name));
