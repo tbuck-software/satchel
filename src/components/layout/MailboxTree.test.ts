@@ -46,7 +46,13 @@ describe('the Drafts row', () => {
     expect(await openDrafts(id)).toEqual({ name: 'inbox' });
   });
 
-  it('keeps the mailbox list across accounts while one of them has server drafts', async () => {
+  // The Drafts page lists server drafts as well; the mailbox view would hide the local ones.
+  it('opens the Drafts view across accounts when one has no server folders', async () => {
+    expect(await openDrafts('')).toEqual({ name: 'drafts' });
+  });
+
+  it('keeps the mailbox list across accounts that all have server folders', async () => {
+    useAccountsStore().accounts = [account('imap', 'imap'), account('gmail', 'gmail')];
     expect(await openDrafts('')).toEqual({ name: 'inbox' });
   });
 

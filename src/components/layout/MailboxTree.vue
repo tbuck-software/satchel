@@ -12,7 +12,7 @@ import { labsSidebarItems } from '@/labs/state';
 import { useThreadActions } from '@/composables/useThreadActions';
 import { matchesWorkflowFilter, type WorkflowFilter } from '@/types/workflow';
 import { MAILBOX_SECTIONS, type CounterMode, type SectionIcon, type SectionSpec } from '@/config/mailboxSections';
-import { showMailList } from '@/router/mailViews';
+import { openFolder, showDrafts, showMailList } from '@/router/mailViews';
 import NavItem from '@/components/ui/NavItem.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import { Ban, Bell, Bookmark, Check, ChevronRight, Clock, FilePen, Folder, Inbox, Send, SendHorizontal, ShieldAlert, Trash2 } from 'lucide';
@@ -187,14 +187,6 @@ function applyWorkflowSelection(accountId: string | null, workflowState: Workflo
   resetToInboxView();
 }
 
-/** Without server folders (POP3) drafts exist only locally, and their mailbox lists nothing. */
-function draftsAreLocalOnly(): boolean {
-  const scope = accounts.activeAccount
-    ? [accounts.activeAccount]
-    : accounts.emailAccounts.filter((account) => accounts.isVisible(account.id));
-  return scope.length > 0 && scope.every((account) => !accounts.capabilitiesFor(account).has_folders);
-}
-
 function openRoute(name: string) {
   emit('navigate');
   void router.push({ name });
@@ -205,8 +197,10 @@ function selectSection(section: SectionSpec, accountId: string | null = null) {
     openRoute(section.routeName!);
     return;
   }
-  if (section.id === 'drafts' && draftsAreLocalOnly()) {
-    openRoute('drafts');
+  if (section.id === 'drafts') {
+    if (accountId !== null) accounts.setActiveAccount(accountId);
+    emit('navigate');
+    void showDrafts(router);
     return;
   }
   if (section.source === 'workflow') {
@@ -217,7 +211,8 @@ function selectSection(section: SectionSpec, accountId: string | null = null) {
 }
 
 function selectFavoriteFolder(accountId: string, path: string) {
-  applyMailboxSelection(accountId, { kind: 'folder', value: path });
+  emit('navigate');
+  void openFolder(router, accountId, path);
 }
 
 const dragHoverFolderKey = ref<string>('');

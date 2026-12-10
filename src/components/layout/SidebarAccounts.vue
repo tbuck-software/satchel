@@ -22,6 +22,7 @@ import { accountCertificateRejection } from '@/utils/certificateRejection';
 import { formatMoment } from '@/utils/listTime';
 import type { AnchorBox } from '@/utils/popoverPlacement';
 import { defineAsyncSurface } from '@/composables/useFocusReturn';
+import { scopeToAccount } from '@/router/mailViews';
 
 const SidebarAccountMenu = defineAsyncSurface(() => import('./SidebarAccountMenu.vue'), { request: 'anchor' });
 
@@ -124,7 +125,7 @@ function openMarker(accountId: string, marker: Marker) {
  */
 function open(accountId: string) {
   if (accounts.activeAccountId === accountId) return;
-  accounts.setActiveAccount(accountId);
+  if (scopeToAccount(router, accountId)) return;
   if (threads.mailboxFilter.kind === 'folder') {
     threads.workflowFilter = 'all';
     threads.setMailboxFilter({ kind: 'section', value: 'inbox' });

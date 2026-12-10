@@ -4,12 +4,14 @@
  * is laid out. Its own lazily loaded component, so the list header that opens
  * it does not carry the menu in the entry chunk.
  */
+import { useRouter } from 'vue-router';
 import ContextMenu from '@/components/ui/ContextMenu.vue';
 import MenuItem from '@/components/ui/MenuItem.vue';
 import { useAccountsStore } from '@/stores/accounts';
 import { useSettingsStore, type InboxGroupingMode } from '@/stores/settings';
 import { useThreadsStore } from '@/stores/threads';
 import type { AnchorBox } from '@/utils/popoverPlacement';
+import { scopeToAccount } from '@/router/mailViews';
 
 const props = defineProps<{
   anchor: AnchorBox | null;
@@ -18,12 +20,13 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ close: [] }>();
 
+const router = useRouter();
 const accounts = useAccountsStore();
 const settings = useSettingsStore();
 const threads = useThreadsStore();
 
 function selectAccount(id: string) {
-  accounts.setActiveAccount(id);
+  scopeToAccount(router, id);
   emit('close');
 }
 
