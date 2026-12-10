@@ -7,6 +7,26 @@ pub const KEYCHAIN_PROMPT_PENDING: &str = "backend.errors.keychainPromptPending"
 /// Message key: the system's question was denied or cancelled.
 pub const KEYCHAIN_ACCESS_DENIED: &str = "backend.errors.keychainAccessDenied";
 
+/// Message key: the key store did not answer.
+pub const CREDENTIAL_KEY_UNAVAILABLE: &str = "backend.errors.credentialKeyUnavailable";
+/// Leads the diagnostic of any other failure to load the key.
+pub(crate) const KEY_UNAVAILABLE_PREFIX: &str = "credential key unavailable";
+
+/// What a stored queue error contains while its action waits for the key.
+pub const KEY_UNAVAILABLE_MARKERS: [&str; 3] = [
+    KEYCHAIN_PROMPT_PENDING,
+    KEYCHAIN_ACCESS_DENIED,
+    CREDENTIAL_KEY_UNAVAILABLE,
+];
+
+/// The key cannot be read now but may be later. A lost key is not this.
+pub fn is_key_unavailable(error: &str) -> bool {
+    error.contains(KEY_UNAVAILABLE_PREFIX)
+        || KEY_UNAVAILABLE_MARKERS
+            .iter()
+            .any(|marker| error.contains(marker))
+}
+
 /// The key may well be there; the user has not let us read it.
 pub fn is_keychain_access_error(error: &str) -> bool {
     error == KEYCHAIN_PROMPT_PENDING || error == KEYCHAIN_ACCESS_DENIED

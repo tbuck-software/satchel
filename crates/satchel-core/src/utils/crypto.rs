@@ -128,7 +128,41 @@ pub fn init_master_key(profile_dir: &Path) -> Result<(), String> {
 }
 
 fn cached_master_key() -> Result<[u8; 32], String> {
-    MASTER_KEY.load(load_key_without_profile)
+    #[cfg(test)]
+    if let Some(error) = key_failure::injected() {
+        return Err(error);
+    }
+    // A waiter on the startup load gets that load's unlabelled error.
+    MASTER_KEY
+        .load(load_key_without_profile)
+        .map_err(key_load_failure)
+}
+
+/// Stands in for a locked keychain on the calling thread; tests have a fixed key.
+#[cfg(test)]
+pub(crate) mod key_failure {
+    thread_local! {
+        static FAILURE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(crate) fn inject(error: Option<&str>) {
+        FAILURE.with(|failure| *failure.borrow_mut() = error.map(str::to_string));
+    }
+
+    pub(super) fn injected() -> Option<String> {
+        FAILURE.with(|failure| failure.borrow().clone())
+    }
+}
+
+/// Labels a load failure so callers can tell an unreadable key from bad data.
+fn key_load_failure(error: String) -> String {
+    if error == master_key_guard::CREDENTIAL_KEY_MISSING
+        || super::keychain_gate::is_key_unavailable(&error)
+    {
+        error
+    } else {
+        format!("{}: {error}", super::keychain_gate::KEY_UNAVAILABLE_PREFIX)
+    }
 }
 
 /// The profile's key, loaded off the async executor. Loading can wait for the
@@ -160,13 +194,7 @@ fn key_for_remembered_profile(
     let Some(profile_dir) = profile_dir else {
         return Err("credential key unavailable: profile directory unknown".to_string());
     };
-    load(profile_dir).map_err(|err| {
-        if err == master_key_guard::CREDENTIAL_KEY_MISSING || is_keychain_access_error(&err) {
-            err
-        } else {
-            format!("credential key unavailable: {err}")
-        }
-    })
+    load(profile_dir).map_err(key_load_failure)
 }
 
 /// Lets the system ask for keychain access from now on, and forgets refusals.

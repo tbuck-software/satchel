@@ -1166,6 +1166,31 @@ impl SyncQueue {
         Ok(woken)
     }
 
+    /// Retry now everything parked while the credential key was locked.
+    pub async fn wake_held_for_key(&self, pool: &SqlitePool) -> Result<u64, String> {
+        let now = Utc::now();
+        let markers = serde_json::to_string(&crate::utils::keychain_gate::KEY_UNAVAILABLE_MARKERS)
+            .map_err(|err| err.to_string())?;
+        let woken = sqlx::query(
+            "UPDATE sync_queue
+             SET next_retry_at = NULL, updated_at = ?, updated_at_ms = ?
+             WHERE status = 'pending' AND next_retry_at IS NOT NULL
+               AND EXISTS (SELECT 1 FROM json_each(?)
+                           WHERE instr(COALESCE(last_error, ''), value) > 0)",
+        )
+        .bind(now.to_rfc3339())
+        .bind(now.timestamp_millis())
+        .bind(markers)
+        .execute(pool)
+        .await
+        .map_err(|err| err.to_string())?
+        .rows_affected();
+        if woken > 0 {
+            self.notify.notify_one();
+        }
+        Ok(woken)
+    }
+
     /// Failed sync changes and automatic forwards held for individual review.
     pub async fn list_failed_sync_actions(
         &self,

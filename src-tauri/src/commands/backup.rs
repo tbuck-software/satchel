@@ -2186,6 +2186,7 @@ pub async fn credentials_status(
 pub async fn unlock_credential_key(
     app: tauri::AppHandle,
     pool: tauri::State<'_, SqlitePool>,
+    state: tauri::State<'_, crate::AppState>,
 ) -> CommandResult<()> {
     let profile = profile_dir(&app)?;
     let unlocked =
@@ -2198,6 +2199,9 @@ pub async fn unlock_credential_key(
             if let Err(error) = crate::utils::crypto::verify_master_key_against(pool.inner()).await
             {
                 tracing::warn!(%error, "credential key check skipped");
+            }
+            if let Err(error) = state.queue.wake_held_for_key(pool.inner()).await {
+                tracing::warn!(%error, "could not wake the actions waiting for the key");
             }
             Ok(())
         }

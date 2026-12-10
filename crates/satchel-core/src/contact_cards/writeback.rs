@@ -697,7 +697,7 @@ impl Session {
                     .await
                     .map_err(|error| SyncError::Transient(error.to_string()))?;
                 let config = crate::accounts::decrypt_account_config(account_id, &stored)
-                    .map_err(SyncError::Permanent)?;
+                    .map_err(SyncError::credential_failure)?;
                 carddav_config(&config)
                     .map(|config| Self::Dav { config })
                     .ok_or_else(|| {
