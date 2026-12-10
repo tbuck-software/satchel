@@ -150,7 +150,8 @@ mod gate {
 
     pub(crate) struct PromptGate {
         entries: Mutex<Entries>,
-        /// Held for every keychain call: the switch is process-wide.
+        /// Held for every keychain call, with the bookkeeping around it: the
+        /// switch is process-wide, and a write must not overtake a read's cache.
         turn: Mutex<()>,
         switch: &'static dyn InteractionSwitch,
     }
@@ -190,6 +191,10 @@ mod gate {
             self.entries.lock().unwrap_or_else(PoisonError::into_inner)
         }
 
+        fn turn(&self) -> MutexGuard<'_, ()> {
+            self.turn.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
         /// The user has read why the system will ask, or wants to try again:
         /// the request that last asked may do so once.
         pub(crate) fn consent(&self) {
@@ -207,6 +212,7 @@ mod gate {
             account: &str,
             read: impl FnOnce() -> Result<Option<[u8; 32]>, KeychainFailure>,
         ) -> Result<Option<[u8; 32]>, String> {
+            let _turn = self.turn();
             let asking = {
                 let entries = self.entries();
                 if let Some((_, key)) = entries.answered.iter().find(|(name, _)| name == account) {
@@ -231,23 +237,25 @@ mod gate {
             access: Access,
             call: impl FnOnce() -> Result<T, KeychainFailure>,
         ) -> Result<T, String> {
+            let _turn = self.turn();
             self.entries().answered.retain(|(name, _)| name != account);
             self.run(account, access, call)
         }
 
         /// The kept keys turned out wrong: read the keychain again.
         pub(crate) fn forget_keys(&self) {
+            let _turn = self.turn();
             self.entries().answered.clear();
         }
 
-        /// Runs one keychain call, asking the user only with consent.
+        /// Runs one keychain call, asking the user only with consent. The
+        /// caller holds the turn.
         fn run<T>(
             &self,
             account: &str,
             access: Access,
             call: impl FnOnce() -> Result<T, KeychainFailure>,
         ) -> Result<T, String> {
-            let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
             let request = (account.to_string(), access);
             let interactive = {
                 let mut entries = self.entries();
@@ -461,6 +469,33 @@ mod gate {
             // A silent read is not kept: the entry may change under us.
             assert_eq!(gate.read_key("b", || Ok(Some([2; 32]))), Ok(Some([2; 32])));
             assert_eq!(gate.read_key("b", || Ok(None)), Ok(None));
+        }
+
+        #[test]
+        fn a_write_during_a_read_leaves_no_stale_key_behind() {
+            let gate: &'static PromptGate =
+                Box::leak(Box::new(PromptGate::new(switch(true, false))));
+            gate.read_key("a", || status(INTERACTION_NOT_ALLOWED).map(|()| None))
+                .unwrap_err();
+            gate.consent();
+            let (inside, entered) = std::sync::mpsc::channel();
+            let (release, wait) = std::sync::mpsc::channel::<()>();
+            // The allowed read has the old key and has not returned yet.
+            let read = std::thread::spawn(move || {
+                gate.read_key("a", || {
+                    inside.send(()).unwrap();
+                    wait.recv().unwrap();
+                    Ok(Some([1; 32]))
+                })
+            });
+            entered.recv().unwrap();
+            let write = std::thread::spawn(move || gate.change("a", Access::Write, || Ok(())));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            release.send(()).unwrap();
+            assert_eq!(read.join().unwrap(), Ok(Some([1; 32])));
+            write.join().unwrap().unwrap();
+
+            assert_eq!(gate.read_key("a", || Ok(Some([2; 32]))), Ok(Some([2; 32])));
         }
 
         #[test]
