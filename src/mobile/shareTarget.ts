@@ -65,7 +65,7 @@ export function rejectedShareMessage(file: BackendSharedContent['rejected'][numb
 export interface ShareTargetDependencies {
   composer: Pick<
     ReturnType<typeof useComposerStore>,
-    'openWithOutcome' | 'whenStored' | 'markStored' | 'retireSource' | 'isOpen'
+    'openWithOutcome' | 'whenStored' | 'markStored' | 'isStored' | 'retireSource' | 'isOpen'
   >;
   /** Runs `task` once the stores are loaded: a cold start must not open the composer on an empty app. */
   afterStartup(task: () => Promise<void>): void;
@@ -91,8 +91,6 @@ const handOffs = new WeakMap<object, Map<string, Promise<boolean>>>();
  * Nothing waits in the WebView.
  */
 export async function installShareTarget(deps: ShareTargetDependencies): Promise<void> {
-  /** Tokens already opened in this process; a failed ack must not open them twice. */
-  const opened = new Set<string>();
   const openComposer = (request: ComposerRequest) => new Promise<ComposerOpenOutcome>((resolve) => {
     deps.afterStartup(async () => {
       let outcome: ComposerOpenOutcome = 'interrupted';
@@ -115,18 +113,18 @@ export async function installShareTarget(deps: ShareTargetDependencies): Promise
    * when there is none, or `false` when the share has to stay.
    */
   async function place(shared: BackendSharedContent): Promise<ComposerRequest | null | false> {
-    if (opened.has(shared.token)) return null;
+    // Stored or declined before a lost ACK, even in an earlier launch: only the ACK is owed.
+    if (deps.composer.isStored(shared.token)) return null;
     announce(shared);
     const request = shareToComposerRequest(shared);
-    let awaited: ComposerRequest | null = null;
     // The test the composer guards by: whatever it would protect is opened before the ack.
     if (holdsOnlyCopy(request)) {
       const outcome = await openComposer(request);
       if (outcome === 'unsaved' || outcome === 'interrupted') return false;
-      if (outcome === 'opened') awaited = request;
+      if (outcome === 'opened') return request;
     }
-    opened.add(shared.token);
-    return awaited;
+    deps.composer.markStored(shared.token);
+    return null;
   }
 
   /** Whether native confirmed the removal; the id is forgotten with it. */

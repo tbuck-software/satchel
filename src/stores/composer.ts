@@ -2,6 +2,7 @@ import { computed, ref } from 'vue';
 import { defineStore } from 'pinia';
 import { t } from '@/i18n/runtime';
 import { backendCommandsAvailable, backendFocusDraftEditor } from '@/services/backend';
+import { nativeSourcePersistence } from '@/persistence/nativeSources';
 import type { BackendOutgoingAttachment } from '@/types/composer';
 
 export type ComposerMode = 'new' | 'reply' | 'reply-all' | 'forward' | 'resend';
@@ -95,7 +96,7 @@ export const useComposerStore = defineStore('composer', () => {
   /** Settles once every request so far is decided; `null` while idle. */
   let openTail: Promise<void> | null = null;
   /** Sources whose content no longer lives only in this window's memory, until native drops them. */
-  const storedSources = new Set<string>();
+  const storedSources = new Set(nativeSourcePersistence.read());
   /** The one pending wait of each source, however many callers share it. */
   const pendingSources = new Map<string, { promise: Promise<void>; resolve: () => void }>();
 
@@ -103,6 +104,8 @@ export const useComposerStore = defineStore('composer', () => {
   function markStored(sourceId: string | undefined) {
     if (!sourceId) return;
     storedSources.add(sourceId);
+    // Written before anyone can ACK, so a lost ACK survives a restart.
+    nativeSourcePersistence.write([...storedSources]);
     pendingSources.get(sourceId)?.resolve();
     pendingSources.delete(sourceId);
   }
@@ -114,6 +117,7 @@ export const useComposerStore = defineStore('composer', () => {
   /** Native confirmed the removal: the id will not be delivered again. */
   function retireSource(sourceId: string) {
     storedSources.delete(sourceId);
+    nativeSourcePersistence.write([...storedSources]);
   }
 
   /**

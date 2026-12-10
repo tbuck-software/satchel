@@ -120,6 +120,7 @@ describe('installShareTarget', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     vi.clearAllMocks();
+    localStorage.clear();
     events.handler = null;
   });
 
@@ -383,6 +384,30 @@ describe('installShareTarget', () => {
     await after.install();
     expect(after.composer.request?.body).toBe('only copy');
     expect(after.composer.instance).toBe(1);
+    expect(queue).toHaveLength(0);
+  });
+
+  it.each([
+    ['stored by the composer', {}, undefined],
+    ['declined for the open draft', {}, 'kept' as const],
+    ['with nothing to open', { text: null, omittedFiles: 1 }, undefined],
+  ])('only retries the ack after a restart for a share %s', async (_name, content, answer) => {
+    const queue = nativeQueue(share({ text: 'only copy', ...content }));
+    backend.backendAckPendingShare.mockRejectedValueOnce(new Error('ipc down'));
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const guard = answer ? vi.fn(async () => answer) : undefined;
+    const before = setup(guard);
+    if (answer) await before.composer.open({ mode: 'new', body: 'existing draft' });
+    await before.install();
+    expect(queue).toHaveLength(1);
+    disposeAll();
+
+    setActivePinia(createPinia());
+    const after = setup();
+    await after.install();
+    expect(after.composer.isOpen).toBe(false);
+    expect(after.warn).not.toHaveBeenCalled();
+    expect(backend.backendAckPendingShare).toHaveBeenCalledTimes(2);
     expect(queue).toHaveLength(0);
   });
 

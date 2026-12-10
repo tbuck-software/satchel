@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { REPLACE_GUARD_WAIT_MS, useComposerStore, type ComposerReplaceOutcome } from './composer';
@@ -65,6 +66,7 @@ describe('composer store', () => {
 
 describe('content native still holds', () => {
   beforeEach(() => {
+    localStorage.clear();
     setActivePinia(createPinia());
   });
 

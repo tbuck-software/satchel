@@ -55,6 +55,9 @@ export async function handleNotificationAction(
   threadId: string,
 ): Promise<NotificationActionOutcome> {
   const action = notificationAction(notification);
+  const sourceId = typeof notification.responseId === 'string' ? notification.responseId : undefined;
+  // A reply stored or declined before a lost ACK: only the ACK is owed.
+  if (action === MAIL_ACTIONS.reply && sourceId && composer.isStored(sourceId)) return 'done';
 
   if (action === MAIL_ACTIONS.archive) {
     if ((await threads.ensureThreadLoaded(threadId)) === 'missing') return settleMissingThread(threadId);
@@ -104,13 +107,16 @@ export async function handleNotificationAction(
       replyToMessageId,
       body: notificationReplyText(notification),
       unsavedContent: true,
-      ...(typeof notification.responseId === 'string' ? { sourceId: notification.responseId } : {}),
+      ...(sourceId ? { sourceId } : {}),
     };
     const opened = await composer.openWithOutcome(reply);
     // Nobody answered the replacement question, or the user agreed but the
     // open draft could not be saved: the reply text exists nowhere else yet.
     if (opened === 'unsaved' || opened === 'interrupted') return opened;
-    if (opened !== 'opened') return 'cancelled';
+    if (opened !== 'opened') {
+      composer.markStored(sourceId);
+      return 'cancelled';
+    }
     // 'done' ACKs the response, so the composer has to hold the text on disk first.
     await composer.whenStored(reply);
     await backendDismissMobileNotifications([threadId]).catch(() => {});

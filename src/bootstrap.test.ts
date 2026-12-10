@@ -311,6 +311,7 @@ describe('bootstrap entries', () => {
     vi.mocked(backendMobileNotificationResponseHandled).mockImplementation(async () => {});
     vi.mocked(listen).mockImplementation(async () => () => {});
     useToast().clear();
+    localStorage.removeItem('satchel.composer.nativeSources.v1');
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await router.push('/inbox');
@@ -1281,6 +1282,25 @@ describe('bootstrap entries', () => {
       await vi.waitFor(() => expect(composer.isStored('held-item')).toBe(false));
       expect(composer.instance).toBe(1);
       expect(useConfirm().state.pending).toBeNull();
+    });
+
+    it.each(['share', 'reply'] as const)('only retries the ACK of a stored %s after a restart', async (kind) => {
+      const source = sources[kind]('typed elsewhere');
+      const ackCommand = vi.mocked(kind === 'share' ? backendAckPendingShare : backendMobileNotificationResponseHandled);
+      ackCommand.mockRejectedValueOnce(new Error('ipc down'));
+      const before = newApp();
+      mounted.push(mount(ComposerHost, { global: { plugins: [before.pinia, router] } }));
+      const first = boot(useAppBootstrap, before.pinia);
+      source.deliver();
+      await vi.waitFor(() => expect(source.acks()).toBe(1));
+      await flushPromises();
+      first.unmount();
+
+      const after = newApp();
+      boot(useAppBootstrap, after.pinia);
+      await vi.waitFor(() => expect(source.acks()).toBe(2));
+      await vi.waitFor(() => expect(after.composer.isStored('held-item')).toBe(false));
+      expect(after.composer.isOpen).toBe(false);
     });
 
     it.each(['share', 'reply'] as const)('opens a %s again after a restart that never stored it', async (kind) => {
