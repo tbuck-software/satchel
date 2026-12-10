@@ -450,7 +450,7 @@ pub fn remove_local_backup_master_key(directory: &Path) -> Result<(), String> {
 }
 
 #[cfg(desktop)]
-pub(crate) fn remove_local_backup_master_key_with(
+fn remove_local_backup_master_key_with(
     directory: &Path,
     remove: impl FnOnce(&str) -> Result<(), String>,
 ) -> Result<(), String> {
@@ -893,11 +893,7 @@ pub(crate) fn profile_account(profile_dir: &Path) -> String {
     }
 }
 
-pub(crate) fn write_verified(
-    entries: &dyn KeyEntries,
-    account: &str,
-    key: &[u8; 32],
-) -> Result<(), String> {
+fn write_verified(entries: &dyn KeyEntries, account: &str, key: &[u8; 32]) -> Result<(), String> {
     entries.write(account, key)?;
     if entries.read(account)? != Some(*key) {
         return Err("keychain master key read-back did not match".to_string());

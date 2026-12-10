@@ -26,8 +26,6 @@ use crate::{
     },
 };
 
-#[cfg(desktop)]
-pub mod pre_install;
 pub mod publication;
 
 const READY: &str = "satchel.restore-ready.json";
@@ -2520,6 +2518,44 @@ mod tests {
         .await
         .unwrap();
         pool.close().await;
+    }
+
+    /// The installers' backup is a snapshot and no key: it restores into the
+    /// profile it came from, and into no other.
+    #[tokio::test]
+    async fn a_keyless_installer_snapshot_restores_under_the_profiles_own_key() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = directory.path().join("profile");
+        let backup = directory.path().join("pre-install");
+        fs::create_dir_all(&profile).unwrap();
+        fs::create_dir_all(&backup).unwrap();
+        fs::write(backup.join("sealed-with-profile-key"), "note").unwrap();
+        let database = backup.join(DATABASE);
+        backup_file(&database, &BACKUP_KEY).await;
+        let entries = MemoryEntries::default();
+        let carried = crypto::backup_master_keys(&backup, None).unwrap();
+        assert!(carried.is_empty());
+
+        // The profile's key is gone: nothing here can stand in for it.
+        stage_restore_adopting_key(&profile, &database, &carried, &entries)
+            .await
+            .unwrap_err();
+        // A row sealed with another key refuses the whole restore.
+        let mixed = directory.path().join("mixed.db");
+        backup_file(&mixed, &BACKUP_KEY).await;
+        let other = crypto::encrypt_aead_with_key("x", &STALE_KEY, test_context("config")).unwrap();
+        execute_on(&mixed, "UPDATE accounts SET config = ?", other).await;
+        let error = stage_restore_with(&profile, &mixed, &carried, Some(&BACKUP_KEY), &entries)
+            .await
+            .unwrap_err();
+        assert_eq!(error, "backend.errors.restoreKeyMismatch");
+        assert!(!restore_pending(&profile));
+        assert!(pending_files(&profile).is_empty());
+
+        stage_restore_with(&profile, &database, &carried, Some(&BACKUP_KEY), &entries)
+            .await
+            .unwrap();
+        assert!(restore_pending(&profile));
     }
 
     #[tokio::test]

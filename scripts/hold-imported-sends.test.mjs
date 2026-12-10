@@ -21,13 +21,12 @@ function withSnapshot(test) {
 }
 
 describe('Stable to Daily send holding', () => {
-  it('holds only the copied queue before switching either the Daily key or database', () => {
+  it('holds only the copied queue before switching the Daily database', () => {
     const snapshot = importScript.indexOf('sqliteLiteral(tempDb)');
     const hold = importScript.indexOf('holdImportedSends(tempDb)');
     expect(hold).toBeGreaterThan(snapshot);
-    expect(hold).toBeLessThan(importScript.indexOf('copyProfileMasterKey(stableRoot, dailyRoot)'));
     const activation = importScript.indexOf('advanceImportedCutoff(tempDb)');
-    expect(activation).toBeGreaterThan(importScript.indexOf('copyProfileMasterKey(stableRoot, dailyRoot)'));
+    expect(activation).toBeGreaterThan(hold);
     expect(activation).toBeLessThan(importScript.indexOf('renameSync(tempDb, dailyDb)'));
   });
 

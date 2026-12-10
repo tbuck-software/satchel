@@ -48,12 +48,28 @@ as `SATCHEL_GMAIL_DESKTOP_CLIENT_SECRET`. This is public client metadata, as
 [Google documents](https://developers.google.com/identity/protocols/oauth2/#installed).
 Confidential Web application client secrets must never be shipped. Generic
 `SATCHEL_*_CLIENT_SECRET` inputs remain development-only.
-The installer makes a consistent SQLite `.backup` snapshot before replacing the
-app. It also saves the credential master key in a separate Keychain item and
-writes its account name to `master-key.keychain` in the backup directory.
-Restore through Backup & Export uses that item. Automatic snapshots depend on
-this Mac's Keychain; use a passphrase-protected app backup for transfer to
-another machine. Pruning an automatic backup also deletes its Keychain snapshot.
+
+### Installer backups
+
+Before replacing the app, the installers take a `.backup` snapshot with
+`sqlite3`, check it (`integrity_check`) and publish it in one rename as
+`backups/pre-install-<time>-<suffix>`, keeping the newest three. They never read,
+write or delete a keychain entry.
+
+The folder holds no key, only `sealed-with-profile-key`. That is enough for its
+one purpose, going back after an update: it is restored on the same Mac into the
+same profile, and an update does not touch that profile's keychain entry, so
+Restore opens the stored sign-ins with the key the profile already has. A copy of
+the key would add nothing there and was a second thing to protect. Restore
+checks every sealed row against that key and stages nothing if one does not open
+it; the installer cannot check this without reading the key. If the profile's
+key is lost, or on another Mac or profile, Restore refuses such a snapshot; the
+database file still holds the mail.
+
+Backups made by older installers also keep a key in a keychain entry named in
+`master-key.keychain`. The installers leave those folders alone; pruning a backup
+folder under Backup & Export removes the entry with it.
+
 For a portable backup, use Settings → Backup & Export: the database and its
 master key must travel together, with the key wrapped in a user passphrase.
 `VACUUM INTO` or `sqlite3 .backup` can produce a database snapshot, but that
@@ -71,13 +87,12 @@ than moving the tag. Override installs are unversioned. Before a release, keep t
 and `src-tauri/tauri.conf.json` aligned, then regenerate the lockfiles. Push the
 release tag explicitly after reviewing the installed build.
 
-`make import-daily-data` snapshots the existing Daily database and key first,
-then copies the Stable master key into Daily's profile-specific Keychain entry
-and verifies the read-back before replacing the database. It accepts legacy
-`pgp-master-key-v1` files, retaining an owner-only file fallback if Keychain is
-unavailable. A missing or unreadable keychain-only key stops the import. The
-scripts pass keys to `security -i` over stdin, capture both output streams, and
-never include key material in process arguments or diagnostic messages.
+`make import-daily-data` snapshots the existing Daily database first, then
+replaces it with a snapshot of Stable's. It copies no key: Stable's stored
+sign-ins cannot be opened by Daily, which offers to reset them so you can sign in
+again. To bring them along, use Settings → Backup & Export in Satchel (with a
+passphrase) and Restore in Satchel Daily instead. After a reset in Daily, the
+snapshot taken before the import no longer restores its own sign-ins.
 
 ## Keychain prompts
 
@@ -95,15 +110,6 @@ A new profile creates its own entry and reads no other installation's. The
 shared entry `pgp-master-key-v1`, written by old single-profile versions, is
 read only when the profile's database holds secrets that its own key does not
 open. Moving between builds signed by different identities asks once.
-
-The command-line installers (`install:mac`, `install:daily:mac`,
-`install-satchel.mjs`) ask the installed app for the pre-install backup
-(`satchel --pre-install-backup`), so no key leaves the app's own keychain access
-and macOS does not ask. An installed version from before that flag is not
-started for it: the installer reads the key with `/usr/bin/security` itself,
-macOS asks on its behalf, and the installer says to choose **Allow**, never
-**Always Allow**, because any script can run that tool. Either way the key is
-checked against the snapshot first.
 
 Every keychain call is silent first, and all of them take turns. If macOS would
 have to ask, a banner says why; **Continue** lets that one entry ask once. A
@@ -348,8 +354,8 @@ key. It has no npm dependency or access token of its own.
 
 The installer downloads a prebuilt app, verifies its Tauri/minisign signature
 against the public key in the checkout, checks the bundle identifier and code
-signature, asks the running app to quit, creates a consistent SQLite/keychain
-backup, and replaces the app atomically. An unsuccessful draft save prevents
+signature, asks the running app to quit, takes a verified database backup (see
+"Installer backups"), and replaces the app atomically. An unsuccessful draft save prevents
 quit and stops installation. The app's signing identity is preserved.
 
 While the repository is private, `gh auth login` supplies access to release

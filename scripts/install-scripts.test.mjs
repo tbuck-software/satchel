@@ -48,30 +48,13 @@ describe('install-mac script', () => {
     }
   });
 
-  it('preserves the keychain-only key in automatic backups and cleans it up when pruning', () => {
-    expect(installMac).toContain('copyProfileMasterKey(appSupportRoot, backupDir, { backup: true, database: target })');
-    expect(installMac.indexOf('removeBackupMasterKey(join(backupsRoot, stale))'))
-      .toBeLessThan(installMac.indexOf('rmSync(join(backupsRoot, stale)'));
-    expect(installMac).not.toContain('falling back to a raw file copy');
-  });
-
-  it('verifies the imported key before replacing Daily data and preserves the previous key', () => {
-    expect(importDaily).toContain('copyProfileMasterKey(dailyRoot, backupDir, { backup: true })');
-    const transfer = importDaily.indexOf('copyProfileMasterKey(stableRoot, dailyRoot)');
-    expect(transfer).toBeGreaterThan(importDaily.indexOf('backupDailyData();'));
-    expect(transfer).toBeLessThan(importDaily.indexOf('renameSync(tempDb, dailyDb)'));
+  it('replaces Daily data only after a keyless backup of it', () => {
+    expect(importDaily.indexOf('renameSync(tempDb, dailyDb)')).toBeGreaterThan(importDaily.indexOf('backupDailyData();'));
     expect(importDaily).not.toContain('Daily can reuse existing Keychain entries');
     expect(importDaily).toContain("filter: (source) => source !== join(stableRoot, 'crypto', 'master.key')");
     expect(importDaily).toContain("filter: (source) => source !== join(dailyRoot, 'crypto', 'master.key')");
-  });
-
-  it('lets an app that can take the backup do it, before reading any key itself', () => {
-    for (const script of [installMac, installRelease]) {
-      const asked = script.indexOf('backupThroughApp(');
-      expect(asked).toBeGreaterThan(-1);
-      expect(script.indexOf('copyProfileMasterKey(', asked)).toBeGreaterThan(asked);
-      expect(script).not.toContain('"Always Allow" avoids');
-    }
+    expect(importDaily).not.toContain('copyProfileMasterKey');
+    expect(installMac).not.toContain('falling back to a raw file copy');
   });
 
   it('keeps a rollback path when replacing the bundle fails mid-way', () => {

@@ -5,7 +5,6 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -21,8 +20,7 @@ import {
   stableInstallProblem,
   versionTagProblem,
 } from './install-mac-helpers.mjs';
-import { appCanBackUp, backupThroughApp, SECURITY_PROMPT_NOTE } from './app-backup.mjs';
-import { copyProfileMasterKey, removeBackupMasterKey } from './profile-master-key.mjs';
+import { backupProfile, describeBackup } from './pre-install-backup.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -232,73 +230,9 @@ function openInstalledApp() {
   process.exit(1);
 }
 
-/** How many pre-install/pre-import backups to keep. */
-const BACKUP_KEEP = 3;
-
-/**
- * Delete all but the newest `BACKUP_KEEP` backups.
- *
- * Without this every install left a full copy behind forever: 128 of them had
- * accumulated to ~370 GB on a disk that was 91% full.
- */
-function pruneOldBackups() {
-  const backupsRoot = join(appSupportRoot, 'backups');
-  if (!existsSync(backupsRoot)) return;
-
-  // Sort by the embedded timestamp, not the whole name: "pre-import-…" sorts
-  // before "pre-install-…" lexically, so a plain sort would rank a newer
-  // import backup below an older install one and delete the wrong files.
-  /** @param {string} name */
-  const timestampOf = (name) => name.replace(/^pre-(install|import)-/, '');
-  const entries = readdirSync(backupsRoot)
-    .filter((name) => name.startsWith('pre-install-') || name.startsWith('pre-import-'))
-    .sort((a, b) => timestampOf(b).localeCompare(timestampOf(a)));
-
-  for (const stale of entries.slice(BACKUP_KEEP)) {
-    try {
-      removeBackupMasterKey(join(backupsRoot, stale));
-      rmSync(join(backupsRoot, stale), { recursive: true, force: true });
-      console.log(`Removed old backup ${stale}`);
-    } catch (error) {
-      console.warn(`Could not remove old backup ${stale}: ${error.message}`);
-    }
-  }
-}
-
 function backupAppData() {
-  const dbPath = join(appSupportRoot, 'satchel.db');
-  if (!existsSync(dbPath)) {
-    return;
-  }
-
-  if (appCanBackUp(channel.targetApp)) {
-    console.log(`Backed up ${channel.appName} data to ${backupThroughApp(channel.targetApp)}`);
-    return;
-  }
-
-  const backupDir = join(appSupportRoot, 'backups', `pre-install-${timestamp()}`);
-  mkdirSync(backupDir, { recursive: true });
-
-  // Use SQLite's backup API rather than copying db + wal + shm.
-  //
-  // A raw copy of a live database can catch a torn write, and it duplicated a
-  // multi-gigabyte WAL alongside the database — that WAL was most of the
-  // backup bloat. `.backup` folds the WAL in and writes one consistent file.
-  const target = join(backupDir, 'satchel.db');
-  const result = spawnSync('sqlite3', [dbPath, `.backup '${target.replace(/'/g, "''")}'`], {
-    stdio: 'inherit',
-  });
-
-  if (result.status !== 0) {
-    console.error('sqlite3 .backup failed; installation stopped before replacing the app.');
-    process.exit(result.status ?? 1);
-  }
-
-  console.log(SECURITY_PROMPT_NOTE);
-  copyProfileMasterKey(appSupportRoot, backupDir, { backup: true, database: target });
-
-  console.log(`Backed up ${channel.appName} data to ${backupDir}`);
-  pruneOldBackups();
+  const backup = backupProfile(appSupportRoot);
+  if (backup) console.log(describeBackup(backup));
 }
 
 if (process.platform !== 'darwin') {
