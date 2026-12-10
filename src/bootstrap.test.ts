@@ -1336,6 +1336,26 @@ describe('bootstrap entries', () => {
       expect(after.composer.isOpen).toBe(false);
     });
 
+    it('only acknowledges a chat reply the backend kept, after a lost ACK and a restart', async () => {
+      const source = sources.reply('chat line');
+      vi.mocked(backendNotificationReplyTarget).mockResolvedValueOnce({
+        thread_id: 'held-thread', message_id: null, action: 'chat',
+      });
+      vi.mocked(backendMobileNotificationResponseHandled).mockRejectedValueOnce(new Error('ipc down'));
+      const first = boot(useAppBootstrap, newApp().pinia);
+      source.deliver();
+      await vi.waitFor(() => expect(source.acks()).toBe(1));
+      await flushPromises();
+      first.unmount();
+
+      const after = newApp();
+      boot(useAppBootstrap, after.pinia);
+      await vi.waitFor(() => expect(source.acks()).toBe(2));
+      // The chat may have sent or cleared the line: asking again would bring it back.
+      expect(backendNotificationReplyTarget).toHaveBeenCalledOnce();
+      expect(after.composer.isOpen).toBe(false);
+    });
+
     it.each(['share', 'reply'] as const)('opens a %s again after a restart that never stored it', async (kind) => {
       const source = sources[kind]('typed elsewhere');
       const before = newApp();

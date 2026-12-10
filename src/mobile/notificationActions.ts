@@ -90,6 +90,8 @@ export async function handleNotificationAction(
       return 'failed';
     }
     if (target.action === 'chat') {
+      // The backend keeps the line now; a replay must not hand it over again.
+      composer.markStored(sourceId);
       await openNotificationTarget(router, composer, target);
       await backendDismissMobileNotifications([threadId]).catch(() => {});
       return 'done';
