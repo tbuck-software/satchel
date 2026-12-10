@@ -3,6 +3,7 @@ import { defineStore } from 'pinia';
 import { t } from '@/i18n/runtime';
 import { backendCommandsAvailable, backendFocusDraftEditor } from '@/services/backend';
 import { nativeSourcePersistence } from '@/persistence/nativeSources';
+import { setMailtoOpener } from '@/utils/mailtoOpener';
 import type { BackendOutgoingAttachment } from '@/types/composer';
 
 export type ComposerMode = 'new' | 'reply' | 'reply-all' | 'forward' | 'resend';
@@ -312,6 +313,8 @@ export const useComposerStore = defineStore('composer', () => {
     close();
     return true;
   }
+
+  setMailtoOpener(openEmail);
 
   return {
     request,

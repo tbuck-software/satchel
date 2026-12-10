@@ -182,6 +182,20 @@ function gzipBytes(file) {
   return gzipSync(readFileSync(path.join(root, 'dist', file))).byteLength;
 }
 
+/* The viewer renders one mail file and never loads the composer (AGENTS.md "Nachrichten-Viewer"). */
+const VIEWER_BANNED_STORE = 'src/stores/composer.ts';
+{
+  /** @type {Record<string, string[]>} */
+  const stores = JSON.parse(readFileSync(path.join(root, 'dist', '.vite', 'store-modules.json'), 'utf8'));
+  if (!Object.values(stores).some((modules) => modules.includes(VIEWER_BANNED_STORE))) {
+    throw new Error(`${VIEWER_BANNED_STORE} is in no chunk; the viewer guard checks nothing`);
+  }
+  if ([...staticGraph('viewer.html')].some((key) => stores[manifest[key]?.file ?? '']?.includes(VIEWER_BANNED_STORE))) {
+    process.exitCode = 1;
+    process.stderr.write(`viewer.html must not load ${VIEWER_BANNED_STORE}\n`);
+  }
+}
+
 /* Reached only by a navigation or a failure: a chunk of their own, outside the first frame. */
 const LOADED_ON_USE = ['surfaceFailure', 'draftsDestination'];
 
