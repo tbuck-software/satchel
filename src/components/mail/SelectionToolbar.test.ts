@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const harness = vi.hoisted(() => ({
   ids: ['one', 'two', 'three'],
   canTrash: vi.fn(() => true),
-  archive: vi.fn(), toggleDone: vi.fn(), allDone: vi.fn(() => false), trash: vi.fn(), setRead: vi.fn(), openPicker: vi.fn(), openReminder: vi.fn(),
+  archive: vi.fn(), toggleDone: vi.fn(), allDone: vi.fn(() => false), trash: vi.fn(), setRead: vi.fn(), openPicker: vi.fn(), openReminderPicker: vi.fn(),
 }));
 vi.mock('@/stores/threads', () => ({ useThreadsStore: () => ({
   selectedThreadIds: harness.ids,
@@ -13,7 +13,7 @@ vi.mock('@/stores/threads', () => ({ useThreadsStore: () => ({
   find: () => undefined,
 }) }));
 vi.mock('@/stores/ui', () => ({ useUiStore: () => ({
-  openReminder: harness.openReminder, registerOverlay: () => () => {},
+  openReminderPicker: harness.openReminderPicker, registerOverlay: () => () => {},
 }) }));
 vi.mock('@/stores/topics', () => ({ useTopicsStore: () => ({ openPicker: harness.openPicker }) }));
 vi.mock('@/composables/useThreadActions', () => ({ useThreadActions: () => harness }));
@@ -45,7 +45,7 @@ describe('selection toolbar', () => {
     await buttons[4]!.trigger('click');
     await flushPromises();
     expect(harness.toggleDone).toHaveBeenCalledWith(harness.ids);
-    expect(harness.openReminder).toHaveBeenCalledWith(harness.ids);
+    expect(harness.openReminderPicker).toHaveBeenCalledWith(harness.ids, expect.objectContaining({ anchor: expect.any(Object) }));
     expect(harness.trash).toHaveBeenCalledWith(harness.ids);
     expect(harness.setRead).toHaveBeenCalledWith(harness.ids, true, { undo: true });
     expect(harness.openPicker).toHaveBeenCalledWith({ itemType: 'thread', itemIds: harness.ids });

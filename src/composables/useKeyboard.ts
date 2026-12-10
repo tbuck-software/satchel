@@ -455,14 +455,14 @@ export function useKeyboard() {
     }
 
     if (matches(event, 'moveSnoozed')) {
-      ui.openReminder(targetIds());
+      ui.openReminderPicker(targetIds());
       return true;
     }
 
     if (matches(event, 'followUp')) {
       const ids = targetIds();
       if (ids.length === 0) return false;
-      ui.openFollowUp(ids);
+      ui.openReminderPicker(ids, { mode: 'followUp' });
       return true;
     }
 

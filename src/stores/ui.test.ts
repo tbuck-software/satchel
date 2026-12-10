@@ -176,3 +176,45 @@ describe('the reminder step of the palette', () => {
     expect(ui.omniReminderChoice).toBeNull();
   });
 });
+
+describe('the reminder picker at the pointer', () => {
+  const anchor = { left: 10, top: 20, right: 10, bottom: 20 };
+
+  it('opens at the anchor for threads, follow-ups and other dates', () => {
+    const ui = useUiStore();
+    ui.openReminderPicker(['a', 'b', 'a'], { anchor });
+    expect(ui.reminderPicker).toEqual({ mode: 'snooze', threadIds: ['a', 'b'], choice: null, anchor });
+    expect(ui.omniOpen).toBe(false);
+
+    ui.openReminderPicker(['a'], { mode: 'followUp' });
+    expect(ui.reminderPicker).toMatchObject({ mode: 'followUp', anchor: null });
+
+    ui.closeReminderPicker();
+    expect(ui.reminderPicker).toBeNull();
+    ui.openReminderPicker([]);
+    expect(ui.reminderPicker).toBeNull();
+  });
+
+  it('stays in the palette when the palette asked for a date', () => {
+    const ui = useUiStore();
+    ui.openOmni();
+    ui.openReminderPicker(['a'], { anchor });
+
+    expect(ui.reminderPicker).toBeNull();
+    expect(ui.omniMode).toBe('reminder');
+    expect(ui.omniTargetThreadIds).toEqual(['a']);
+  });
+
+  it('uses the palette sheet on a phone', () => {
+    const width = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
+    try {
+      const ui = useUiStore();
+      ui.openReminderPicker(['a'], { mode: 'followUp', anchor });
+      expect(ui.reminderPicker).toBeNull();
+      expect(ui.omniMode).toBe('followUp');
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
+    }
+  });
+});

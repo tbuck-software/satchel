@@ -1,6 +1,7 @@
 import { computed, onScopeDispose, ref, watch } from 'vue';
 import { defineStore } from 'pinia';
 import { uiPersistence } from '@/persistence/ui';
+import type { AnchorBox } from '@/utils/popoverPlacement';
 
 export type InputMode = 'normal' | 'command' | 'insert';
 
@@ -37,6 +38,16 @@ export interface OmniReminderChoice {
   onChoose: (isoDate: string) => void;
 }
 
+/** What the reminder popover sets a date for, and where it opens. */
+export interface ReminderPickerRequest {
+  mode: 'snooze' | 'followUp';
+  threadIds: string[];
+  /** Set when the date is for something other than the threads (a topic's due date). */
+  choice: OmniReminderChoice | null;
+  /** Click point or trigger box; null opens it at the selected row. */
+  anchor: AnchorBox | null;
+}
+
 export const useUiStore = defineStore('ui', () => {
   const inputMode = ref<InputMode>('normal');
   const omniOpen = ref(false);
@@ -46,6 +57,7 @@ export const useUiStore = defineStore('ui', () => {
   const omniReminderChoice = ref<OmniReminderChoice | null>(null);
   /** The reminder step was entered from the open palette, so Escape goes back to its list. */
   const omniReminderFromPalette = ref(false);
+  const reminderPicker = ref<ReminderPickerRequest | null>(null);
   const keySequenceHint = ref('');
   const shortcutsOpen = ref(false);
   const settingsOpen = ref(false);
@@ -133,6 +145,31 @@ export const useUiStore = defineStore('ui', () => {
     omniReminderChoice.value = null;
     omniOpen.value = true;
     inputMode.value = 'insert';
+  }
+
+  /**
+   * The date picker at the pointer. The palette keeps its own date step while
+   * it is open, and a phone keeps the sheet: there is no pointer to open at.
+   */
+  function openReminderPicker(
+    threadIds: string[],
+    options: { mode?: ReminderPickerRequest['mode']; choice?: OmniReminderChoice | null; anchor?: AnchorBox | null } = {},
+  ) {
+    const ids = Array.from(new Set(threadIds)).filter(Boolean);
+    const mode = options.mode ?? 'snooze';
+    const choice = options.choice ?? null;
+    if (ids.length === 0 && !choice) return;
+    if (isMobile.value || (omniOpen.value && omniMode.value === 'default')) {
+      if (mode === 'followUp' && !choice) openFollowUp(ids);
+      else openReminder(ids, choice);
+      return;
+    }
+    if (omniOpen.value) closeOmni();
+    reminderPicker.value = { mode, threadIds: ids, choice, anchor: options.anchor ?? null };
+  }
+
+  function closeReminderPicker() {
+    reminderPicker.value = null;
   }
 
   function leaveOmniStep(): boolean {
@@ -375,6 +412,9 @@ export const useUiStore = defineStore('ui', () => {
     newSendersExpanded,
     openOmni,
     openReminder,
+    reminderPicker,
+    openReminderPicker,
+    closeReminderPicker,
     openFollowUp,
     leaveOmniStep,
     showKeySequenceHint,

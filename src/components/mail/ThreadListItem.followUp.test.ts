@@ -39,10 +39,10 @@ import ThreadListItem from './ThreadListItem.vue';
 
 const DUE = '2026-10-01T08:00:00.000Z';
 
-/** The row asks the palette's reminder step for a date; this answers it. */
+/** The row asks the reminder picker for a date; this answers it. */
 function pickDate() {
-  const choice = useUiStore().omniReminderChoice;
-  expect(choice, 'the row opens the palette reminder step').not.toBeNull();
+  const choice = useUiStore().reminderPicker?.choice;
+  expect(choice, 'the row opens the reminder picker').toBeTruthy();
   choice!.onChoose(DUE);
 }
 
@@ -133,7 +133,7 @@ describe('scheduling a follow-up from the thread row', () => {
     wrapper.unmount();
   });
 
-  it('opens the palette in reminder mode for the snooze entry', async () => {
+  it('opens the reminder picker where the row menu was for the snooze entry', async () => {
     const wrapper = mountRow();
     await wrapper.get('article').trigger('contextmenu', { clientX: 20, clientY: 30 });
     await vi.waitFor(() => expect(document.body.querySelector('.context-menu')).not.toBeNull());
@@ -144,10 +144,13 @@ describe('scheduling a follow-up from the thread row', () => {
     await nextTick();
 
     const ui = useUiStore();
-    expect(ui.omniOpen).toBe(true);
-    expect(ui.omniMode).toBe('reminder');
-    expect(ui.omniTargetThreadIds).toEqual(['thread-1']);
-    expect(ui.omniReminderChoice).toBeNull();
+    expect(ui.omniOpen).toBe(false);
+    expect(ui.reminderPicker).toEqual({
+      mode: 'snooze',
+      threadIds: ['thread-1'],
+      choice: null,
+      anchor: { left: 20, top: 30, right: 20, bottom: 30 },
+    });
     wrapper.unmount();
   });
 

@@ -13,6 +13,7 @@ import { useToast } from '@/composables/useToast';
 import type { InboxSenderBucket } from '@/stores/settings';
 import type { ThreadCategory } from '@/types/mail';
 import { useShortcutHints } from '@/composables/useShortcutHints';
+import { anchorFromEvent } from '@/utils/eventAnchor';
 import type { AnchorBox } from '@/utils/popoverPlacement';
 import { offersNotSpam } from '@/utils/threadList';
 import { defineAsyncSurface } from '@/composables/useFocusReturn';
@@ -123,7 +124,7 @@ function run(action: 'pin' | 'aside' | 'waiting' | 'spam' | 'notSpam') {
         </template>
         {{ allDone ? t('thread.selection.toInbox', { count: threads.selectedThreadIds.length }) : t('thread.selection.done', { count: threads.selectedThreadIds.length }) }}
       </AppButton>
-      <AppButton variant="ghost" size="sm" :disabled="busy" :title="t('thread.actions.snooze')" :shortcut="hint('moveSnoozed')" @click="ui.openReminder(ids())">
+      <AppButton variant="ghost" size="sm" :disabled="busy" :title="t('thread.actions.snooze')" :shortcut="hint('moveSnoozed')" @click="ui.openReminderPicker(ids(), { anchor: anchorFromEvent($event) })">
         <template #icon><AppIcon :icon="Clock" /></template>
         {{ t('thread.actions.snooze') }}
       </AppButton>

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { parseReminderDate, reminderSuggestions } from './reminderDate';
+import { parseReminderDate, presetSuggestions, reminderSuggestions } from './reminderDate';
+import { defaultReminderPresets } from './reminderPresets';
 
 const now = new Date(2026, 7, 12, 10, 30, 0, 0);
 
@@ -24,11 +25,31 @@ describe('reminderDate', () => {
   });
 
   it('shows presets for an empty second step and one parsed result while typing', () => {
-    expect(reminderSuggestions('', now)).toHaveLength(4);
-    const parsed = reminderSuggestions('tomorrow 4pm', now);
+    expect(reminderSuggestions('', now, 'en', defaultReminderPresets())).toHaveLength(5);
+    const parsed = reminderSuggestions('tomorrow 4pm', now, 'en', defaultReminderPresets());
     expect(parsed).toHaveLength(1);
     expect(parsed[0]!.label).toBe('Snooze');
   });
+
+  it('resolves configured presets and drops the ones that are past or unreadable', () => {
+    const presets = presetSuggestions([
+      { label: 'Gleich', when: 'in 2 Stunden' },
+      { label: '', when: 'freitag 15:00' },
+      { label: 'Morgens', when: 'heute 9:00' },
+      { label: 'Kaputt', when: 'irgendwann' },
+    ], now);
+    expect(presets.map((preset) => [preset.label, preset.date.getTime()])).toEqual([
+      ['Gleich', new Date(2026, 7, 12, 12, 30).getTime()],
+      ['freitag 15:00', new Date(2026, 7, 14, 15, 0).getTime()],
+    ]);
+  });
+
+  it.each(['in 1 Stunde', 'heute 14:00', 'morgen 8:00', 'nächste Woche 8:00', 'nächsten Monat 8:00'])(
+    'reads the German default preset %s',
+    (when) => {
+      expect(parseReminderDate(when, now)).not.toBeNull();
+    },
+  );
 
   it('rejects unknown or past values', () => {
     expect(parseReminderDate('irgendwann vielleicht', now)).toBeNull();

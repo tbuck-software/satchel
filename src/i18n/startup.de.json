@@ -422,11 +422,7 @@
       "weekSameMonth": "{first}.–{last}. {monthYear}"
     },
     "reminder": {
-      "nextMonth": "Nächsten Monat",
-      "nextWeek": "Nächste Woche",
-      "set": "Auf Wiedervorlage legen",
-      "thisAfternoon": "Heute Nachmittag",
-      "tomorrowMorning": "Morgen früh"
+      "set": "Auf Wiedervorlage legen"
     },
     "source": {
       "caldav": "CalDAV",

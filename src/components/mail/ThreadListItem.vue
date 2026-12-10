@@ -25,6 +25,7 @@ import { useAccountsStore } from '@/stores/accounts';
 import { useFollowUpsStore } from '@/stores/followUps';
 import { isOwnEmail, participantDisplayName } from '@/utils/mailIdentity';
 import { transportErrorLabel } from '@/utils/transportLabels';
+import { anchorFromEvent } from '@/utils/eventAnchor';
 import type { AnchorBox } from '@/utils/popoverPlacement';
 import { startThreadDrag } from '@/utils/appDrag';
 import { offersNotSpam } from '@/utils/threadList';
@@ -388,15 +389,19 @@ async function cancelFollowUp() {
   await followUps.cancel(props.thread.id);
 }
 
-/** Both pickers are the palette's reminder step: one set of presets, one date parser. */
+/** Both open the reminder picker where the menu was: one set of presets, one date parser. */
 function pickFollowUp() {
+  const anchor = contextMenuAnchor.value;
   closeContextMenu();
-  ui.openReminder([], { title: followUp.value ? t('thread.followUp.change') : t('thread.followUp.set'), onChoose: (date) => void applyFollowUp(date) });
+  ui.openReminderPicker([], {
+    anchor,
+    choice: { title: followUp.value ? t('thread.followUp.change') : t('thread.followUp.set'), onChoose: (date) => void applyFollowUp(date) },
+  });
 }
 
-function pickSnooze() {
+function pickSnooze(anchor: AnchorBox | null = contextMenuAnchor.value) {
   closeContextMenu();
-  ui.openReminder(actionThreadIds());
+  ui.openReminderPicker(actionThreadIds(), { anchor });
 }
 
 async function applyFollowUp(date: string) {
@@ -414,7 +419,7 @@ async function applyFollowUp(date: string) {
 function quickAction(action: 'snooze' | 'done', event: MouseEvent) {
   event.stopPropagation();
   if (action === 'snooze') {
-    pickSnooze();
+    pickSnooze(anchorFromEvent(event));
     return;
   }
   void markDone();
@@ -622,7 +627,7 @@ function onDragStart(event: DragEvent) {
         icon="clock"
         :label="$t('thread.actions.snooze')"
         :shortcut="hint('moveSnoozed')"
-        @select="pickSnooze"
+        @select="pickSnooze()"
       />
       <MenuItem
         :icon="props.thread.workflowState === 'aside' ? 'inbox' : 'aside'"
@@ -646,7 +651,7 @@ function onDragStart(event: DragEvent) {
         icon="bell"
         :label="followUp ? $t('thread.followUp.change') : $t('thread.followUp.set')"
         :shortcut="hint('followUp')"
-        @select="pickFollowUp"
+        @select="pickFollowUp()"
       />
       <MenuItem v-if="followUp" icon="check" :label="$t('thread.followUp.done')" @select="cancelFollowUp" />
       <MenuItem v-if="showNotSpam" icon="inbox" :label="$t('thread.actions.notSpam')" :shortcut="hint('markNotSpam')" @select="markNotSpam" />

@@ -82,7 +82,7 @@ const emit = defineEmits<{
   toggleRead: [];
   togglePin: [];
   setAside: [];
-  snooze: [];
+  snooze: [event: MouseEvent];
   delete: [];
   toggleMuted: [];
   spam: [];
@@ -261,7 +261,7 @@ function runExport(format: ExportFormat) {
         </template>
         {{ selectionCount ? $t('thread.selection.done', { count: selectionCount }) : $t('common.done') }}
       </AppButton>
-      <IconButton size="lg" :title="targetLabel($t('thread.toolbar.setReminder'))" :shortcut="hint('moveSnoozed')" @click="emit('snooze')">
+      <IconButton size="lg" :title="targetLabel($t('thread.toolbar.setReminder'))" :shortcut="hint('moveSnoozed')" @click="emit('snooze', $event)">
         <AppIcon :icon="Clock" size="lg" />
       </IconButton>
       <IconButton v-if="canDelete" size="lg" tone="danger" :title="targetLabel($t('common.delete'))" :shortcut="hint('trash')" @click="emit('delete')">

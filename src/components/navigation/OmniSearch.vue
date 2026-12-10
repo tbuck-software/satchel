@@ -15,11 +15,8 @@ import { useSearch, type SearchResult } from '@/composables/useSearch';
 import { useCommands, type OmniCommand } from '@/composables/useCommands';
 import { useRecentSearches } from '@/composables/useRecentSearches';
 import { useRecentCommands } from '@/composables/useRecentCommands';
-import { useThreadActions } from '@/composables/useThreadActions';
-import { useToast } from '@/composables/useToast';
-import { useFollowUpsStore } from '@/stores/followUps';
-import { localeFormatter } from '@/utils/listTime';
-import { transportErrorLabel } from '@/utils/transportLabels';
+import { useReminderApply } from '@/composables/useReminderApply';
+import { useReminderPickerStore } from '@/stores/reminderPicker';
 import { useFocusTrap } from '@/composables/useFocusTrap';
 import { reminderSuggestions, type ReminderSuggestion } from '@/utils/reminderDate';
 import { formatBinding } from '@/config/keybindings';
@@ -70,9 +67,8 @@ const listSearch = useListSearchStore();
 const threads = useThreadsStore();
 const accounts = useAccountsStore();
 const contactsStore = useContactsStore();
-const threadActions = useThreadActions();
-const toast = useToast();
-const followUps = useFollowUpsStore();
+const applyReminder = useReminderApply();
+const reminderPicker = useReminderPickerStore();
 const { query, results, loading, showLoading, errorText, warnings, hasQuery } = useSearch({ limit: 8 });
 const { commands } = useCommands();
 const { recent, push: pushRecent, remove: removeRecent } = useRecentSearches();
@@ -176,7 +172,7 @@ const groups = computed<OmniGroup[]>(() => {
         : followUp
           ? (many ? t('nav.omni.groups.followUpForMany', { count }) : t('nav.omni.groups.followUp'))
           : (many ? t('nav.omni.groups.reminderForMany', { count }) : t('nav.omni.groups.reminder')),
-      reminderSuggestions(reminderQuery.value).map((reminder) => ({
+      reminderSuggestions(reminderQuery.value, new Date(), undefined, reminderPicker.presets()).map((reminder) => ({
         kind: 'reminder',
         id: `reminder:${reminder.id}`,
         reminder,
@@ -412,30 +408,18 @@ function activate(item: OmniItem) {
         activeIndex.value = 0;
         break;
       }
-      const choice = ui.omniReminderChoice;
-      const followUp = ui.omniMode === 'followUp';
-      const targets = [...ui.omniTargetThreadIds];
-      const isoDate = item.reminder.date.toISOString();
+      const target = {
+        mode: ui.omniMode === 'followUp' ? 'followUp' as const : 'snooze' as const,
+        threadIds: [...ui.omniTargetThreadIds],
+        choice: ui.omniReminderChoice,
+      };
       close();
-      if (choice) choice.onChoose(isoDate);
-      else if (followUp) void scheduleFollowUps(targets, item.reminder.date);
-      else void threadActions.snoozeAt(targets, isoDate);
+      applyReminder(target, item.reminder.date);
       break;
     }
     case 'footer':
       showAll();
       break;
-  }
-}
-
-async function scheduleFollowUps(threadIds: string[], date: Date) {
-  try {
-    for (const id of threadIds) await followUps.schedule(id, date.toISOString());
-    toast.success(t('thread.followUp.scheduled', {
-      date: localeFormatter('followUpScheduled', { day: '2-digit', month: 'short' }).format(date),
-    }));
-  } catch (error) {
-    toast.error(t('thread.followUp.failed', { detail: transportErrorLabel(error) }));
   }
 }
 

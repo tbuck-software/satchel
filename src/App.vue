@@ -79,6 +79,13 @@ const OmniSearch = defineAsyncSurface(loadOmniSearch, {
   store: 'omni',
   counted: false,
 });
+const ReminderPopover = defineAsyncSurface(
+  () => import('@/components/navigation/ReminderPopover.vue'),
+  { dismiss: () => ui.closeReminderPicker(), transient: true },
+);
+// Stays mounted after first use, so closing runs the menu's focus return.
+const reminderPickerMounted = ref(false);
+watch(() => ui.reminderPicker, (request) => { if (request) reminderPickerMounted.value = true; });
 // Phone-only, and shown only while the backend reports trouble: neither is
 // needed to draw the first desktop frame.
 const ComposeFab = defineAsyncComponent(() => import('@/components/layout/ComposeFab.vue'));
@@ -192,6 +199,7 @@ if (standaloneCompose.value) {
     <MailboxSwitcherSheet v-if="ui.isMobile && mailboxSwitcherMounted" :open="ui.mailboxSwitcherOpen" />
 
     <OmniSearch v-if="ui.omniOpen" />
+    <ReminderPopover v-if="reminderPickerMounted" :open="ui.reminderPicker !== null" />
     <ShortcutHelper v-if="ui.shortcutsOpen" />
     <FilePickerOverlay v-if="topicsStore.pickerTarget" />
     <SettingsModal v-if="ui.settingsOpen" />
