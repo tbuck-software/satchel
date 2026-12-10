@@ -44,8 +44,6 @@
     },
     "notifications": {
       "actionFailed": "The action from the notification could not be completed. Try it again in Satchel.",
-      "read": "Read",
-      "replyPlaceholder": "Write a reply…",
       "replyWaiting": "Your reply from the notification is kept. Satchel offers it again once the open dialog or draft is closed."
     },
     "outbox": {
@@ -1130,7 +1128,6 @@
     "title": "Topics"
   },
   "ui": {
-    "resizeSidebar": "Resize the sidebar",
-    "send": "Send"
+    "resizeSidebar": "Resize the sidebar"
   }
 }

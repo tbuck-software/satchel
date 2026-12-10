@@ -11,16 +11,18 @@ import type { NotificationActionOutcome } from '@/mobile/iosNotificationResponse
 import type { ComposerRequest, useComposerStore } from '@/stores/composer';
 import type { useThreadsStore } from '@/stores/threads';
 import {
+  MAIL_ACTION_TYPE,
   MAIL_ACTIONS,
   notificationAction,
   notificationReplyText,
+  notificationThreadId,
   type NotificationActionPayload,
 } from '@/utils/notificationNavigation';
 import { openNotificationTarget } from '@/utils/notificationTarget';
 
 /*
- * What a mobile notification's buttons and tap do. Loaded with the first one,
- * so none of it is paid for at startup.
+ * What a mobile notification's buttons and tap do. Loaded on demand, so none
+ * of it is in the startup bundle.
  */
 
 /** What the bootstrap lends the actions. */
@@ -122,4 +124,34 @@ export async function handleNotificationAction(
     await backendDismissMobileNotifications([threadId]).catch(() => {});
   }
   return 'done';
+}
+
+/** Draws the buttons on plugin notifications and listens for them. */
+export async function listenForPluginActions(
+  respond: (notification: NotificationActionPayload, threadId: string) => unknown,
+): Promise<() => Promise<void>> {
+  const { onAction, registerActionTypes } = await import('@tauri-apps/plugin-notification');
+  // Without a registered type a notification is body-only; it must precede `onAction`.
+  await registerActionTypes([
+    {
+      id: MAIL_ACTION_TYPE,
+      actions: [
+        { id: MAIL_ACTIONS.archive, title: t('common.done') },
+        { id: MAIL_ACTIONS.read, title: t('app.notifications.read') },
+        {
+          id: MAIL_ACTIONS.reply,
+          title: t('common.reply'),
+          foreground: true,
+          input: true,
+          inputButtonTitle: t('ui.send'),
+          inputPlaceholder: t('app.notifications.replyPlaceholder'),
+        },
+      ],
+    },
+  ]);
+  const listener = await onAction((notification) => {
+    const threadId = notificationThreadId(notification);
+    if (threadId) void respond(notification, threadId);
+  });
+  return () => listener.unregister();
 }

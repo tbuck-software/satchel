@@ -28,9 +28,6 @@ import {
   backendAcknowledgeAppUpdateFlush,
 } from '@/services/backend';
 import {
-  MAIL_ACTION_TYPE,
-  MAIL_ACTIONS,
-  notificationThreadId,
   type NotificationActionPayload,
 } from '@/utils/notificationNavigation';
 import type { IosNotificationResponses } from '@/mobile/iosNotificationResponses';
@@ -956,36 +953,8 @@ export function useAppBootstrap(): void {
             // No reply text arrives here, which no native queue would hold: Android
             // posts mail banners natively, and plugin ones get no action type.
             name: 'notification:action',
-            register: async () => {
-              const { onAction, registerActionTypes } = await import('@tauri-apps/plugin-notification');
-              // Registering the type is what makes the platform draw the buttons
-              // on the notification; without it a notification is body-only. It
-              // has to happen before `onAction`, which is why the two share one
-              // entry instead of standing next to each other in the list.
-              await registerActionTypes([
-                {
-                  id: MAIL_ACTION_TYPE,
-                  actions: [
-                    { id: MAIL_ACTIONS.archive, title: t('common.done') },
-                    { id: MAIL_ACTIONS.read, title: t('app.notifications.read') },
-                    {
-                      id: MAIL_ACTIONS.reply,
-                      title: t('common.reply'),
-                      foreground: true,
-                      input: true,
-                      inputButtonTitle: t('ui.send'),
-                      inputPlaceholder: t('app.notifications.replyPlaceholder'),
-                    },
-                  ],
-                },
-              ]);
-              const listener = await onAction((notification) => {
-                const id = notificationThreadId(notification);
-                if (!id) return;
-                void handleNotificationAction(notification, id);
-              });
-              return () => listener.unregister();
-            },
+            register: async () =>
+              (await import('@/mobile/notificationActions')).listenForPluginActions(handleNotificationAction),
           },
           {
             // From a browser or another app; running or cold start alike.

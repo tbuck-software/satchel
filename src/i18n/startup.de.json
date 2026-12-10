@@ -44,8 +44,6 @@
     },
     "notifications": {
       "actionFailed": "Die Aktion aus der Benachrichtigung ließ sich nicht abschließen. Versuche es in Satchel noch einmal.",
-      "read": "Gelesen",
-      "replyPlaceholder": "Antwort schreiben …",
       "replyWaiting": "Deine Antwort aus der Benachrichtigung bleibt erhalten. Satchel bietet sie wieder an, sobald der offene Dialog oder Entwurf geschlossen ist."
     },
     "outbox": {
@@ -1130,7 +1128,6 @@
     "title": "Themen"
   },
   "ui": {
-    "resizeSidebar": "Seitenleistenbreite ändern",
-    "send": "Senden"
+    "resizeSidebar": "Seitenleistenbreite ändern"
   }
 }
