@@ -17,6 +17,7 @@ import type { BackendOutgoingAttachment } from '@/types/composer';
 import {
   attachmentContentId,
   attachmentSignature,
+  base64ByteLength,
   hasMeaningfulComposerContent,
 } from '@/utils/composerDraftState';
 import { deferredChangeTracker } from '@/utils/deferredChangeTracker';
@@ -81,7 +82,8 @@ export function useComposerLocalBackup(options: ComposerLocalBackupOptions) {
       hasFiles = true;
       const contents = new Map(current.map((file) => [attachmentContentId(file), file.content_base64]));
       // Asked every time: a file staged earlier may have been cleaned up since.
-      for (const id of await backendMissingRecoveryAttachments(key, [...contents.keys()])) {
+      const expected = [...contents].map(([id, content]) => ({ id, size: base64ByteLength(content) }));
+      for (const id of await backendMissingRecoveryAttachments(key, expected)) {
         await backendStageRecoveryAttachment(key, id, contents.get(id)!);
       }
     });

@@ -347,9 +347,12 @@ export async function backendStageRecoveryAttachment(
   await invoke<void>('stage_recovery_attachment', { key, id, contentBase64 });
 }
 
-/** The ids of a copy's files that are not on disk. */
-export async function backendMissingRecoveryAttachments(key: string, ids: string[]): Promise<string[]> {
-  return invoke<string[]>('missing_recovery_attachments', { key, ids });
+/** The ids of a copy's files that are not on disk at their full size. */
+export async function backendMissingRecoveryAttachments(
+  key: string,
+  files: { id: string; size: number }[],
+): Promise<string[]> {
+  return invoke<string[]>('missing_recovery_attachments', { key, files });
 }
 
 export async function backendReadRecoveryAttachment(key: string, id: string): Promise<string> {

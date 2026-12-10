@@ -2056,12 +2056,13 @@ export default {
         "missing_recovery_attachments": {
             "kind": "object",
             "fields": {
-                "ids": {
+                "files": {
                     "required": true,
                     "shape": {
                         "kind": "array",
                         "item": {
-                            "kind": "value"
+                            "kind": "ref",
+                            "name": "app::commands::composer_recovery::RecoveryFile"
                         }
                     }
                 },
@@ -4702,6 +4703,23 @@ export default {
                     }
                 },
                 "thread_id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
+        "app::commands::composer_recovery::RecoveryFile": {
+            "kind": "object",
+            "fields": {
+                "id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "size": {
                     "required": true,
                     "shape": {
                         "kind": "value"

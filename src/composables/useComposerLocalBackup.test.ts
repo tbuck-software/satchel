@@ -12,8 +12,11 @@ const backend = vi.hoisted(() => ({
   backendStageRecoveryAttachment: vi.fn(async (key: string, id: string, content: string) => {
     disk.set(`${key}/${id}`, content);
   }),
-  backendMissingRecoveryAttachments: vi.fn(async (key: string, ids: string[]) =>
-    ids.filter((id) => !disk.has(`${key}/${id}`))),
+  backendMissingRecoveryAttachments: vi.fn(async (key: string, files: { id: string; size: number }[]) =>
+    files.filter(({ id, size }) => {
+      const content = disk.get(`${key}/${id}`);
+      return content === undefined || atob(content).length !== size;
+    }).map(({ id }) => id)),
   backendReadRecoveryAttachment: vi.fn(async (key: string, id: string) => {
     const content = disk.get(`${key}/${id}`);
     if (content === undefined) throw new Error('missing');

@@ -6384,6 +6384,7 @@ dependencies = [
  "regex",
  "reqwest 0.12.28",
  "ring",
+ "rustix",
  "rustls-platform-verifier",
  "satchel-core",
  "scraper",

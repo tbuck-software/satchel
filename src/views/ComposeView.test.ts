@@ -59,7 +59,7 @@ const recovery = vi.hoisted(() => ({
 vi.mock('@/services/backend/composer', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/services/backend/composer')>(),
   backendStageRecoveryAttachment: vi.fn(async () => {}),
-  backendMissingRecoveryAttachments: vi.fn(async (_key: string, ids: string[]) => ids),
+  backendMissingRecoveryAttachments: vi.fn(async (_key: string, files: { id: string }[]) => files.map((file) => file.id)),
   backendReadRecoveryAttachment: recovery.read,
   backendReleaseRecoveryAttachments: vi.fn(async () => {}),
   backendSweepRecoveryAttachments: vi.fn(async () => {}),

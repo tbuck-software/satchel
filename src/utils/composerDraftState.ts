@@ -57,6 +57,12 @@ export function attachmentSignature(attachments: readonly BackendOutgoingAttachm
   ]));
 }
 
+/** The exact decoded length of padded base64. */
+export function base64ByteLength(content: string): number {
+  const padding = content.endsWith('==') ? 2 : content.endsWith('=') ? 1 : 0;
+  return (content.length / 4) * 3 - padding;
+}
+
 /** Names an attachment's bytes, for the recovery copy's staged files. */
 export function attachmentContentId(attachment: BackendOutgoingAttachment): string {
   return `${attachmentDigest(attachment)}-${attachment.content_base64.length}`;

@@ -11,6 +11,7 @@ import {
   type MockRecurrence,
 } from './mockCalendarSeries';
 import { createPersistedSlot, persistence } from '@/persistence';
+import { base64ByteLength } from '@/utils/composerDraftState';
 import type { BackendAccountQuota, BackendAccountVisibilityPolicy } from './accounts';
 import type { BackendTask, BackendTaskList } from './tasks';
 import type { BackendFeedPreview, BackendSource, BackendWebhook, BackendWebhookDelivery } from './sources';
@@ -2996,9 +2997,11 @@ const handlers: Record<string, Handler> = {
   stage_recovery_attachment: ({ key, id, contentBase64 }) => updateRecoveryFiles((files) => {
     (files[key as string] ??= {})[id as string] = contentBase64 as string;
   }),
-  missing_recovery_attachments: ({ key, ids }) => {
+  missing_recovery_attachments: ({ key, files }) => {
     const staged = persistence.read(recoveryFilesSlot)[key as string] ?? {};
-    return (ids as string[]).filter((id) => !(id in staged));
+    return (files as { id: string; size: number }[])
+      .filter(({ id, size }) => !(id in staged) || base64ByteLength(staged[id]!) !== size)
+      .map(({ id }) => id);
   },
   read_recovery_attachment: ({ key, id }) => {
     const content = persistence.read(recoveryFilesSlot)[key as string]?.[id as string];

@@ -10,6 +10,11 @@ use std::{
 };
 
 use base64::{engine::general_purpose::STANDARD, Engine};
+#[cfg(unix)]
+use rustix::{
+    fs::{mkdirat, openat, renameat, unlinkat, AtFlags, Mode, OFlags},
+    io::Errno,
+};
 
 use super::error::{CommandError, CommandResult};
 use super::file_limits::MAX_IMPORT_BYTES;
@@ -42,16 +47,6 @@ fn confined(directory: PathBuf) -> io::Result<PathBuf> {
     }
 }
 
-fn copy_directory(root: &Path, key: &str) -> io::Result<PathBuf> {
-    confined(confined(root.to_path_buf())?.join(file_name(key)?))
-}
-
-/// A regular file itself, not a link to one.
-fn staged_len(path: &Path) -> Option<u64> {
-    let found = fs::symlink_metadata(path).ok()?;
-    found.is_file().then_some(found.len())
-}
-
 fn create_private_directory(path: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -62,49 +57,175 @@ fn create_private_directory(path: &Path) -> io::Result<()> {
     }
 }
 
-fn open_options() -> fs::OpenOptions {
-    #[allow(unused_mut)]
-    let mut options = fs::OpenOptions::new();
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
+/// One composer's staged files. On Unix every access goes through the open
+/// directory, so what was checked is what gets used.
+struct StagedCopy {
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options
+    directory: std::os::fd::OwnedFd,
+    #[cfg(not(unix))]
+    directory: PathBuf,
+}
+
+#[cfg(unix)]
+const DIRECTORY_FLAGS: OFlags = OFlags::DIRECTORY
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
+#[cfg(unix)]
+impl StagedCopy {
+    /// `None` when nothing was staged under `key`; a link in the way is an error.
+    fn open(root: &Path, key: &str) -> io::Result<Option<Self>> {
+        let key = file_name(key)?;
+        let opened = rustix::fs::open(root, DIRECTORY_FLAGS, Mode::empty())
+            .and_then(|root| openat(&root, key, DIRECTORY_FLAGS, Mode::empty()));
+        match opened {
+            Err(Errno::NOENT) => Ok(None),
+            Err(error) => Err(error.into()),
+            Ok(directory) => Ok(Some(Self { directory })),
+        }
+    }
+
+    fn create(root: &Path, key: &str) -> io::Result<Self> {
+        let key = file_name(key)?;
+        create_private_directory(root)?;
+        let root = rustix::fs::open(root, DIRECTORY_FLAGS, Mode::empty())?;
+        match mkdirat(&root, key, Mode::RWXU) {
+            Err(error) if error != Errno::EXIST => return Err(error.into()),
+            _ => {}
+        }
+        let directory = openat(&root, key, DIRECTORY_FLAGS, Mode::empty())?;
+        Ok(Self { directory })
+    }
+
+    /// The regular file `name` itself, open; `None` when there is none.
+    fn file(&self, name: &str) -> io::Result<Option<fs::File>> {
+        // Non-blocking, so a pipe under that name cannot hang the open.
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        match openat(&self.directory, name, flags, Mode::empty()) {
+            Err(Errno::NOENT | Errno::LOOP) => Ok(None),
+            Err(error) => Err(error.into()),
+            Ok(file) => {
+                let file = fs::File::from(file);
+                Ok(file.metadata()?.is_file().then_some(file))
+            }
+        }
+    }
+
+    fn create_new(&self, name: &str) -> io::Result<fs::File> {
+        let flags =
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let file = openat(&self.directory, name, flags, Mode::RUSR | Mode::WUSR)?;
+        Ok(file.into())
+    }
+
+    fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        Ok(renameat(&self.directory, from, &self.directory, to)?)
+    }
+
+    fn discard(&self, name: &str) {
+        let _ = unlinkat(&self.directory, name, AtFlags::empty());
+    }
+}
+
+/// No directory handles here: each access checks the path again.
+#[cfg(not(unix))]
+impl StagedCopy {
+    fn open(root: &Path, key: &str) -> io::Result<Option<Self>> {
+        let directory = confined(confined(root.to_path_buf())?.join(file_name(key)?))?;
+        Ok(directory.is_dir().then_some(Self { directory }))
+    }
+
+    fn create(root: &Path, key: &str) -> io::Result<Self> {
+        create_private_directory(root)?;
+        let directory = confined(root.to_path_buf())?.join(file_name(key)?);
+        create_private_directory(&directory)?;
+        Ok(Self {
+            directory: confined(directory)?,
+        })
+    }
+
+    fn file(&self, name: &str) -> io::Result<Option<fs::File>> {
+        let path = self.directory.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(found) if found.is_file() => fs::File::open(path).map(Some),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(None),
+        }
+    }
+
+    fn create_new(&self, name: &str) -> io::Result<fs::File> {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(self.directory.join(name))
+    }
+
+    fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        fs::rename(self.directory.join(from), self.directory.join(to))
+    }
+
+    fn discard(&self, name: &str) {
+        let _ = fs::remove_file(self.directory.join(name));
+    }
+}
+
+impl StagedCopy {
+    fn size(&self, name: &str) -> io::Result<Option<u64>> {
+        Ok(match self.file(name)? {
+            Some(file) => Some(file.metadata()?.len()),
+            None => None,
+        })
+    }
 }
 
 /// Idempotent: the id names the content, so a complete file is left alone.
 fn stage(root: &Path, key: &str, id: &str, bytes: &[u8]) -> io::Result<()> {
-    let directory = copy_directory(root, key)?;
-    let target = directory.join(file_name(id)?);
-    if staged_len(&target) == Some(bytes.len() as u64) {
-        return Ok(());
-    }
+    let id = file_name(id)?;
+    file_name(key)?;
     if let Some(profile) = root.parent() {
         fs::create_dir_all(profile)?;
     }
-    create_private_directory(root)?;
-    create_private_directory(&directory)?;
+    let copy = StagedCopy::create(root, key)?;
+    if copy.size(id)? == Some(bytes.len() as u64) {
+        return Ok(());
+    }
     // A new file renamed into place: a quit leaves no half file under the id,
     // and nothing already there is written through.
-    let partial = directory.join(format!("{id}.{}.part", uuid::Uuid::new_v4().simple()));
-    let written = open_options()
-        .write(true)
-        .create_new(true)
-        .open(&partial)
+    let partial = format!("{id}.{}.part", uuid::Uuid::new_v4().simple());
+    let written = copy
+        .create_new(&partial)
         .and_then(|mut file| file.write_all(bytes))
-        .and_then(|()| fs::rename(&partial, &target));
+        .and_then(|()| copy.rename(&partial, id));
     if written.is_err() {
-        let _ = fs::remove_file(&partial);
+        copy.discard(&partial);
     }
     written
 }
 
-/// The ids of `ids` that have no staged file.
-fn missing(root: &Path, key: &str, ids: Vec<String>) -> io::Result<Vec<String>> {
-    let directory = copy_directory(root, key)?;
+/// A file the webview expects to be staged.
+#[derive(serde::Deserialize)]
+#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ipc-types",
+    ts(export, export_to = "app/commands/composer_recovery/")
+)]
+pub struct RecoveryFile {
+    id: String,
+    /// Its decoded length.
+    size: u64,
+}
+
+/// The ids of `files` that are not staged complete and readable.
+fn missing(root: &Path, key: &str, files: Vec<RecoveryFile>) -> io::Result<Vec<String>> {
+    let copy = StagedCopy::open(root, key)?;
     let mut missing = Vec::new();
-    for id in ids {
-        if staged_len(&directory.join(file_name(&id)?)).is_none() {
+    for RecoveryFile { id, size } in files {
+        let name = file_name(&id)?;
+        let found = match &copy {
+            Some(copy) => copy.size(name)?,
+            None => None,
+        };
+        if size > MAX_IMPORT_BYTES || found != Some(size) {
             missing.push(id);
         }
     }
@@ -116,14 +237,13 @@ fn too_large() -> io::Error {
 }
 
 fn read(root: &Path, key: &str, id: &str) -> io::Result<Vec<u8>> {
-    let path = copy_directory(root, key)?.join(file_name(id)?);
-    if staged_len(&path).is_none() {
-        return Err(io::ErrorKind::NotFound.into());
-    }
+    let id = file_name(id)?;
+    let file = match StagedCopy::open(root, key)? {
+        Some(copy) => copy.file(id)?,
+        None => None,
+    };
     let mut bytes = Vec::new();
-    open_options()
-        .read(true)
-        .open(path)?
+    file.ok_or(io::ErrorKind::NotFound)?
         .take(MAX_IMPORT_BYTES + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_IMPORT_BYTES {
@@ -213,9 +333,9 @@ pub async fn stage_recovery_attachment(
 pub async fn missing_recovery_attachments(
     app: tauri::AppHandle,
     key: String,
-    ids: Vec<String>,
+    files: Vec<RecoveryFile>,
 ) -> CommandResult<Vec<String>> {
-    in_directory(app, move |root| missing(&root, &key, ids)).await
+    in_directory(app, move |root| missing(&root, &key, files)).await
 }
 
 #[tauri::command]
@@ -255,6 +375,58 @@ mod tests {
         SystemTime::now() + SWEEP_GRACE + Duration::from_secs(60)
     }
 
+    fn expected(files: &[(&str, u64)]) -> Vec<RecoveryFile> {
+        files
+            .iter()
+            .map(|&(id, size)| RecoveryFile {
+                id: id.to_owned(),
+                size,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn truncated_and_oversized_files_are_missing() {
+        let root = tempfile::tempdir().unwrap();
+        stage(root.path(), "composer-a", "one", b"report").unwrap();
+        let check = |size| missing(root.path(), "composer-a", expected(&[("one", size)])).unwrap();
+        assert!(check(6).is_empty());
+        assert_eq!(check(7), ["one"], "truncated");
+        assert_eq!(check(5), ["one"], "longer than expected");
+
+        let huge = fs::OpenOptions::new()
+            .write(true)
+            .open(root.path().join("composer-a/one"))
+            .unwrap();
+        huge.set_len(MAX_IMPORT_BYTES + 1).unwrap();
+        assert_eq!(check(MAX_IMPORT_BYTES + 1), ["one"], "over the read limit");
+        assert!(read(root.path(), "composer-a", "one").is_err());
+        // Staging puts the right content back.
+        stage(root.path(), "composer-a", "one", b"report").unwrap();
+        assert!(check(6).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_open_copy_stays_the_directory_that_was_checked() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("one"), b"secret").unwrap();
+        stage(root.path(), "composer-a", "one", b"report").unwrap();
+
+        let copy = StagedCopy::open(root.path(), "composer-a")
+            .unwrap()
+            .unwrap();
+        fs::rename(root.path().join("composer-a"), root.path().join("moved")).unwrap();
+        symlink(outside.path(), root.path().join("composer-a")).unwrap();
+
+        let mut content = String::new();
+        let mut file = copy.file("one").unwrap().unwrap();
+        file.read_to_string(&mut content).unwrap();
+        assert_eq!(content, "report");
+    }
+
     #[test]
     fn a_staged_file_comes_back_until_its_copy_is_released() {
         let root = tempfile::tempdir().unwrap();
@@ -263,8 +435,8 @@ mod tests {
         stage(root.path(), "composer-b", "one", b"other").unwrap();
         assert_eq!(read(root.path(), "composer-a", "one").unwrap(), b"report");
         assert!(!root.path().join("composer-a/one.part").exists());
-        let ids = || vec!["one".to_owned(), "two".to_owned()];
-        assert_eq!(missing(root.path(), "composer-a", ids()).unwrap(), ["two"]);
+        let files = expected(&[("one", 6), ("two", 1)]);
+        assert_eq!(missing(root.path(), "composer-a", files).unwrap(), ["two"]);
 
         release(root.path(), "composer-a").unwrap();
         release(root.path(), "composer-a").unwrap();
@@ -319,7 +491,7 @@ mod tests {
         stage(root.path(), "composer-a", "one", b"x").unwrap();
         symlink(&secret, root.path().join("composer-a/two")).unwrap();
         assert!(read(root.path(), "composer-a", "two").is_err());
-        let two = vec!["two".to_owned()];
+        let two = expected(&[("two", 6)]);
         assert_eq!(missing(root.path(), "composer-a", two).unwrap(), ["two"]);
         // Staging replaces the link and leaves what it pointed at.
         stage(root.path(), "composer-a", "two", b"mine").unwrap();
