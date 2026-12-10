@@ -469,6 +469,29 @@ describe('useFocusTrap return focus after a click', () => {
       expect(useUiStore().modalOpen).toBe(false);
     });
 
+    // `@close="open = false"` evaluates to `false`, which is not a refusal.
+    it('returns focus past a template listener that evaluates to false', async () => {
+      const $ = page('<button id="trigger">open</button>');
+      const { Lazy, arrive } = lazy();
+      const shown = ref(false);
+      const wrapper = open(defineComponent({
+        components: { Lazy },
+        setup: () => ({ shown }),
+        template: '<Lazy v-if="shown" @close="shown = false" />',
+      }));
+      click($('#trigger'));
+      shown.value = true;
+      await later();
+      (document.activeElement as HTMLElement).blur();
+      keydown(document.body, 'Escape');
+      await settled();
+      expect(shown.value).toBe(false);
+      expect(document.activeElement).toBe($('#trigger'));
+      expect(useUiStore().modalOpen).toBe(false);
+      await arrive();
+      expect(wrapper.find('.first').exists()).toBe(false);
+    });
+
     it('cancels each request of a surface that stays mounted, by Back too', async () => {
       page('');
       const { Lazy, arrive } = lazy();

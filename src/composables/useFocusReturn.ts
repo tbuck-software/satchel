@@ -79,7 +79,9 @@ export function defineAsyncSurface<T extends Component>(
       let release: (() => void) | null = null;
 
       function hold() {
-        const close = dismiss ?? ((attrs.onClose ?? attrs.onDismiss ?? attrs.onCancel) as (() => unknown) | undefined);
+        const listener = (attrs.onClose ?? attrs.onDismiss ?? attrs.onCancel) as (() => unknown) | undefined;
+        // Only `dismiss` can refuse: `@close="open = false"` returns `false` too.
+        const close = dismiss ?? (listener && (() => { listener(); }));
         if (loaded || release || !close) return;
         const ui = useUiStore();
         const cancel = () => {
