@@ -11,7 +11,7 @@ pub use super::keychain_gate::{
     is_keychain_access_error, KEYCHAIN_ACCESS_DENIED, KEYCHAIN_PROMPT_PENDING,
 };
 #[cfg(desktop)]
-use super::keychain_gate::{ReadFailure, GATE};
+use super::keychain_gate::{KeychainFailure, GATE};
 use super::master_key_guard;
 pub use super::master_key_guard::KeyCheck;
 
@@ -197,16 +197,16 @@ fn key_for_remembered_profile(
     load(profile_dir).map_err(key_load_failure)
 }
 
-/// Lets the system ask for keychain access from now on, and forgets refusals.
-/// Call once the app has said why it will ask.
-pub fn allow_keychain_prompts() {
+/// Lets each keychain entry that is waiting or was refused ask once. Call only
+/// after the app has said why the system will ask.
+pub fn consent_to_keychain_prompts() {
     #[cfg(desktop)]
-    GATE.allow();
+    GATE.consent();
 }
 
 /// Loads the key now that the user has agreed to the system's question.
 pub fn unlock_master_key(profile_dir: &Path) -> Result<(), String> {
-    allow_keychain_prompts();
+    consent_to_keychain_prompts();
     match load_or_create_master_key(profile_dir) {
         // Joined a silent read that was already under way: read again.
         Err(error) if error == KEYCHAIN_PROMPT_PENDING => load_or_create_master_key(profile_dir),
@@ -434,12 +434,13 @@ fn local_backup_master_key(
 pub fn remove_local_backup_master_key(directory: &Path) -> Result<(), String> {
     #[cfg(desktop)]
     remove_local_backup_master_key_with(directory, |account| {
-        let entry = keyring::Entry::new(KEYRING_SERVICE, account)
-            .map_err(|_| "backend.errors.restoreKeyUnavailable".to_string())?;
-        match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(_) => Err("backend.errors.restoreKeyUnavailable".to_string()),
-        }
+        delete_keychain_account(account).map_err(|error| {
+            if is_keychain_access_error(&error) {
+                error
+            } else {
+                "backend.errors.restoreKeyUnavailable".to_string()
+            }
+        })
     })?;
     #[cfg(mobile)]
     let _ = directory;
@@ -831,11 +832,7 @@ impl KeyEntries for OsKeyEntries {
     }
 
     fn delete(&self, account: &str) -> Result<(), String> {
-        let entry = keyring::Entry::new(KEYRING_SERVICE, account).map_err(|err| err.to_string())?;
-        match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(err) => Err(err.to_string()),
-        }
+        delete_keychain_account(account)
     }
 }
 
@@ -1258,22 +1255,18 @@ fn profile_keyring_account(profile_dir: &Path) -> String {
 
 #[cfg(desktop)]
 fn load_keychain_account(account: &str) -> Result<Option<[u8; 32]>, String> {
-    GATE.read(account, |interactive| read_os_entry(account, interactive))
+    GATE.run(account, || read_os_entry(account))
 }
 
 #[cfg(desktop)]
-fn read_os_entry(account: &str, interactive: bool) -> Result<Option<[u8; 32]>, ReadFailure> {
-    let entry = keyring::Entry::new(KEYRING_SERVICE, account).map_err(ReadFailure::other)?;
-    #[cfg(target_os = "macos")]
-    let _silent = (!interactive).then(super::keychain_gate::silence_prompts);
-    #[cfg(not(target_os = "macos"))]
-    let _ = interactive;
+fn read_os_entry(account: &str) -> Result<Option<[u8; 32]>, KeychainFailure> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE, account).map_err(KeychainFailure::other)?;
     match entry.get_password() {
         Ok(encoded) => decode_key_material(&encoded)
             .map(Some)
-            .map_err(ReadFailure::other),
+            .map_err(KeychainFailure::other),
         Err(keyring::Error::NoEntry) => Ok(None),
-        Err(err) => Err(ReadFailure::keyring(&err)),
+        Err(err) => Err(KeychainFailure::keyring(&err)),
     }
 }
 
@@ -1309,10 +1302,23 @@ fn migrate_into_keychain(
 
 #[cfg(desktop)]
 fn store_keychain_account(account: &str, key: &[u8; 32]) -> Result<(), String> {
-    let entry = keyring::Entry::new(KEYRING_SERVICE, account).map_err(|err| err.to_string())?;
-    entry
-        .set_password(&STANDARD.encode(key))
-        .map_err(|err| err.to_string())
+    GATE.run(account, || {
+        keyring::Entry::new(KEYRING_SERVICE, account)
+            .and_then(|entry| entry.set_password(&STANDARD.encode(key)))
+            .map_err(|err| KeychainFailure::keyring(&err))
+    })
+}
+
+#[cfg(desktop)]
+fn delete_keychain_account(account: &str) -> Result<(), String> {
+    GATE.run(account, || {
+        let entry =
+            keyring::Entry::new(KEYRING_SERVICE, account).map_err(KeychainFailure::other)?;
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(err) => Err(KeychainFailure::keyring(&err)),
+        }
+    })
 }
 
 /// Whether the guard accepts `key`. A rejection is remembered, not returned:

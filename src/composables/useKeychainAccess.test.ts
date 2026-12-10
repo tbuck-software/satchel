@@ -47,6 +47,27 @@ describe('useKeychainAccess', () => {
     expect(action).toHaveBeenCalledOnce();
   });
 
+  it('explains again when a second entry has to ask', async () => {
+    const { state, answer } = useConfirm();
+    const action = vi.fn()
+      .mockRejectedValueOnce(failure('backend.errors.keychainPromptPending'))
+      .mockRejectedValueOnce(failure('backend.errors.keychainPromptPending'))
+      .mockResolvedValueOnce('done');
+    unlock.mockRejectedValueOnce(failure('backend.errors.keychainPromptPending'));
+    const result = useKeychainAccess().withKeychainAccess(action);
+
+    for (let round = 1; round <= 2; round += 1) {
+      await vi.waitFor(() => {
+        expect(action).toHaveBeenCalledTimes(round);
+        expect(state.pending).not.toBeNull();
+      });
+      answer(true);
+    }
+
+    await expect(result).resolves.toBe('done');
+    expect(unlock).toHaveBeenCalledTimes(2);
+  });
+
   it('passes every other failure on', async () => {
     const error = failure('backend.errors.restoreKeyMismatch');
     await expect(useKeychainAccess().withKeychainAccess(() => Promise.reject(error))).rejects.toBe(error);

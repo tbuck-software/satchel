@@ -148,7 +148,7 @@ pub async fn apply_pending_restore(profile_dir: &std::path::Path) -> Result<bool
     let mut loaded = crate::utils::crypto::load_or_create_master_key(profile_dir);
     // The restore cannot wait for a window that would explain the system's question.
     if matches!(&loaded, Err(error) if error == crate::utils::crypto::KEYCHAIN_PROMPT_PENDING) {
-        crate::utils::crypto::allow_keychain_prompts();
+        crate::utils::crypto::consent_to_keychain_prompts();
         loaded = crate::utils::crypto::load_or_create_master_key(profile_dir);
     }
     let live = LiveKey::from_load(loaded);

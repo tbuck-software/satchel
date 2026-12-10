@@ -101,11 +101,36 @@ The command-line installers (`install:mac`, `install:daily:mac`,
 `/usr/bin/security`, which is not the app: macOS can ask once on its behalf, and
 they say so before it does. In-app updates do not.
 
-Satchel reads silently first. If macOS would have to ask, a banner says why and
-macOS asks only after **Continue**; choose **Always Allow**. A refusal leaves
-the sign-ins locked and is not repeated until **Try again**. The one exception is
-a restore that is already staged: it runs before any window exists, so macOS
-asks without the banner.
+Every keychain call is silent first, and all of them take turns. If macOS would
+have to ask, a banner says why; **Continue** lets that one entry ask once. A
+refusal leaves the sign-ins locked and is not repeated until **Try again**. If
+the system's question cannot be switched off, the entry is not touched.
+
+### Acceptance test for the keychain questions
+
+Unit tests cannot show what macOS draws. Run this by hand before a release that
+changes `utils::keychain_gate` or how the key is loaded. Use an isolated Mac or
+VM with a throwaway user account, never a machine that holds real Satchel data.
+
+1. Make a disposable keychain the only one in use:
+   `security create-keychain -p fixture fixture.keychain`,
+   `security default-keychain -s fixture.keychain`,
+   `security list-keychains -d user -s fixture.keychain`.
+2. Build two fixtures from the same commit and sign them differently (for
+   example two Apple Development identities, or one identity and ad-hoc).
+3. **Silent read.** Install fixture A, add a test account, quit, start again. No
+   macOS question and no banner.
+4. Queue a message with a delayed send, quit, and replace A with fixture B.
+   Start B. No macOS question, also with **Start minimized**; the banner explains;
+   the message stays queued and is not marked failed.
+5. **Continue**, then **Deny**. Exactly one question. The banner reports the
+   refusal, and nothing asks again for ten minutes of syncing.
+6. **Try again**, then **Allow**. One question; the sign-ins load and the queued
+   message goes out once.
+7. **Concurrent access.** Start B afresh, click **Continue**, and while the
+   question is open start a sync and a backup. No second question appears before
+   the first is answered, and none without an explanation.
+8. Delete the account's keychain: `security delete-keychain fixture.keychain`.
 
 ### Signing local installs
 
