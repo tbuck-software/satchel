@@ -613,10 +613,10 @@ test.describe('on a phone shell', () => {
     });
     const choices = page.getByRole('button', { name: 'Always load images', exact: true }).first();
     await expect(choices).toBeVisible();
-    // The topic jumps to its end again 450 ms after loading. A click aimed before that jump
-    // and sent after it lands in a mail body.
-    await page.waitForTimeout(500);
-    await choices.click();
+    // By keyboard: the topic scrolls to its end again after loading, which can move the button
+    // between aiming a click and sending it.
+    await choices.focus();
+    await page.keyboard.press('Enter');
     await page.waitForTimeout(100);
     arrive();
     const sheet = dialog(page, 'Always load images');
