@@ -322,3 +322,28 @@ it('keeps the files an earlier copy names when a later write fails', async () =>
       .resolves.toEqual({ restored: [file('report.pdf', 'UmVwb3J0')], missing: [] });
   } finally { next.wrapper.unmount(); }
 });
+
+it('does not confirm a copy that grew while its files were being staged', async () => {
+  const { wrapper, content, attachments, backup } = editor();
+  const stage = backend.backendStageRecoveryAttachment.getMockImplementation()!;
+  try {
+    let release!: () => void;
+    backend.backendStageRecoveryAttachment
+      .mockImplementationOnce(async (key, id, data) => {
+        await new Promise<void>((resolve) => { release = resolve; });
+        disk.set(`${key}/${id}`, data);
+      })
+      .mockRejectedValue(new Error('disk full'));
+    content.value.body = 'With files';
+    attachments.value = [file('report.pdf', 'UmVwb3J0')];
+    const kept = backup.keep();
+    await vi.advanceTimersByTimeAsync(0);
+    attachments.value = [...attachments.value, file('plan.pdf', 'UGxhbg==')];
+    await nextTick();
+    release();
+    await expect(kept).resolves.toBe(false);
+  } finally {
+    backend.backendStageRecoveryAttachment.mockImplementation(stage);
+    wrapper.unmount();
+  }
+});

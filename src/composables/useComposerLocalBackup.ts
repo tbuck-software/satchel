@@ -117,14 +117,17 @@ export function useComposerLocalBackup(options: ComposerLocalBackupOptions) {
     heartbeat ??= setInterval(() => composerBackupPersistence.touch(key), BACKUP_HEARTBEAT_MS);
   }
 
+  /** Everything a copy is made of. */
+  const editorState = () => JSON.stringify([
+    options.content(),
+    attachmentSignature(attachments()),
+    options.baseRevision?.() ?? null,
+    options.conflict?.() ?? false,
+  ]);
+
   // Serialising the content happens once typing pauses, not per keystroke.
   const changes = deferredChangeTracker(
-    () => JSON.stringify([
-      options.content(),
-      attachmentSignature(attachments()),
-      options.baseRevision?.() ?? null,
-      options.conflict?.() ?? false,
-    ]),
+    editorState,
     () => {
       if (options.enabled.value) writeNow();
     },
@@ -148,11 +151,18 @@ export function useComposerLocalBackup(options: ComposerLocalBackupOptions) {
    * on `true`: the copy is stored and every file it names is on disk.
    */
   async function keep(): Promise<boolean> {
-    changes.settle();
-    const content = options.content();
-    writeNow(content);
-    const complete = written && (content.bodyHtml?.length ?? 0) <= MAX_BACKUP_HTML_CHARS;
-    return (await files) && complete;
+    // What changes while files are staged has to be kept too; give up if it never settles.
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      changes.settle();
+      const state = editorState();
+      const content = options.content();
+      writeNow(content);
+      const complete = written && (content.bodyHtml?.length ?? 0) <= MAX_BACKUP_HTML_CHARS;
+      const staging = files;
+      const staged = await staging;
+      if (files === staging && editorState() === state) return staged && complete;
+    }
+    return false;
   }
 
   /** The draft on disk has caught up. Staged files stay for the next copy. */
