@@ -7,6 +7,7 @@ const installMac = readFileSync(
   'utf8',
 );
 const importDaily = readFileSync(new URL('./import-daily-data.mjs', import.meta.url), 'utf8');
+const installRelease = readFileSync(new URL('./install-release.mjs', import.meta.url), 'utf8');
 const releaseCheck = readFileSync(
   fileURLToPath(new URL('./release-check.mjs', import.meta.url)),
   'utf8',
@@ -75,6 +76,17 @@ describe('install-mac script', () => {
   it('invokes pnpm, not npm, for the build step', () => {
     expect(installMac).toContain("run('pnpm', ['run', channel.buildScript]);");
     expect(installMac).not.toContain("run('npm'");
+  });
+});
+
+describe('install-release script', () => {
+  it('checks for a downgrade again after quitting, which can install a queued update', () => {
+    const quit = installRelease.indexOf('await quit();');
+    const check = installRelease.indexOf('refuseDowngrade(manifest.version);', quit);
+    expect(quit).toBeGreaterThan(-1);
+    expect(check).toBeGreaterThan(quit);
+    expect(check).toBeLessThan(installRelease.indexOf('backup();', quit));
+    expect(check).toBeLessThan(installRelease.indexOf('renameSync(installed, old)'));
   });
 });
 

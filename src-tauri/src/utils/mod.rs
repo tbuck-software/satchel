@@ -12,6 +12,8 @@ pub mod mac_dock_menu;
 pub mod mac_notify;
 #[cfg(target_os = "macos")]
 pub mod mac_quick_look;
+#[cfg(target_os = "macos")]
+pub mod mac_terminate;
 pub mod redact;
 pub mod telemetry;
 

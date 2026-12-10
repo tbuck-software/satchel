@@ -692,6 +692,8 @@ pub fn run() {
             // after their managed state and native windows are ready.
             #[cfg(target_os = "macos")]
             utils::mac_dock_menu::init(app.handle().clone());
+            #[cfg(target_os = "macos")]
+            utils::mac_terminate::init(app.handle().clone());
 
             // Handle "Open with Satchel" launches: argv[1..] may carry an .ics path.
             let argv: Vec<String> = std::env::args().collect();
@@ -1101,7 +1103,12 @@ pub fn run() {
             // of typing — the autosave interval — went with it, without a word.
             #[cfg(desktop)]
             if let tauri::RunEvent::ExitRequested { api, code, .. } = &event {
-                if !commands::app_update::exit_is_prepared(app)
+                // A system shutdown ends the app itself.
+                if system_shutting_down() && *code != Some(tauri::RESTART_EXIT_CODE) {
+                    api.prevent_exit();
+                    return;
+                }
+                if !commands::app_update::take_prepared_exit(app)
                     && commands::draft_flush::request_exit(app)
                 {
                     api.prevent_exit();
@@ -1113,8 +1120,8 @@ pub fn run() {
                     api.prevent_exit();
                 }
             }
-            // The Dock's Quit and a system logout end here without
-            // `ExitRequested`: signal only, never wait on the event loop.
+            // A system logout ends here without `ExitRequested`, already
+            // prepared by `mac_terminate`: signal only, never wait.
             if matches!(&event, tauri::RunEvent::Exit) {
                 app.state::<AppState>().delivery_reconciler.shutdown();
                 if let Some(idle) = app.try_state::<sync::idle::IdleControl>() {
@@ -1153,6 +1160,27 @@ fn log_out_before_exit(app: &tauri::AppHandle, code: i32) -> bool {
             });
             true
         }
+    }
+}
+
+/// A macOS logout or shutdown is under way; it alone ends the app.
+#[cfg(desktop)]
+pub(crate) fn system_shutting_down() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        utils::mac_terminate::shutting_down()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+/// An interactive quit was refused: bring back what its logout stopped.
+#[cfg(desktop)]
+pub(crate) fn resume_after_refused_quit(app: &tauri::AppHandle) {
+    if let Some(idle) = app.try_state::<sync::idle::IdleControl>() {
+        idle.resume_after_quit();
     }
 }
 

@@ -9,7 +9,7 @@ import type { BackendSendMessageResult } from '@/types/composer';
 import type { Message } from '@/types/mail';
 import type { ComposerDraftPersistenceOptions } from '@/composables/useComposerDraftPersistence';
 import { normalizeInvokeError } from '@/services/backend/core';
-import { COMPOSER_BACKUP_STORAGE_KEY, composerBackupPersistence } from '@/persistence/composerBackup';
+import { composerBackupPersistence } from '@/persistence/composerBackup';
 
 const harness = vi.hoisted(() => ({
   sendMessage: vi.fn(),
@@ -331,7 +331,7 @@ describe('composer fields and actions', () => {
     } finally {
       write.mockRestore();
       wrapper.unmount();
-      localStorage.removeItem(COMPOSER_BACKUP_STORAGE_KEY);
+      localStorage.clear();
     }
   });
 
@@ -359,7 +359,7 @@ describe('composer fields and actions', () => {
       expect(composerBackupPersistence.findOrphan()?.key).toBe(orphan.key);
     } finally {
       wrapper.unmount();
-      localStorage.removeItem(COMPOSER_BACKUP_STORAGE_KEY);
+      localStorage.clear();
     }
   });
 
@@ -421,7 +421,7 @@ describe('composer fields and actions', () => {
       }));
     } finally {
       wrapper.unmount();
-      localStorage.removeItem(COMPOSER_BACKUP_STORAGE_KEY);
+      localStorage.clear();
     }
   });
 
@@ -863,7 +863,7 @@ describe('composer setup', () => {
       expect(harness.draftSetup.mock.calls.at(-1)![0].buildInput()).toMatchObject({ sendOptions: { pgp_sign_with_key_id: 'key-1' } });
     } finally {
       wrapper.unmount();
-      localStorage.removeItem(COMPOSER_BACKUP_STORAGE_KEY);
+      localStorage.clear();
     }
   });
 

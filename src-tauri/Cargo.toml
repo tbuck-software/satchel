@@ -105,8 +105,9 @@ objc2-foundation = "0.3.2"
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 block2 = "0.6"
+dispatch2 = "0.3"
 objc2 = { version = "0.6.3", features = ["exception"] }
-objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSMenu", "NSMenuItem", "NSResponder"] }
+objc2-app-kit = { version = "0.3.2", features = ["NSAlert", "NSApplication", "NSButton", "NSControl", "NSMenu", "NSMenuItem", "NSResponder", "NSView", "NSWindow"] }
 objc2-contacts = "0.3.2"
 objc2-foundation = "0.3.2"
 objc2-user-notifications = "0.3.2"
@@ -122,6 +123,8 @@ windows-sys = { version = "0.61", features = ["Win32_Globalization"] }
 
 [dev-dependencies]
 satchel-core = { path = "../crates/satchel-core", features = ["test-support", "test-hooks"] }
+# Paused time for the shutdown budget tests.
+tokio = { version = "1", features = ["test-util"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

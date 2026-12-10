@@ -95,8 +95,43 @@ Wer Pinning auf andere Hosts ausweiten will, schreibt ein neues ADR.
 Cmd+Q und „Beenden“ im Tray laufen über `ExitRequested`: Entwürfe werden
 gespeichert, die IDLE-Verbindungen melden sich begrenzt ab (höchstens eine
 Sekunde), danach fragt Satchel die Entwürfe noch einmal ab, weil die Fenster
-während der Wartezeit offen waren, und beendet sich erst dann. Das Dock-Menü
-„Beenden“ und das Abmelden des Systems enden in `terminate:` ohne
-`ExitRequested`; dort gibt es nur das Signal ohne Warten, und ungespeicherte
-Entwürfe sowie ein sauberes IDLE-LOGOUT sind nicht garantiert. Das bleibt eine
-Entscheidung des Eigentümers.
+während der Wartezeit offen waren, und beendet sich erst dann.
+
+Auf macOS endet alles andere in AppKits `terminate:`, ohne `ExitRequested`.
+Taos App-Delegate beantwortet `applicationShouldTerminate:` nicht; Satchel
+ergänzt die Methode (`utils::mac_terminate`) und unterscheidet am Grund im
+Quit-Event (`kAEQuitReason`):
+
+- **Ohne Grund** (Dock „Beenden“, App-Umschalter, AppleScript `quit`):
+  `terminate:` wird abgebrochen und derselbe Weg wie bei Cmd+Q gestartet, samt
+  Nachfrage und Update beim Beenden. AppleScript meldet dabei „abgebrochen“,
+  obwohl sich Satchel beendet.
+- **Abmelden, Neustart, Ausschalten** (nur die dokumentierten Gründe):
+  Satchel antwortet `NSTerminateLater` und hat insgesamt vier Sekunden:
+  Entwürfe speichern, IDLE abmelden, noch einmal speichern lassen. Es gibt
+  keinen Dialog. Ein Timer im Run-Loop antwortet nach fünf Sekunden, falls die
+  Vorbereitung selbst hängt.
+
+**Das System wird nie aufgehalten.** Nach dem begrenzten Speicherversuch
+antwortet Satchel immer mit Ja, auch wenn ein Fenster seinen Entwurf nicht
+speichern kann. Der Fehlschlag wird protokolliert; erhalten bleiben der zuletzt
+gespeicherte Stand in der Datenbank und die lokale Kopie des Textes (bei sehr
+großem HTML ohne Formatierung). Anhänge, die noch nicht gespeichert waren,
+gehen dabei verloren, auch bei einem Konflikt mit einem anderen Fenster: Der
+Text wird lokal gesichert, die Anhang-Bytes nicht.
+
+Ablehnen kann nur das interaktive Beenden (Cmd+Q, Dock, AppleScript). Lehnt es
+ab, nachdem IDLE schon abgemeldet war, startet Satchel die Konto-Supervisoren
+neu.
+
+**Der Warndialog hält das Abmelden nicht auf.** Er ist ein eigenes
+`NSAlert`-Sheet mit `preventsApplicationTerminationWhenModal = NO`. Beendet
+AppKit das Sheet, drückt es den ersten Knopf; der bleibt deshalb „Weiter
+warten“. Haben inzwischen alle Fenster gespeichert, nimmt Satchel das Sheet
+selbst weg und fragt die Entwürfe ein letztes Mal ab.
+
+**Ein Update startet die App nicht neu,** wenn inzwischen abgemeldet wird. Eine
+laufende Installation wird innerhalb der Frist abgewartet, eine neue beginnt
+nicht, auch wenn der Download schon auf die Entwürfe wartet.
+
+„Sofort beenden“ und Signale wie `SIGKILL` bleiben ohne Vorbereitung.

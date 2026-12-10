@@ -703,6 +703,19 @@ describe('flushing before the app exits', () => {
     await expect(flushOpenComposerDrafts()).resolves.toBe(false);
   });
 
+  it('refreshes the device copy when a save fails, because a shutdown leaves anyway', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const keepLocalCopy = vi.fn(() => true);
+    const composer = open({ keepLocalCopy });
+    composer.save.mockRejectedValue(new Error('disk full'));
+    composer.subject.value = 'Halbfertig';
+    await nextTick();
+
+    // The copy does not count as saved: an interactive quit still stays.
+    await expect(flushOpenComposerDrafts()).resolves.toBe(false);
+    expect(keepLocalCopy).toHaveBeenCalledOnce();
+  });
+
   /**
    * Sent or discarded elsewhere, the draft can never be saved again, so a quit
    * waiting for that save never happened. The device copy stands in for it.
@@ -736,7 +749,8 @@ describe('flushing before the app exits', () => {
     composer.attachments.value = [pdf];
 
     await expect(flushOpenComposerDrafts()).resolves.toBe(false);
-    expect(keepLocalCopy).not.toHaveBeenCalled();
+    // The text is stored although the quit stays blocked: a system quit leaves anyway.
+    expect(keepLocalCopy).toHaveBeenCalledOnce();
     expect(composer.persistence.saveError.value?.kind).toBe('conflict');
 
     await expect(composer.persistence.saveAsNewDraft()).resolves.toBe('draft-stable-id');
@@ -763,7 +777,7 @@ describe('flushing before the app exits', () => {
     composer.save.mockRejectedValueOnce({ key: 'backend.errors.draftChangedElsewhere' });
 
     await expect(flushOpenComposerDrafts()).resolves.toBe(false);
-    expect(keepLocalCopy).not.toHaveBeenCalled();
+    expect(keepLocalCopy).toHaveBeenCalledOnce();
   });
 
   it('reaches every open composer and forgets the closed ones', async () => {
