@@ -499,6 +499,58 @@ test('drag, resize, maximize and reopen keep the composer inside the window', as
   await expect.poll(async () => Math.round((await composer.boundingBox())!.x)).toBe(802);
 });
 
+/*
+ * The window docks in the reading pane, not across its edge: at 1280x800 a
+ * fixed 620 px reached 6 px past the divider and looked misplaced.
+ */
+for (const { route, viewport, listWidth } of [
+  { route: '/', viewport: { width: 1280, height: 800 } },
+  { route: '/', viewport: { width: 1280, height: 800 }, listWidth: 320 },
+  { route: '/', viewport: { width: 1440, height: 900 } },
+  { route: '/', viewport: { width: 1920, height: 1080 } },
+  { route: '/search?q=Staging&global=1', viewport: { width: 1280, height: 800 } },
+]) {
+  test(`a new message docks inside the reading pane on ${route}, ${viewport.width}x${viewport.height}${listWidth ? `, list ${listWidth}` : ''}`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    if (listWidth) await page.addInitScript((value) => localStorage.setItem('satchel.ui.threadListWidth', value), String(listWidth));
+    await page.goto(route);
+    const pane = page.locator('[data-composer-dock]');
+    await expect(pane).toBeVisible();
+    await page.locator('aside').first().getByRole('button', { name: 'New message', exact: true }).click();
+    const composer = page.getByRole('dialog', { name: 'Compose email' });
+    await expect(composer).toBeVisible({ timeout: 30_000 });
+    await expectInside(composer, pane);
+  });
+}
+
+test('the docked composer follows the reading pane when the list is resized', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/');
+  const pane = page.locator('[data-composer-dock]');
+  await page.locator('aside').first().getByRole('button', { name: 'New message', exact: true }).click();
+  const composer = page.getByRole('dialog', { name: 'Compose email' });
+  await expect(composer).toBeVisible({ timeout: 30_000 });
+  await page.evaluate(async () => {
+    const path = '/src/stores/ui.ts';
+    const { useUiStore } = await import(path);
+    useUiStore().setThreadListWidth(560);
+  });
+  await expectInside(composer, pane);
+});
+
+async function expectInside(composer: Locator, pane: Locator) {
+  // The window slides into place; poll until it has settled.
+  await expect.poll(async () => {
+    const box = (await composer.boundingBox())!;
+    const column = (await pane.boundingBox())!;
+    return {
+      left: box.x >= column.x - 0.5,
+      right: box.x + box.width <= column.x + column.width + 0.5,
+      gap: Math.round(column.x + column.width - box.x - box.width),
+    };
+  }).toEqual({ left: true, right: true, gap: 18 });
+}
+
 test('desktop composer options scroll within a short tiled window', async ({ page }) => {
   await page.setViewportSize({ width: 1100, height: 420 });
   await page.goto('/');

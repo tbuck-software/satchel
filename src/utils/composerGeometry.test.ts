@@ -50,6 +50,19 @@ describe('composer docking', () => {
     expect(dockComposerRect({ width: 540, height: 400 }, size, minimum, COMPOSER_DOCK_GAP)).toEqual({ x: 10, y: 0, width: 520, height: 400 });
     expect(fitComposerRect(start, { width: 500, height: 400 }, minimum)).toEqual({ x: 0, y: 0, width: 500, height: 400 });
   });
+  it('docks inside the reading column instead of across its edge', () => {
+    const window = { width: 1280, height: 800 };
+    // 1280x800 with the default panes: 620 px would cross the divider at 648.
+    expect(dockComposerRect(window, size, minimum, COMPOSER_DOCK_GAP, { left: 648, right: 1280 })).toMatchObject({ x: 666, width: 596 });
+    // A wide column keeps the standard size and dock.
+    expect(dockComposerRect(window, size, minimum, COMPOSER_DOCK_GAP, { left: 400, right: 1280 })).toMatchObject({ x: 642, width: 620 });
+    // Barely wide enough: the gap gives way first.
+    expect(dockComposerRect(window, size, minimum, COMPOSER_DOCK_GAP, { left: 750, right: 1280 })).toMatchObject({ x: 755, width: 520 });
+  });
+  it('floats over the whole window when the column cannot hold the minimum', () => {
+    expect(dockComposerRect({ width: 1280, height: 800 }, size, minimum, COMPOSER_DOCK_GAP, { left: 800, right: 1280 }))
+      .toEqual(dockComposerRect({ width: 1280, height: 800 }, size, minimum, COMPOSER_DOCK_GAP));
+  });
   it('keeps manually placed geometry while it fits', () => {
     expect(fitComposerRect(start, bounds, minimum)).toEqual(start);
   });
