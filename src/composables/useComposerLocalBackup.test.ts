@@ -4,7 +4,6 @@ import { mount } from '@vue/test-utils';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { composerBackupPersistence, MAX_BACKUP_HTML_CHARS, type ComposerBackupContent } from '@/persistence/composerBackup';
 import type { BackendOutgoingAttachment } from '@/types/composer';
-import { attachmentSignature } from '@/utils/composerDraftState';
 import { useComposerLocalBackup } from './useComposerLocalBackup';
 
 /** The staged files the backend would keep, by copy key and file id. */
@@ -44,16 +43,18 @@ function editor(hasMeaningfulContent?: () => boolean) {
   });
   const read = vi.fn(() => content.value);
   const attachments = ref<BackendOutgoingAttachment[]>([]);
-  const saved = ref<string | null>(attachmentSignature([]));
+  const revision = ref<number | null>(null);
+  const conflict = ref(false);
   let backup!: ReturnType<typeof useComposerLocalBackup>;
   const wrapper = mount(defineComponent({ setup() {
     backup = useComposerLocalBackup({
       enabled: ref(true), draftId: ref(null), content: read, hasMeaningfulContent,
-      attachments: () => attachments.value, savedAttachments: () => saved.value,
+      attachments: () => attachments.value,
+      baseRevision: () => revision.value, conflict: () => conflict.value,
     });
     return () => h('div');
   } }));
-  return { wrapper, content, read, backup, attachments, saved };
+  return { wrapper, content, read, backup, attachments, revision, conflict };
 }
 
 it('reads the composer once typing pauses, not on every keystroke', async () => {
@@ -199,12 +200,15 @@ it('names a file whose staged copy is gone', async () => {
   } finally { next.wrapper.unmount(); }
 });
 
-it('stages each file once and releases it when the draft has caught up', async () => {
+it('stages each file once, keeps it across saves and releases it with the composer', async () => {
   const { wrapper, content, attachments, backup } = editor();
   try {
     attachments.value = [file('report.pdf', 'UmVwb3J0')];
     await settle();
     content.value.body = 'More text';
+    await settle();
+    backup.caughtUp();
+    content.value.body = 'Text after the save';
     await settle();
     expect(backend.backendStageRecoveryAttachment).toHaveBeenCalledTimes(1);
 
@@ -214,24 +218,32 @@ it('stages each file once and releases it when the draft has caught up', async (
   } finally { wrapper.unmount(); }
 });
 
-it('leaves files the draft row holds to the draft, unless a quit asks', async () => {
-  const { wrapper, content, attachments, saved, backup } = editor();
+it('releases the files of a closed composer that leaves no copy', async () => {
+  const { wrapper, attachments, backup } = editor();
+  attachments.value = [file('report.pdf', 'UmVwb3J0')];
+  await settle();
+  backup.caughtUp();
+  expect(disk.size).toBe(1);
+
+  wrapper.unmount();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(disk.size).toBe(0);
+});
+
+it('names the whole set and the revision it builds on, and notes a conflict', async () => {
+  const { wrapper, content, attachments, revision, conflict } = editor();
   try {
+    revision.value = 4;
     attachments.value = [file('report.pdf', 'UmVwb3J0')];
-    saved.value = attachmentSignature(attachments.value);
     content.value.body = 'Edited after the save';
     await settle();
-    expect(orphan().attachments).toBeUndefined();
-    expect(disk.size).toBe(0);
+    expect(orphan()).toMatchObject({ baseRevision: 4, attachments: [{ filename: 'report.pdf' }] });
+    expect(orphan().conflict).toBeUndefined();
 
-    await expect(backup.keep()).resolves.toBe(true);
-    expect(orphan().attachments).toMatchObject([{ filename: 'report.pdf' }]);
-    expect(disk.size).toBe(1);
-
-    // Removing the last file is part of the copy too.
+    conflict.value = true;
     attachments.value = [];
     await settle();
-    expect(orphan().attachments).toEqual([]);
+    expect(orphan()).toMatchObject({ conflict: true, attachments: [] });
   } finally { wrapper.unmount(); }
 });
 

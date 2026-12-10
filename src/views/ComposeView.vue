@@ -80,7 +80,7 @@ import {
   normalizeOwnedAddresses,
   replyThreadPrefill,
 } from '@/utils/composerThreadPrefill';
-import { composerDraftInput, composerDraftSnapshot, composerRecoveryContent, hasMeaningfulComposerContent, type ComposerDraftState, attachmentSignature } from '@/utils/composerDraftState';
+import { composerDraftInput, composerDraftSnapshot, composerRecoveryContent, hasMeaningfulComposerContent, type ComposerDraftState } from '@/utils/composerDraftState';
 import type { ComposerBackup, ComposerBackupContent } from '@/persistence/composerBackup';
 import { defineAsyncSurface } from '@/composables/useFocusReturn';
 
@@ -172,8 +172,6 @@ const attachments = ref<BackendOutgoingAttachment[]>([...props.initialAttachment
 function startsWithUnsavedContent() {
   return props.initialBodyUnsaved && (Boolean(props.initialBody.trim()) || props.initialAttachments.length > 0);
 }
-/** What the draft row holds, so a local copy only stages what it lacks. */
-const savedAttachments = ref(attachmentSignature([]));
 const sending = ref(false);
 const discarding = ref(false);
 const status = ref<ComposerStatus | null>(null);
@@ -581,7 +579,6 @@ const {
   serverRevision: draftRevision,
   saveError,
   recordDraftConflict,
-  noteLoadedDraft,
   saveAsNewDraft,
   persist: persistDraft,
   persistLatest: persistLatestDraft,
@@ -603,11 +600,8 @@ const {
   hasMeaningfulContent: hasDraftContent,
   drafts: draftsStore,
   t,
-  onCaughtUp: () => localBackup.clear(),
-  onSaved: (input) => {
-    savedAttachments.value = attachmentSignature(input.attachments ?? []);
-    markCloseBaselineSaved(input);
-  },
+  onCaughtUp: () => localBackup.caughtUp(),
+  onSaved: (input) => markCloseBaselineSaved(input),
   keepLocalCopy: () => localBackup.keep(),
 });
 const {
@@ -628,7 +622,11 @@ const {
   hasMeaningfulContent: hasDraftContent,
   hasSavedDraft: () => draftRevision.value !== null,
   persistDraft: persistLatestDraft,
-  finishDraftPersistence,
+  finishDraftPersistence: () => {
+    // A window of its own closes without unmounting.
+    localBackup.clear();
+    finishDraftPersistence();
+  },
   closeDraftWithoutSaving,
   draftConflict,
   confirmLeaveAfterConflict,
@@ -638,8 +636,8 @@ const localBackup = useComposerLocalBackup({
   draftId,
   content: backupContent,
   attachments: () => attachments.value,
-  // After a conflict the draft row holds someone else's files.
-  savedAttachments: () => (draftConflict() ? null : savedAttachments.value),
+  baseRevision: () => draftRevision.value,
+  conflict: draftConflict,
   hasMeaningfulContent: () => draftRevision.value !== null || hasDraftContent(),
 });
 const editorClaim = useDraftEditorClaim(draftId, {
@@ -805,8 +803,6 @@ async function applyDraft(draft: BackendDraft) {
   body.value = draft.body ?? '';
   plainTextCompose.value = !draft.body_html;
   attachments.value = draft.attachments ?? [];
-  savedAttachments.value = attachmentSignature(attachments.value);
-  noteLoadedDraft(draft.attachments);
   bodyHtml.value = composerInlineAttachments.hydrateInlineImages(
     draft.body_html ?? null,
     attachments.value,
@@ -1061,12 +1057,20 @@ async function restoreBackup() {
   if (!offer) return;
   backupOffer.value = null;
   // A blank composer takes over the draft the copy belongs to, if it still exists.
-  if (offer.draftId && offer.draftId !== draftId.value) {
-    const draft = await draftsStore.fetchOne(offer.draftId).catch(() => null);
-    if (draft) await applyDraft(draft);
+  // A draft that moved on since is left alone: the copy becomes a draft of its own.
+  let asNewDraft = false;
+  if (offer.draftId) {
+    const loaded = offer.draftId === draftId.value;
+    const draft = loaded ? null : await draftsStore.fetchOne(offer.draftId).catch(() => null);
+    const revision = loaded ? draftRevision.value : draft?.revision ?? 0;
+    asNewDraft = (loaded || Boolean(draft)) && (offer.conflict === true
+      || (offer.baseRevision != null && offer.baseRevision !== revision));
+    if (draft && !asNewDraft) await applyDraft(draft);
   }
   // After the draft, which may already hold some of the files.
   const files = offer.attachments ? await localBackup.readAttachments(offer) : null;
+  // No autosave may write the copy's content under the old draft.
+  if (asNewDraft) await pauseDraftPersistence();
   const { content } = offer;
   const originalAccount = accounts.value.find((account) => account.id === content.accountId);
   missingBackupSender.value = originalAccount ? null : content.fromAddress;
@@ -1101,6 +1105,12 @@ async function restoreBackup() {
   signatureVariant.value = content.signatureVariant;
   signatureOverrideText.value = content.signatureOverrideText;
   signatureOverrideHtml.value = content.signatureOverrideHtml;
+  let savedAsNew: string | null = null;
+  if (asNewDraft) {
+    resumeDraftPersistence();
+    savedAsNew = await saveAsNewDraft();
+    status.value = { tone: 'info', text: t('compose.backup.restoredAsNew') };
+  }
   if (files?.missing.length) {
     status.value = {
       tone: 'warning',
@@ -1109,7 +1119,9 @@ async function restoreBackup() {
   }
   // The account existing does not make the recovered text durable. Retain the
   // old record unless a complete replacement was actually stored.
-  if (await localBackup.keep() && !files?.missing.length) localBackup.discardOrphan(offer);
+  if ((savedAsNew || await localBackup.keep()) && !files?.missing.length) {
+    localBackup.discardOrphan(offer);
+  }
 }
 
 function dismissBackup() {

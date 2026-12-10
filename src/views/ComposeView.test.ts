@@ -43,6 +43,9 @@ const harness = vi.hoisted(() => ({
   composePlainText: true,
   realEditor: false,
   draftSetup: vi.fn<(options: ComposerDraftPersistenceOptions) => void>(),
+  /** Runs the composer on the real draft persistence, saving into `saveDraft`. */
+  realPersistence: false,
+  saveDraft: vi.fn(),
   initialDraftIdentity: 'draft-1' as string | null,
   signatures: [] as Array<{ id: string; name: string }>,
 }));
@@ -83,7 +86,7 @@ vi.mock('@/stores/aliases', () => ({
   }),
 }));
 vi.mock('@/stores/drafts', () => ({
-  useDraftsStore: () => ({ save: vi.fn(), remove: vi.fn(), fetchOne: harness.fetchDraft, load: harness.draftsLoad }),
+  useDraftsStore: () => ({ save: harness.saveDraft, remove: vi.fn(), fetchOne: harness.fetchDraft, load: harness.draftsLoad }),
 }));
 vi.mock('@/stores/messages', () => ({
   bodyHtmlWithInlineImages: (message: { bodyHtml?: string }) => message.bodyHtml,
@@ -124,15 +127,17 @@ vi.mock('@/composables/useComposerCloseGuard', () => ({
     closePopout: harness.closePopout,
   }),
 }));
-vi.mock('@/composables/useComposerDraftPersistence', () => ({
+vi.mock('@/composables/useComposerDraftPersistence', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/composables/useComposerDraftPersistence')>();
+  return {
   useComposerDraftPersistence: (options: ComposerDraftPersistenceOptions) => {
+    if (harness.realPersistence) return actual.useComposerDraftPersistence(options);
     harness.draftSetup(options);
     return {
       draftId: ref(harness.initialDraftIdentity),
       serverRevision: ref<number | null>(null),
       saveError: ref(null),
       recordDraftConflict: vi.fn(() => false),
-      noteLoadedDraft: vi.fn(),
       saveAsNewDraft: vi.fn().mockResolvedValue(null),
       persist: vi.fn().mockResolvedValue(null),
       persistLatest: vi.fn().mockResolvedValue(null),
@@ -144,7 +149,8 @@ vi.mock('@/composables/useComposerDraftPersistence', () => ({
       closeWithoutSaving: vi.fn(),
     };
   },
-}));
+  };
+});
 vi.mock('@/composables/useComposerCrypto', () => ({
   useComposerCrypto: () => ({
     load: harness.cryptoLoad,
@@ -272,6 +278,7 @@ beforeEach(() => {
   harness.signingBlocked.value = false;
   harness.templatesLoadFailed = false;
   harness.fetchDraft.mockResolvedValue(null);
+  harness.realPersistence = false;
   harness.discardDraft.mockResolvedValue(undefined);
   harness.initialDraftIdentity = 'draft-1';
   harness.draftsLoad.mockResolvedValue(undefined);
@@ -381,10 +388,64 @@ describe('composer fields and actions', () => {
         content_id: null, inline: false,
       }]);
       // A copy with a file that did not come back stays on offer.
-      expect(composerBackupPersistence.keys().includes('copy-with-files')).toBe(keeps);
+      expect(composerBackupPersistence.keys()?.includes('copy-with-files')).toBe(keeps);
       expect(wrapper.text().includes('could not be restored: gone.pdf')).toBe(keeps);
     } finally {
       wrapper.unmount();
+      localStorage.clear();
+    }
+  });
+
+  it.each([
+    { opened: 'a blank composer', initialDraftId: undefined },
+    { opened: 'the draft itself', initialDraftId: 'draft-1' },
+  ])('restores a conflicting copy into a new draft, from $opened', async ({ initialDraftId }) => {
+    const pdf = (filename: string, content_base64: string) => ({
+      filename, mime_type: 'application/pdf', content_base64, content_id: null, inline: false,
+    });
+    // This window had revision 1; elsewhere the draft got another file since.
+    const rows = new Map<string, Record<string, unknown> & { revision: number }>([['draft-1', {
+      id: 'draft-1', revision: 2, account_id: 'account-1', subject: 'Theirs', body: 'Their text',
+      to: ['someone@example.com'], cc: [], bcc: [], attachments: [pdf('theirs.pdf', 'VGhlaXJz')],
+    }]]);
+    harness.fetchDraft.mockImplementation(async (id: string) => rows.get(id) ?? null);
+    harness.saveDraft.mockImplementation(async (input: { id: string; expectedRevision: number | null }) => {
+      const current = rows.get(input.id);
+      if ((current?.revision ?? null) !== input.expectedRevision) {
+        throw { key: 'backend.errors.draftChangedElsewhere' };
+      }
+      const next = { ...input, account_id: 'account-1', revision: (current?.revision ?? 0) + 1 };
+      rows.set(input.id, next);
+      return next;
+    });
+    harness.realPersistence = true;
+    composerBackupPersistence.write({
+      key: 'conflicting-copy', draftId: 'draft-1', baseRevision: 1, conflict: true,
+      savedAt: new Date().toISOString(), aliveAt: 0,
+      content: {
+        accountId: 'account-1', fromAddress: 'me@example.com', fromName: null,
+        threadId: null, replyTo: null, sendOptions: {}, to: ['someone@example.com'], cc: [], bcc: [],
+        subject: 'Mine', body: 'My text', bodyHtml: null, plainText: true, scheduledFor: null,
+        signatureId: null, signatureVariant: 'none' as const,
+        signatureOverrideText: null, signatureOverrideHtml: null,
+      },
+      attachments: [{ id: 'report', filename: 'report.pdf', mime_type: 'application/pdf', content_id: null, inline: false }],
+    });
+    vi.useFakeTimers();
+    const wrapper = render([], false, { initialBody: '', initialDraftId });
+    try {
+      await vi.advanceTimersByTimeAsync(100);
+      await wrapper.findAll('button').find((button) => button.text() === 'Restore')!.trigger('click');
+      // Past the next autosave.
+      await vi.advanceTimersByTimeAsync(25_000);
+
+      expect(rows.get('draft-1')).toMatchObject({ revision: 2, attachments: [pdf('theirs.pdf', 'VGhlaXJz')] });
+      const mine = [...rows.values()].filter((row) => row !== rows.get('draft-1'));
+      expect(mine).toMatchObject([{ subject: 'Mine', attachments: [pdf('report.pdf', 'UmVwb3J0')] }]);
+      expect(wrapper.text()).toContain('restored as a new draft');
+    } finally {
+      wrapper.unmount();
+      vi.useRealTimers();
       localStorage.clear();
     }
   });

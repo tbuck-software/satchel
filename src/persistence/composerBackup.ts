@@ -29,7 +29,7 @@ const ALIVE_WINDOW_MS = BACKUP_HEARTBEAT_MS * 3;
 
 export type ComposerBackupContent = Omit<ComposerDraftState, 'attachments'>;
 
-/** A file the draft row does not hold yet; the backend keeps its bytes. */
+/** An attachment of the copy; the backend keeps its bytes. */
 export interface BackupAttachment {
   id: string;
   filename: string;
@@ -45,8 +45,12 @@ export interface ComposerBackup {
   savedAt: string;
   aliveAt: number;
   content: ComposerBackupContent;
-  /** The composer's whole set. Absent when the draft row already holds it. */
+  /** The composer's whole set. Absent in copies of earlier versions. */
   attachments?: BackupAttachment[];
+  /** The revision of `draftId` the content builds on; absent in earlier versions. */
+  baseRevision?: number | null;
+  /** The draft had changed elsewhere when this copy was written. */
+  conflict?: boolean;
 }
 
 function isStringArray(value: unknown): value is string[] {
@@ -147,6 +151,9 @@ function decodeBackup(value: unknown): ComposerBackup | undefined {
   return {
     key: raw.key, draftId: raw.draftId, savedAt: raw.savedAt, aliveAt: raw.aliveAt, content,
     ...(attachments ? { attachments } : {}),
+    ...(typeof raw.baseRevision === 'number' || raw.baseRevision === null
+      ? { baseRevision: raw.baseRevision } : {}),
+    ...(raw.conflict === true ? { conflict: true } : {}),
   };
 }
 

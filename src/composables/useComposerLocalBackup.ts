@@ -26,8 +26,10 @@ export interface ComposerLocalBackupOptions {
   draftId: Ref<string | null>;
   content: () => ComposerBackupContent;
   attachments?: () => readonly BackendOutgoingAttachment[];
-  /** `attachmentSignature` of what the draft row holds; `null` when unsure. */
-  savedAttachments?: () => string | null;
+  /** The draft revision the editor's content builds on. */
+  baseRevision?: () => number | null;
+  /** The draft changed elsewhere; restoring must not write over it. */
+  conflict?: () => boolean;
   hasMeaningfulContent?: () => boolean;
   debounceMs?: number;
 }
@@ -88,26 +90,25 @@ export function useComposerLocalBackup(options: ComposerLocalBackupOptions) {
     heartbeat = null;
   }
 
-  /** `everyFile` names the attachments even if the draft row should have them. */
-  function writeNow(content = options.content(), everyFile = false) {
+  function writeNow(content = options.content()) {
     const current = attachments();
     if (!(options.hasMeaningfulContent?.()
       ?? hasMeaningfulComposerContent({ ...content, attachments: current }))) {
-      clear();
+      caughtUp();
       return;
     }
-    const saved = options.savedAttachments ? options.savedAttachments() : attachmentSignature([]);
-    const unsaved = everyFile || attachmentSignature(current) !== saved ? current : null;
     stored = composerBackupPersistence.write({
       key,
       draftId: options.draftId.value,
       savedAt: new Date().toISOString(),
       aliveAt: Date.now(),
       content,
-      ...(unsaved ? { attachments: unsaved.map(reference) } : {}),
+      attachments: current.map(reference),
+      baseRevision: options.baseRevision?.() ?? null,
+      conflict: options.conflict?.() ?? false,
     });
     // The copy is stored first, so no sweep sees files nothing names.
-    if (stored) stage(unsaved);
+    if (stored) stage(current);
     if (stored && heartbeat === null) {
       heartbeat = setInterval(() => composerBackupPersistence.touch(key), BACKUP_HEARTBEAT_MS);
     }
@@ -115,7 +116,12 @@ export function useComposerLocalBackup(options: ComposerLocalBackupOptions) {
 
   // Serialising the content happens once typing pauses, not per keystroke.
   const changes = deferredChangeTracker(
-    () => JSON.stringify([options.content(), attachmentSignature(attachments())]),
+    () => JSON.stringify([
+      options.content(),
+      attachmentSignature(attachments()),
+      options.baseRevision?.() ?? null,
+      options.conflict?.() ?? false,
+    ]),
     () => {
       if (options.enabled.value) writeNow();
     },
@@ -135,23 +141,28 @@ export function useComposerLocalBackup(options: ComposerLocalBackupOptions) {
   }
 
   /**
-   * Writes the editor's content now, with every attachment. A quit requires a
-   * complete, stored copy.
+   * Writes the editor's content now. A quit that cannot save the draft relies
+   * on `true`: the copy is stored and every file it names is on disk.
    */
   async function keep(): Promise<boolean> {
     changes.settle();
     const content = options.content();
-    writeNow(content, true);
+    writeNow(content);
     const complete = stored && (content.bodyHtml?.length ?? 0) <= MAX_BACKUP_HTML_CHARS;
     return (await files) && complete;
   }
 
-  /** The draft on disk has caught up with the editor. */
-  function clear() {
+  /** The draft on disk has caught up. Staged files stay for the next copy. */
+  function caughtUp() {
     changes.rebaseline();
     stopHeartbeat();
     if (stored) composerBackupPersistence.remove(key);
     stored = false;
+  }
+
+  /** The composer is done with its content: sent, discarded or closed. */
+  function clear() {
+    caughtUp();
     stage(null);
   }
 
@@ -206,7 +217,8 @@ export function useComposerLocalBackup(options: ComposerLocalBackupOptions) {
     flush();
     // A copy that outlives the composer becomes an orphan the next one offers.
     stopHeartbeat();
+    if (!stored) stage(null);
   });
 
-  return { flush, keep, clear, findOrphan, sameAttachments, readAttachments, discardOrphan };
+  return { flush, keep, caughtUp, clear, findOrphan, sameAttachments, readAttachments, discardOrphan };
 }

@@ -57,8 +57,8 @@ export interface ComposerDraftPersistenceOptions {
   /** A save landed; `input` is exactly what is on disk now. */
   onSaved?: (input: Omit<BackendDraftInput, 'id' | 'expectedRevision'>) => void;
   /**
-   * Stores the editor's content on this device; `true` once nothing would be
-   * lost. A quit relies on it when the draft can no longer be saved.
+   * Stores the editor's content and attachments on this device; `true` once
+   * nothing would be lost. A quit relies on it when the draft cannot be saved.
    */
   keepLocalCopy?: () => boolean | Promise<boolean>;
 }
@@ -118,7 +118,6 @@ export function useComposerDraftPersistence(options: ComposerDraftPersistenceOpt
   const saveError = ref<ComposerSaveError | null>(null);
   let revision = 0;
   let paused = false;
-  let savedWithAttachments = false;
   let handoffsInProgress = 0;
   let autosaveTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -142,10 +141,6 @@ export function useComposerDraftPersistence(options: ComposerDraftPersistenceOpt
     changes.rebaseline();
     if (options.initialContentUnsaved?.()) dirty.value = true;
   }, { flush: 'sync' });
-
-  function noteLoadedDraft(attachments: BackendDraftInput['attachments']) {
-    savedWithAttachments = Boolean(attachments?.length);
-  }
 
   /** Whether the editor holds anything the disk does not, as of right now. */
   function hasUnsavedChanges() {
@@ -190,7 +185,6 @@ export function useComposerDraftPersistence(options: ComposerDraftPersistenceOpt
       if (!draft) return { id: null, remoteError: null, error: null };
       draftId.value = draft.id;
       serverRevision.value = draft.revision ?? null;
-      noteLoadedDraft(input.attachments);
       // Edits made while the save ran count as changes now, not after a pause.
       changes.settle();
       dirty.value = revision !== revisionAtStart;
@@ -339,33 +333,34 @@ export function useComposerDraftPersistence(options: ComposerDraftPersistenceOpt
     return persist();
   }
 
+  /** Saving this editor's draft cannot succeed, however often it is tried. */
+  function cannotSave() {
+    return saveError.value?.kind === 'conflict' || options.canSave?.() === false;
+  }
+
   /** What a quit waits for. `false` keeps the app open: the edit is not on disk. */
   async function flushBeforeExit(): Promise<boolean> {
     const saved = await saveBeforeExit();
     // A macOS shutdown leaves either way, so the local copy has to be current.
-    if (!saved) await options.keepLocalCopy?.();
+    if (!saved && !cannotSave()) await options.keepLocalCopy?.();
     return saved;
   }
 
   async function saveBeforeExit(): Promise<boolean> {
     const activeSave = runner.settle();
     if (activeSave) await activeSave;
-    if (options.sending.value || paused) {
+    if ((options.sending.value || paused) && !cannotSave()) {
       return !hasUnsavedChanges() && saveError.value === null;
     }
 
-    while (saveError.value?.kind !== 'conflict' && options.canSave?.() !== false && hasUnsavedChanges()) {
+    while (!cannotSave() && hasUnsavedChanges()) {
       const input = options.buildInput();
       if (!input) return false;
       if (isEmptyNewDraft(input)) return true;
       if (!await persist({ silent: true })) break;
     }
-    if (saveError.value?.kind === 'conflict' || options.canSave?.() === false) {
-      // A local copy expires, so a conflict with files stays open: only
-      // Save as new keeps them.
-      if (savedWithAttachments || options.buildInput()?.attachments?.length) return false;
-      return options.keepLocalCopy?.() ?? false;
-    }
+    // Then the complete local copy stands in for the draft.
+    if (cannotSave()) return await options.keepLocalCopy?.() ?? false;
     return !hasUnsavedChanges() && saveError.value === null;
   }
 
@@ -386,7 +381,6 @@ export function useComposerDraftPersistence(options: ComposerDraftPersistenceOpt
     hasUnsavedChanges,
     saveError,
     recordDraftConflict,
-    noteLoadedDraft,
     saveAsNewDraft,
     persist,
     persistLatest,

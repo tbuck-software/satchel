@@ -1252,6 +1252,7 @@
       "missingSender": "Das ursprüngliche Absenderkonto ({address}) ist nicht verfügbar.",
       "missingSenderUnknown": "Das ursprüngliche Absenderkonto ist nicht verfügbar.",
       "restore": "Wiederherstellen",
+      "restoredAsNew": "Der Entwurf wurde woanders geändert, deshalb liegt deine Kopie jetzt in einem neuen Entwurf.",
       "selectSender": "Absender auswählen",
       "title": "Ungespeicherter Text von {time} wurde auf diesem Gerät aufbewahrt."
     },
