@@ -9,7 +9,7 @@ pub fn acknowledge_draft_flush(window: tauri::WebviewWindow, round_id: String, s
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) use desktop::{abandon_round, composer_windows};
+pub(crate) use desktop::{abandon_round, composer_windows, warning_shown};
 #[cfg(desktop)]
 pub(crate) use desktop::{recheck_before_exit, request_exit};
 
@@ -270,6 +270,15 @@ mod desktop {
             .into_keys()
             .filter(|label| label == "main" || label.starts_with("compose-"))
             .collect()
+    }
+
+    /// The quit warning is up and waits for the user.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn warning_shown() -> bool {
+        matches!(
+            &*QUIT.lock().expect("draft flush lock"),
+            QuitState::Flushing(round) if round.phase == Phase::Confirming
+        )
     }
 
     /// A system shutdown takes over: forget the round and its pending dialog.

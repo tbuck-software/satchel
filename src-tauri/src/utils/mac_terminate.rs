@@ -8,13 +8,13 @@ use std::{
     cell::RefCell,
     collections::BTreeSet,
     sync::{Mutex, OnceLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use block2::RcBlock;
 use dispatch2::MainThreadBound;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, Imp, NSObject, ProtocolObject, Sel};
+use objc2::runtime::{AnyObject, Bool, Imp, NSObject, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, sel, ClassType, Encoding, MainThreadMarker, RefEncode};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSApplicationDelegate,
@@ -51,9 +51,15 @@ unsafe impl RefEncode for Suspension {
         Encoding::Pointer(&Encoding::Struct("__NSAppleEventManagerSuspension", &[]));
 }
 
+/// A quit event waiting for its answer.
+struct HeldQuit {
+    suspension: *const Suspension,
+    wants_reply: bool,
+}
+
 thread_local! {
     /// Main thread only, like the events themselves.
-    static HELD: RefCell<Held<*const Suspension>> = const { RefCell::new(Held::new()) };
+    static HELD: RefCell<Held<HeldQuit>> = const { RefCell::new(Held::new()) };
 }
 
 define_class!(
@@ -63,8 +69,8 @@ define_class!(
 
     impl QuitHandler {
         #[unsafe(method(handleQuitEvent:withReplyEvent:))]
-        fn handle(&self, event: &NSAppleEventDescriptor, _reply: &NSAppleEventDescriptor) {
-            quit_requested(event);
+        fn handle(&self, event: &NSAppleEventDescriptor, reply: &NSAppleEventDescriptor) {
+            quit_requested(event, reply);
         }
     }
 );
@@ -80,6 +86,7 @@ pub fn init(app: AppHandle) {
         return;
     }
     handle_quit_events();
+    work_under_panels(&NSApplication::sharedApplication(mtm));
     let Some(delegate) = NSApplication::sharedApplication(mtm).delegate() else {
         tracing::error!("no application delegate; Dock Quit and logout save no drafts");
         debug_assert!(false, "no application delegate for the quit hook");
@@ -148,22 +155,76 @@ fn handle_quit_events() {
     std::mem::forget(handler);
 }
 
-fn quit_requested(event: &NSAppleEventDescriptor) {
+fn quit_requested(event: &NSAppleEventDescriptor, reply: &NSAppleEventDescriptor) {
+    let received = Instant::now();
     let Some(app) = APP.get() else {
         return;
     };
     let manager = NSAppleEventManager::sharedAppleEventManager();
-    // SAFETY: called while the manager dispatches this event.
-    let held: *const Suspension = unsafe { msg_send![&manager, suspendCurrentAppleEvent] };
+    let held = HeldQuit {
+        // SAFETY: called while the manager dispatches this event.
+        suspension: unsafe { msg_send![&manager, suspendCurrentAppleEvent] },
+        wants_reply: wants_reply(reply),
+    };
     HELD.with_borrow_mut(|events| events.hold(held));
     match system_quit::quit_event(quit_reason(event), SHUTDOWN.started()) {
-        QuitEvent::Prepare => prepare_for_shutdown(app),
+        QuitEvent::Prepare => prepare_for_shutdown(app, received),
         QuitEvent::Join if SHUTDOWN.replied() => answer_quit_events(true),
         QuitEvent::Join => {}
         QuitEvent::Interactive => {
             tracing::info!("quit event without a reason: quitting like Cmd-Q");
-            app.exit(0);
+            quit_interactively(app);
         }
+    }
+}
+
+/// Cmd-Q, the menus, Dock Quit and AppleScript. An open picker or dialog is
+/// cancelled, then the drafts are checked as usual. Main thread only.
+pub(crate) fn quit_interactively(app: &AppHandle) {
+    // A shutdown under way ends the app itself.
+    if SHUTDOWN.started() {
+        return;
+    }
+    // The quit warning is the one dialog that stays.
+    if let Some(mtm) = MainThreadMarker::new() {
+        if !draft_flush::warning_shown() {
+            close_dialogs(mtm);
+        }
+    }
+    let app = app.clone();
+    // From the run loop, once a cancelled modal session has unwound.
+    after(Duration::ZERO, move || app.exit(0));
+}
+
+/// Muda's menu items are their own targets, and AppKit ignores a target under
+/// an app-modal panel unless it says it works there. The webview's file picker
+/// is such a panel. Covers every muda item, the tray's Quit included.
+fn work_under_panels(application: &NSApplication) {
+    let quit = application
+        .mainMenu()
+        .and_then(|menu| menu.itemAtIndex(0))
+        .and_then(|item| item.submenu())
+        .and_then(|menu| menu.itemAtIndex(menu.numberOfItems() - 1));
+    let Some(quit) = quit else {
+        tracing::error!("no Quit menu item; Cmd-Q does nothing under a file picker");
+        return;
+    };
+
+    extern "C-unwind" fn works_when_modal(_item: &AnyObject, _selector: Sel) -> Bool {
+        Bool::YES
+    }
+    type WorksWhenModal = extern "C-unwind" fn(&AnyObject, Sel) -> Bool;
+    // SAFETY: `B@:` = BOOL return, object self, selector.
+    let added = unsafe {
+        objc2::ffi::class_addMethod(
+            quit.class() as *const _ as *mut _,
+            sel!(worksWhenModal),
+            std::mem::transmute::<WorksWhenModal, Imp>(works_when_modal),
+            c"B@:".as_ptr(),
+        )
+    };
+    if !added.as_bool() {
+        tracing::error!("menu items already decide about modal panels");
     }
 }
 
@@ -173,20 +234,41 @@ pub(crate) fn answer_quit_events(quits: bool) {
     let (events, error) = HELD.with_borrow_mut(|held| held.settle(quits, SHUTDOWN.started()));
     let manager = NSAppleEventManager::sharedAppleEventManager();
     for event in events {
-        // SAFETY: each ID came from `suspendCurrentAppleEvent` and is used once.
+        // SAFETY: each ID came from `suspendCurrentAppleEvent`; `settle` drained
+        // it, so it is resumed once. The reply stays the manager's: a plain
+        // pointer, never retained.
         unsafe {
-            if let Some(error) = error {
-                let reply: Retained<NSAppleEventDescriptor> =
-                    msg_send![&manager, replyAppleEventForSuspensionID: event];
-                let code = NSAppleEventDescriptor::descriptorWithInt32(error);
-                let _: () = msg_send![
-                    &reply,
-                    setParamDescriptor: &*code,
-                    forKeyword: u32::from_be_bytes(*b"errn")
-                ];
+            if let Some(error) = error.filter(|_| event.wants_reply) {
+                let reply: *const NSAppleEventDescriptor =
+                    msg_send![&manager, replyAppleEventForSuspensionID: event.suspension];
+                if let Some(reply) = reply.as_ref() {
+                    set_error(reply, error);
+                }
             }
-            let _: () = msg_send![&manager, resumeWithSuspensionID: event];
+            let _: () = msg_send![&manager, resumeWithSuspensionID: event.suspension];
         }
+    }
+}
+
+/// A sender that asked for no reply gets a `typeNull` one, not to be touched.
+fn wants_reply(reply: &NSAppleEventDescriptor) -> bool {
+    // SAFETY: a four byte code.
+    let kind: u32 = unsafe { msg_send![reply, descriptorType] };
+    kind != u32::from_be_bytes(*b"null")
+}
+
+fn set_error(reply: &NSAppleEventDescriptor, error: i32) {
+    if !wants_reply(reply) {
+        return;
+    }
+    let code = NSAppleEventDescriptor::descriptorWithInt32(error);
+    // SAFETY: a reply event takes any descriptor under a four byte keyword.
+    unsafe {
+        let _: () = msg_send![
+            reply,
+            setParamDescriptor: &*code,
+            forKeyword: u32::from_be_bytes(*b"errn")
+        ];
     }
 }
 
@@ -213,34 +295,34 @@ unsafe extern "C-unwind" fn application_should_terminate(
     if SHUTDOWN.replied() {
         return NSApplicationTerminateReply::TerminateNow;
     }
-    // A shutdown under way ends the app itself.
-    if !SHUTDOWN.started() {
-        app.exit(0);
-    }
+    quit_interactively(app);
     NSApplicationTerminateReply::TerminateCancel
 }
 
-fn prepare_for_shutdown(app: &AppHandle) {
+/// `received` is when the quit event arrived; the budget counts from there.
+fn prepare_for_shutdown(app: &AppHandle, received: Instant) {
     if !SHUTDOWN.begin() {
         return;
     }
     tracing::info!("preparing for logout or shutdown");
+    // Armed first: closing the dialogs runs code of theirs.
+    after(BACKSTOP.saturating_sub(received.elapsed()), || {
+        if !SHUTDOWN.replied() {
+            tracing::warn!("shutdown preparation did not finish");
+        }
+        finish_shutdown();
+    });
     app.state::<app_update::UpdateState>().bar_replacement();
     // Before the dialogs close, so the quit warning's answer is ignored.
     draft_flush::abandon_round();
     if let Some(mtm) = MainThreadMarker::new() {
         close_dialogs(mtm);
     }
-    after(BACKSTOP, || {
-        if !SHUTDOWN.replied() {
-            tracing::warn!("shutdown preparation did not finish");
-        }
-        finish_shutdown();
-    });
 
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        if let Some(window) = system_quit::prepare(&AppSteps(app.clone()), BUDGET).await {
+        let budget = BUDGET.saturating_sub(received.elapsed());
+        if let Some(window) = system_quit::prepare(&AppSteps(app.clone()), budget).await {
             tracing::warn!(%window, "draft not saved before shutdown; its local copy stays");
         }
         if composer_silent() {
@@ -307,6 +389,7 @@ fn finish_shutdown() {
         // One may have opened while the drafts were saved.
         close_dialogs(mtm);
         answer_quit_events(true);
+        tracing::info!("leaving for logout or shutdown");
         NSApplication::sharedApplication(mtm).terminate(None);
         tracing::warn!("AppKit did not terminate; exiting");
         std::process::exit(0);
@@ -397,5 +480,48 @@ impl Steps for AppSteps {
         while self.0.state::<app_update::UpdateState>().replacing() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A reply event as AppKit hands one to a sender that waits.
+    fn reply_event() -> Retained<NSAppleEventDescriptor> {
+        // SAFETY: four byte codes and a nil target descriptor.
+        unsafe {
+            msg_send![
+                NSAppleEventDescriptor::class(),
+                appleEventWithEventClass: u32::from_be_bytes(*b"aevt"),
+                eventID: u32::from_be_bytes(*b"ansr"),
+                targetDescriptor: None::<&NSAppleEventDescriptor>,
+                returnID: 0i16,
+                transactionID: 0i32
+            ]
+        }
+    }
+
+    fn error_of(reply: &NSAppleEventDescriptor) -> Option<i32> {
+        // SAFETY: a four byte keyword.
+        unsafe {
+            let error: Option<Retained<NSAppleEventDescriptor>> =
+                msg_send![reply, paramDescriptorForKeyword: u32::from_be_bytes(*b"errn")];
+            error.map(|error| msg_send![&error, int32Value])
+        }
+    }
+
+    #[test]
+    fn only_a_sender_that_waits_is_told_about_a_refusal() {
+        let waiting = reply_event();
+        assert!(wants_reply(&waiting));
+        set_error(&waiting, system_quit::QUIT_REFUSED);
+        assert_eq!(error_of(&waiting), Some(-128));
+
+        let silent = NSAppleEventDescriptor::nullDescriptor();
+        assert!(!wants_reply(&silent));
+        set_error(&silent, system_quit::QUIT_REFUSED);
+        assert_eq!(error_of(&silent), None);
+        assert!(!wants_reply(&silent));
     }
 }

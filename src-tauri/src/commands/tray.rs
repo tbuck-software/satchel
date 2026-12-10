@@ -209,6 +209,9 @@ pub fn install_tray(app: &AppHandle, pending_thread_ids: Vec<String>) -> Result<
                 if let Some(prefs) = app.try_state::<TrayPreferences>() {
                     prefs.quit_on_close.store(true, Ordering::Relaxed);
                 }
+                #[cfg(target_os = "macos")]
+                crate::utils::mac_terminate::quit_interactively(app);
+                #[cfg(not(target_os = "macos"))]
                 app.exit(0);
             }
             _ => {}
