@@ -695,7 +695,7 @@ pub fn stored_candidate_keys(profile_dir: &Path) -> (Vec<[u8; 32]>, Option<Strin
             .chain(crate::backup::pending_recovery_accounts(profile_dir));
         let mut results = profile_key_files(profile_dir);
         results.extend(accounts.map(|account| load_keychain_account(&account)));
-        results.push(load_master_key_from_keychain());
+        results.push(shared_if_sealed(profile_dir, load_master_key_from_keychain));
         let mut keys = Vec::new();
         let mut error = None;
         for result in results {
@@ -743,12 +743,9 @@ pub fn load_master_key_locked(profile_dir: &Path) -> Result<[u8; 32], String> {
             // Another spelling of this profile's own path.
             || alias.as_deref().map_or(Ok(None), load_keychain_account),
             || {
-                staged_or_shared(
-                    &staged,
-                    load_keychain_account,
-                    &guard,
-                    load_master_key_from_keychain,
-                )
+                staged_or_shared(&staged, load_keychain_account, &guard, || {
+                    shared_if_sealed(profile_dir, load_master_key_from_keychain)
+                })
             },
             plaintext_fallback_allowed(),
             &guard,
@@ -1277,6 +1274,20 @@ fn profile_keyring_account(profile_dir: &Path) -> String {
 #[cfg(desktop)]
 fn load_keychain_account(account: &str) -> Result<Option<[u8; 32]>, String> {
     GATE.read_key(account, || read_os_entry(account))
+}
+
+/// The shared entry may belong to another installation: it is read only when
+/// the database holds ciphertext it might open.
+#[cfg(desktop)]
+fn shared_if_sealed(
+    profile_dir: &Path,
+    shared: impl FnOnce() -> Result<Option<[u8; 32]>, String>,
+) -> Result<Option<[u8; 32]>, String> {
+    if master_key_guard::holds_ciphertext(profile_dir)? {
+        shared()
+    } else {
+        Ok(None)
+    }
 }
 
 /// A restored key that has not reached the profile's entry may be the only one
@@ -2715,6 +2726,54 @@ mod desktop_migration_tests {
             load(Ok(Some([4; 32]))).unwrap_err(),
             master_key_guard::CREDENTIAL_KEY_MISSING
         );
+    }
+
+    #[test]
+    fn a_fingerprint_without_ciphertext_blocks_minting_but_reads_no_shared_entry() {
+        let profile = tempfile::tempdir().unwrap();
+        seal_database(profile.path(), &[3; 32]);
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                use sqlx::{ConnectOptions, Connection};
+                let mut conn = sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(profile.path().join("satchel.db"))
+                    .connect()
+                    .await
+                    .unwrap();
+                // The accounts are gone; the fingerprint stays.
+                for statement in [
+                    "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT)",
+                    "DELETE FROM accounts",
+                ] {
+                    sqlx::query(statement).execute(&mut conn).await.unwrap();
+                }
+                sqlx::query("INSERT INTO app_settings VALUES ('credentials.key_check', ?)")
+                    .bind(master_key_guard::key_check_value(&[3; 32]))
+                    .execute(&mut conn)
+                    .await
+                    .unwrap();
+                conn.close().await.unwrap();
+            });
+        assert!(!master_key_guard::holds_ciphertext(profile.path()).unwrap());
+
+        let result = load_desktop_master_key(
+            profile.path(),
+            || Ok(None),
+            |_| panic!("no new key beside the recorded fingerprint"),
+            || Ok(None),
+            || shared_if_sealed(profile.path(), || panic!("the shared entry was read")),
+            true,
+            real_guard(profile.path()),
+        );
+
+        assert_eq!(
+            result.unwrap_err(),
+            master_key_guard::CREDENTIAL_KEY_MISSING
+        );
+        assert!(!master_key_file_path(profile.path()).exists());
     }
 
     #[test]

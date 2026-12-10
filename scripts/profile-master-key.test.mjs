@@ -17,7 +17,7 @@ const key = Buffer.alloc(32, 7).toString('base64');
 const oldKey = Buffer.alloc(32, 9).toString('base64');
 
 /** A sealed database that any well-formed key opens, unless a test says otherwise. */
-const anyKey = () => ({ sealed: true, opens: () => true });
+const anyKey = () => ({ sealed: true, ciphertext: true, opens: () => true });
 /** @param {string} source @param {string} destination @param {Parameters<typeof copy>[2]} [options] */
 const copyProfileMasterKey = (source, destination, options) => copy(source, destination, { inspect: anyKey, ...options });
 
@@ -163,7 +163,7 @@ describe('profile master keys', () => {
 
   it('reads no entry at all for a database that seals nothing', () => fixture(({ source, destination, store, run }) => {
     store.set('pgp-master-key-v1', key);
-    const empty = () => ({ sealed: false, opens: () => true });
+    const empty = () => ({ sealed: false, ciphertext: false, opens: () => true });
     expect(copyProfileMasterKey(source, destination, { run, inspect: empty, backup: true })).toBe(false);
     expect(run).not.toHaveBeenCalled();
     expect(existsSync(join(destination, LOCAL_KEY_MARKER))).toBe(false);
@@ -171,12 +171,20 @@ describe('profile master keys', () => {
 
   it('accepts only a key that opens the snapshot', () => fixture(({ source, destination, store, run }) => {
     store.set('pgp-master-key-v1', oldKey);
-    const opensOld = () => ({ sealed: true, opens: (/** @type {string} */ candidate) => candidate === oldKey });
+    const opensOld = () => ({ sealed: true, ciphertext: true, opens: (/** @type {string} */ candidate) => candidate === oldKey });
     copyProfileMasterKey(source, destination, { run, inspect: opensOld });
     expect(store.get(profileKeyringAccount(destination))).toBe(oldKey);
 
     store.delete('pgp-master-key-v1');
     expect(() => copyProfileMasterKey(source, destination, { run, inspect: opensOld })).toThrow('No master key found');
+  }));
+
+  it('never reads the shared entry for a fingerprint without ciphertext', () => fixture(({ source, destination, store, run }) => {
+    store.clear();
+    store.set('pgp-master-key-v1', key);
+    const fingerprintOnly = () => ({ sealed: true, ciphertext: false, opens: () => true });
+    expect(() => copyProfileMasterKey(source, destination, { run, inspect: fingerprintOnly })).toThrow('No master key found');
+    expect(run.mock.calls.map(([, args]) => args[args.indexOf('-a') + 1])).not.toContain('pgp-master-key-v1');
   }));
 
   it('judges a key by the fingerprint, or else by opening a stored secret', () => {
@@ -194,11 +202,11 @@ describe('profile master keys', () => {
     };
 
     const bySecret = inspectDatabase('db', database({ accounts: [{ row: 'a', value }] }));
-    expect([bySecret.sealed, bySecret.opens(key), bySecret.opens(oldKey)]).toEqual([true, true, false]);
+    expect([bySecret.ciphertext, bySecret.opens(key), bySecret.opens(oldKey)]).toEqual([true, true, false]);
     // The same ciphertext on another row is not this database's secret.
     expect(inspectDatabase('db', database({ accounts: [{ row: 'b', value }] })).opens(key)).toBe(false);
     const byCheck = inspectDatabase('db', database({ app_settings: [{ value: check }] }));
-    expect([byCheck.sealed, byCheck.opens(key), byCheck.opens(oldKey)]).toEqual([true, true, false]);
+    expect([byCheck.sealed, byCheck.ciphertext, byCheck.opens(key), byCheck.opens(oldKey)]).toEqual([true, false, true, false]);
     expect(inspectDatabase('db', database({})).sealed).toBe(false);
     expect(() => inspectDatabase('db', () => commandResult(1, '', 'database is locked'))).toThrow('Could not inspect');
   });

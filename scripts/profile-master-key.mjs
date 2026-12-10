@@ -11,7 +11,7 @@ const KEY_FILES = keyFiles;
 export const LOCAL_KEY_MARKER = 'master-key.keychain';
 
 /** @typedef {(command: string, args: string[], options: import('node:child_process').SpawnSyncOptionsWithStringEncoding) => { status: number | null, stdout: string, stderr?: string }} SecurityRunner */
-/** @typedef {{ sealed: boolean, opens: (key: string) => boolean }} Seal */
+/** @typedef {{ sealed: boolean, ciphertext: boolean, opens: (key: string) => boolean }} Seal */
 
 // Mirrors PROTECTED_COLUMNS and the contexts of master_key_guard.rs.
 export const PROTECTED_COLUMNS = [
@@ -63,6 +63,7 @@ export function inspectDatabase(database, run = spawnSync) {
   ).map(({ row, value }) => ({ value, context: `${table}.${column}|${boundToRow ? row : ''}` })));
   return {
     sealed: Boolean(check) || samples.length > 0,
+    ciphertext: samples.length > 0,
     opens(key) {
       if (check) {
         const value = createHash('sha256').update('satchel-master-key-check-v1')
@@ -169,7 +170,8 @@ export function copyProfileMasterKey(source, destination, {
     : [
       fromFile(KEY_FILES[0]),
       fromKeychain(profileKeyringAccount(source)),
-      fromKeychain(LEGACY_ACCOUNT),
+      // The shared entry may be another installation's: only ciphertext is a reason to read it.
+      ...(seal.ciphertext ? [fromKeychain(LEGACY_ACCOUNT)] : []),
       // The older crypto file must never override an active native keychain key.
       fromFile(KEY_FILES[1]),
     ];

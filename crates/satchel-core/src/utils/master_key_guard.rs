@@ -232,6 +232,13 @@ pub fn probe_database(db: &Path) -> Result<Evidence, String> {
         .map_err(|err| format!("could not inspect the credential database: {err}"))
 }
 
+/// Whether anything stored still needs an old key; a fingerprint alone does not.
+pub fn holds_ciphertext(profile_dir: &Path) -> Result<bool, String> {
+    Ok(!probe_database(&profile_dir.join("satchel.db"))?
+        .samples
+        .is_empty())
+}
+
 /// Gate for every key about to be used: `None` for a freshly minted one,
 /// `Some(key)` for one found in the keychain, a file or a shared legacy entry.
 pub fn admit(profile_dir: &Path, candidate: Option<&[u8; 32]>) -> Result<(), String> {
