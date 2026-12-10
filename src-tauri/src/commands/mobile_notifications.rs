@@ -230,15 +230,17 @@ pub async fn schedule_calendar_reminders(
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
-pub async fn notification_permission(
+pub async fn reminder_status(
     app: &tauri::AppHandle,
-) -> Result<crate::commands::calendar_reminders::NotificationPermission, String> {
-    #[derive(serde::Deserialize)]
-    struct Answer {
-        state: crate::commands::calendar_reminders::NotificationPermission,
-    }
-    let answer: Answer = call_native(app, "notificationPermission", serde_json::json!({})).await?;
-    Ok(answer.state)
+) -> Result<crate::commands::calendar_reminders::ReminderStatus, String> {
+    call_native(app, "notificationPermission", serde_json::json!({})).await
+}
+
+#[cfg(target_os = "android")]
+pub async fn open_exact_alarm_settings(app: &tauri::AppHandle) -> Result<(), String> {
+    call_native::<serde_json::Value>(app, "openExactAlarmSettings", serde_json::json!({}))
+        .await
+        .map(|_| ())
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]

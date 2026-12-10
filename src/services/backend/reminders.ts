@@ -1,18 +1,23 @@
 // Via the barrel: importing './core' from lazy code splits a startup chunk.
 import { invoke } from '.';
 import type { NotificationPermission } from './generated/app/commands/calendar_reminders/NotificationPermission';
+import type { ReminderStatus } from './generated/app/commands/calendar_reminders/ReminderStatus';
 import type { ShownReminder } from './generated/app/commands/calendar_reminders/ShownReminder';
 
-export type { NotificationPermission, ShownReminder };
+export type { NotificationPermission, ReminderStatus, ShownReminder };
 
 // Not part of the barrel, so startup does not carry these calls.
 
-export async function backendNotificationPermission(): Promise<NotificationPermission> {
-  return invoke<NotificationPermission>('notification_permission_status');
+export async function backendReminderStatus(): Promise<ReminderStatus> {
+  return invoke<ReminderStatus>('notification_permission_status');
 }
 
 export async function backendOpenNotificationSettings(): Promise<void> {
   return invoke<void>('open_notification_settings');
+}
+
+export async function backendOpenExactAlarmSettings(): Promise<void> {
+  return invoke<void>('open_exact_alarm_settings');
 }
 
 export async function backendConfirmCalendarReminderShown(reminders: ShownReminder[]): Promise<void> {

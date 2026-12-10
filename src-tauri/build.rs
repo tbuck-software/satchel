@@ -185,6 +185,7 @@ const COMMANDS: &[&str] = &[
     "confirm_calendar_reminder_shown",
     "notification_permission_status",
     "open_notification_settings",
+    "open_exact_alarm_settings",
     "calendar_reminder_limit",
     "create_calendar_event",
     "delete_calendar_event",

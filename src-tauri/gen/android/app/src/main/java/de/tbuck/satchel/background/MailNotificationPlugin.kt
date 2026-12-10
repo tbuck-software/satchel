@@ -180,7 +180,22 @@ class MailNotificationPlugin(private val activity: Activity) : Plugin(activity) 
 
   @Command
   fun notificationPermission(invoke: Invoke) {
-    invoke.resolve(JSObject().put("state", CalendarReminders.permission(activity)))
+    invoke.resolve(
+      JSObject()
+        .put("state", CalendarReminders.permission(activity))
+        .put("exactAlarms", CalendarReminders.exactAlarms(activity)),
+    )
+  }
+
+  /** The "Alarms & reminders" page of this app; its details page where a device has none. */
+  @Command
+  fun openExactAlarmSettings(invoke: Invoke) {
+    val app = Uri.fromParts("package", activity.packageName, null)
+    val opened = listOfNotNull(
+      Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, app).takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.S },
+      Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, app),
+    ).any { runCatching { activity.startActivity(it) }.isSuccess }
+    if (opened) invoke.resolve() else invoke.reject("Unable to open exact alarm settings")
   }
 
   @Command
