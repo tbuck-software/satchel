@@ -329,6 +329,21 @@ test('a menu still loading is withdrawn by navigating elsewhere', async ({ page 
   await expect(account).not.toBeFocused();
 });
 
+test('cancelling a loading list filter menu leaves focus where the user tabbed to', async ({ page }) => {
+  const arrive = await holdChunk(page, 'ListFilterMenuPanel.vue');
+  await page.goto('/');
+  await expect(row(page)).toBeVisible();
+  const filter = page.getByRole('button', { name: 'Filter and view', exact: true });
+  await filter.click();
+  const elsewhere = page.locator('aside').getByRole('button', { name: /^Search & commands/ });
+  await elsewhere.focus();
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(elsewhere).toBeFocused();
+  arrive();
+  await expect(menu(page, 'Filter and view')).toHaveCount(0);
+});
+
 test('Escape in the message file window cancels a confirmation that is still loading', async ({ page }) => {
   const arrive = await holdChunk(page, 'ExternalLinkDialog.vue');
   await page.goto(`/viewer.html?p=${Buffer.from('/tmp/statement.eml').toString('base64url')}`);
