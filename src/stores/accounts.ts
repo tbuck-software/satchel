@@ -231,21 +231,26 @@ export const useAccountsStore = defineStore('accounts', () => {
     try {
       await backendUnlockCredentialKey();
     } finally {
-      await Promise.all([loadCredentialLock(), load()]);
+      await Promise.all([loadCredentialLock(), loadAccounts()]);
     }
   }
 
   /** Clear what a lost key sealed; mail and account ids stay, accounts ask for a new sign-in. */
   async function resetStoredCredentials() {
     await backendResetStoredCredentials();
-    await Promise.all([loadCredentialLock(), load()]);
+    await Promise.all([loadCredentialLock(), loadAccounts()]);
   }
 
   let loadRequestId = 0;
 
   async function load() {
-    const requestId = ++loadRequestId;
     void loadCredentialLock();
+    await loadAccounts();
+  }
+
+  /** `load` without the status read, for callers that await their own. */
+  async function loadAccounts() {
+    const requestId = ++loadRequestId;
     try {
       const [rows] = await Promise.all([backendListAccounts(), refreshVisibility()]);
       const nextCapabilities = await backendGetSourceCapabilities().catch(() => null);

@@ -16,6 +16,7 @@ vi.mock('@/services/backend', () => ({
   backendCommandsAvailable: vi.fn(() => false),
   backendClearAccountOauthError: vi.fn(),
   backendCredentialsStatus: vi.fn(),
+  backendUnlockCredentialKey: vi.fn(),
   backendListAccounts: vi.fn(),
   backendPollOauthFlow: vi.fn(),
   backendStartOauthFlow: vi.fn(),
@@ -186,6 +187,19 @@ describe('credential lock', () => {
     await store.loadCredentialLock();
 
     expect(store.credentialLock).toEqual({ keyUnavailable: false, keyLost: false, keychain: null, unreadableAccounts: 1 });
+  });
+
+  it('reads the status once per unlock, and waits for it', async () => {
+    vi.mocked(backendCredentialsStatus).mockReset();
+    vi.mocked(backendCredentialsStatus).mockResolvedValue(status({}));
+    listAccounts.mockResolvedValue([] as never);
+    getCapabilities.mockResolvedValue({});
+    const store = useAccountsStore();
+
+    await store.unlockCredentialKey();
+
+    expect(backendCredentialsStatus).toHaveBeenCalledTimes(1);
+    expect(store.credentialLock).toBeNull();
   });
 
   it('says nothing when every credential can be used', async () => {
