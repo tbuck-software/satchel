@@ -183,6 +183,8 @@ test('week quick create returns to its day column', async ({ page }) => {
     element.scrollIntoView({ block: 'start' });
     return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   });
+  await expect(column).toHaveAccessibleName(/^Events on \S+/);
+  await expect(column).toHaveRole('group');
   await column.click({ position: { x: 12, y: 12 } });
   const card = page.locator('.cal-popover');
   await expect(card.getByRole('textbox').first()).toBeFocused();
@@ -265,6 +267,100 @@ test('the sync progress sheet returns to the status line on its first open', asy
   await dismiss(page, details, status);
 });
 
+/** Holds a lazy chunk back until the returned function is called. */
+async function holdChunk(page: Page, file: string) {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  await page.route((url) => url.pathname.endsWith(`/${file}`), async (route) => {
+    await gate;
+    await route.continue();
+  });
+  return release;
+}
+
+test('a palette cancelled before its chunk arrived does not claim the next one', async ({ page }) => {
+  const arrive = await holdChunk(page, 'OmniSearch.vue');
+  await page.goto('/');
+  await expect(row(page)).toBeVisible();
+  const button = page.locator('aside').getByRole('button', { name: /^Search & commands/ });
+  const palette = dialog(page, 'Search and commands');
+  await button.click();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('ControlOrMeta+k');
+  await expect(palette).toHaveCount(0);
+  arrive();
+  await expect(palette).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(palette).toHaveCount(0);
+  await expect(button).not.toBeFocused();
+});
+
+test('closing a whole menu stack returns to the menu button', async ({ page }) => {
+  await openThread(page);
+  const more = page.getByRole('button', { name: 'More actions', exact: true }).first();
+  await more.focus();
+  await page.keyboard.press('Enter');
+  const markdown = menu(page, 'More actions').getByRole('menuitem', { name: 'Copy as Markdown' });
+  await markdown.focus();
+  await page.keyboard.press('Enter');
+  const latest = menu(page, 'Copy as Markdown').getByRole('menuitem', { name: 'Copy latest email' });
+  await latest.focus();
+  await page.keyboard.press('Enter');
+  // Both leave transitions are over, so nothing is left to lose focus with.
+  await expect(page.locator('.context-menu')).toHaveCount(0);
+  await expect(more).toBeFocused();
+});
+
+test('a failure sheet left with Tab keeps focus where the user took it', async ({ page }, testInfo) => {
+  await page.goto('/');
+  await expect(row(page)).toBeVisible();
+  const status = page.locator('.sync-button');
+  await status.click();
+  const failures = dialog(page, 'Needs attention');
+  await expect(failures.getByRole('button').first()).toBeFocused();
+  // WebKit on macOS tabs to buttons only with Option.
+  await page.keyboard.press(testInfo.project.name === 'webkit-mail' ? 'Alt+Shift+Tab' : 'Shift+Tab');
+  const taken = () => page.evaluate(() => document.activeElement?.outerHTML.slice(0, 160));
+  expect(await page.evaluate(() => document.activeElement?.closest('.sheet-root') !== null)).toBe(false);
+  const outside = await taken();
+  await page.keyboard.press('Escape');
+  await expect(failures).toHaveCount(0);
+  await page.waitForTimeout(100);
+  expect(await taken()).toBe(outside);
+});
+
+test('a choice that navigates leaves focus on the page, not on what opened the surface', async ({ page }) => {
+  await page.goto('/');
+  await expect(row(page)).toBeVisible();
+  const button = page.locator('aside').getByRole('button', { name: /^Search & commands/ });
+  await button.click();
+  const palette = dialog(page, 'Search and commands');
+  await palette.getByRole('textbox').or(palette.getByRole('combobox')).first().fill('Go to Done');
+  await expect(palette.getByRole('option', { name: /Go to Done/ }).first()).toBeVisible();
+  await page.keyboard.press('Enter');
+  await expect(palette).toHaveCount(0);
+  await expect(page.locator('main')).toBeFocused();
+
+  await page.getByRole('button', { name: /^All folders/ }).first().click();
+  const panel = page.locator('.panel');
+  await panel.locator('.folder-btn').first().click();
+  await expect(panel).toHaveCount(0);
+  await expect(page.locator('main')).toBeFocused();
+});
+
+test('focus moved to the cell behind event details stays there', async ({ page }) => {
+  await page.goto('/calendar');
+  const chip = page.locator('.month__events button').first();
+  const cell = page.locator('.month__cell').filter({ has: page.locator('.month__events button') }).first();
+  await chip.click();
+  const card = page.locator('.cal-popover');
+  await card.getByRole('button').first().focus();
+  await cell.focus();
+  await page.keyboard.press('Escape');
+  await expect(card).toHaveCount(0);
+  await expect(cell).toBeFocused();
+});
+
 /** The hotspots over a mail rendered in the fidelity harness. */
 async function renderLinks(page: Page, bodyHtml: string) {
   await page.goto('/render-fidelity.html');
@@ -338,11 +434,27 @@ for (const [kind, file, selector] of [['text', 'statement-plain.eml', '.plain-te
   });
 }
 
+test('the message file window returns to its link when the confirmation loads late', async ({ page }) => {
+  const arrive = await holdChunk(page, 'ExternalLinkDialog.vue');
+  await page.goto(`/viewer.html?p=${Buffer.from('/tmp/statement.eml').toString('base64url')}`);
+  const link = page.locator('.satchel-email-hotspot').first();
+  const confirm = page.getByRole('alertdialog');
+  await link.click();
+  await page.waitForTimeout(100);
+  await expect(confirm).toHaveCount(0);
+  arrive();
+  await confirm.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(confirm).toHaveCount(0);
+  await expect(link).toBeFocused();
+});
+
 test.describe('on a phone shell', () => {
   // The mock reads the platform from the user agent; the image guard is a phone's.
   test.use({ viewport: { width: 390, height: 844 }, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148' });
 
   test('the image choices sheet returns to its button', async ({ page }) => {
+    // The banner asks for the sheet's chunk as it renders; the click comes before it lands.
+    const arrive = await holdChunk(page, 'ImagePolicyChoices.vue');
     await page.goto('/');
     await expect(row(page)).toBeVisible();
     // A topic feed has no message menu to hold the choices, so the sheet is its own.
@@ -355,14 +467,49 @@ test.describe('on a phone shell', () => {
     });
     const choices = page.getByRole('button', { name: 'Always load images', exact: true }).first();
     await expect(choices).toBeVisible();
-    // The banner asks for the sheet's chunk as it renders; a cold dev server is slower than this click.
-    await page.evaluate(async () => {
-      const path = '/src/components/mail/ImagePolicyChoices.vue';
-      await import(path);
-    });
     await choices.click();
+    await page.waitForTimeout(100);
+    arrive();
     const sheet = dialog(page, 'Always load images');
     await expect(sheet).toBeVisible();
     await dismiss(page, sheet, choices);
+  });
+
+  test('closing the folder picker returns to All folders in the mailbox sheet', async ({ page }) => {
+    await page.goto('/');
+    const mailbox = page.locator('.list-pane').getByRole('button', { name: /switch mailbox/i });
+    await mailbox.click();
+    const switcher = dialog(page, 'Mailboxes');
+    const all = switcher.getByRole('button', { name: /^All folders/ });
+    await all.click();
+    const close = switcher.getByRole('button', { name: 'Close folder picker' });
+    await close.click();
+    await expect(close).toHaveCount(0);
+    await expect(all).toBeFocused();
+    await dismiss(page, switcher, mailbox);
+  });
+
+  test('a sheet entered after the failure sheet keeps its focus', async ({ page }) => {
+    await page.goto('/');
+    const chip = page.getByRole('button', { name: '2 to review', exact: true }).filter({ visible: true });
+    const mailbox = page.locator('.list-pane').getByRole('button', { name: /switch mailbox/i });
+    const switcher = dialog(page, 'Mailboxes');
+    await mailbox.click();
+    // Escape before the sheet's chunk lands finds nothing to dismiss.
+    await expect(switcher).toBeVisible();
+    await dismiss(page, switcher, mailbox);
+    await chip.click();
+    const failures = dialog(page, 'Needs attention');
+    await expect(failures).toBeVisible();
+    // Close and open the next sheet before the chip's delayed fallback has run.
+    await page.evaluate(async () => {
+      const button = (selector: string) => document.querySelector<HTMLElement>(selector)!;
+      button('.sheet-panel .icon-button').click();
+      button('.list-pane [aria-label*="witch mailbox"], .list-pane [title*="witch mailbox"]').click();
+      await new Promise((resolve) => setTimeout(resolve));
+      button('.mailbox-sheet button').focus();
+    });
+    await page.waitForTimeout(300);
+    expect(await page.evaluate(() => document.activeElement?.closest('.mailbox-sheet') !== null)).toBe(true);
   });
 });

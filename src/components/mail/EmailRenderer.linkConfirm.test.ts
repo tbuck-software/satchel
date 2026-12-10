@@ -73,6 +73,13 @@ function bodyText(): string {
   return document.body.textContent ?? '';
 }
 
+/** The dialog's chunk loads with the first link that needs it. */
+async function asked() {
+  await flushPromises();
+  await vi.dynamicImportSettled();
+  await flushPromises();
+}
+
 async function confirmWithTrust() {
   const toggle = document.body.querySelector<HTMLInputElement>('input[type="checkbox"]');
   expect(toggle).not.toBeNull();
@@ -97,7 +104,7 @@ describe('EmailRenderer external link handling', () => {
   it('opens a safe link directly on wide screens', async () => {
     const wrapper = mountRenderer(SAFE_TEXT);
     await firstLink(wrapper).trigger('click');
-    await flushPromises();
+    await asked();
 
     expect(openExternalUrlMock).toHaveBeenCalledTimes(1);
     expect(openExternalUrlMock).toHaveBeenCalledWith('https://example.com/guide');
@@ -117,7 +124,7 @@ describe('EmailRenderer external link handling', () => {
     // A touch tap fires hover but never mouseout; activation must still
     // take the preview away.
     await link.trigger('click');
-    await flushPromises();
+    await asked();
 
     expect(document.querySelector('.link-preview-card')).toBeNull();
     wrapper.unmount();
@@ -143,6 +150,7 @@ describe('EmailRenderer external link handling', () => {
   it('confirms risky links on wide screens before opening them', async () => {
     const wrapper = mountRenderer(RISKY_TEXT);
     await firstLink(wrapper).trigger('click');
+    await asked();
 
     expect(openExternalUrlMock).not.toHaveBeenCalled();
     const dialog = document.querySelector('.link-dialog');
@@ -166,7 +174,7 @@ describe('EmailRenderer external link handling', () => {
 
     // Even a structurally safe destination waits for the confirmation.
     await link.trigger('click');
-    await flushPromises();
+    await asked();
     expect(openExternalUrlMock).not.toHaveBeenCalled();
     expect(document.querySelector('.sheet-panel')).not.toBeNull();
     expect(bodyText()).toContain('Open external link?');
@@ -191,7 +199,7 @@ describe('EmailRenderer external link handling', () => {
     setActivePinia(createPinia());
     const nextWrapper = mountRenderer(SAFE_TEXT);
     await firstLink(nextWrapper).trigger('click');
-    await flushPromises();
+    await asked();
 
     expect(openExternalUrlMock).toHaveBeenCalledTimes(2);
     expect(document.querySelector('.sheet-panel')).toBeNull();
@@ -204,7 +212,7 @@ describe('EmailRenderer external link handling', () => {
     const wrapper = mountRenderer(RISKY_TEXT);
 
     await firstLink(wrapper).trigger('click');
-    await flushPromises();
+    await asked();
 
     expect(document.querySelector('.sheet-panel')).not.toBeNull();
     expect(bodyText()).toContain('Check the link before opening');
@@ -218,7 +226,7 @@ describe('EmailRenderer external link handling', () => {
     const wrapper = mountRenderer(HTTP_TEXT);
 
     await firstLink(wrapper).trigger('click');
-    await flushPromises();
+    await asked();
 
     expect(document.querySelector('.sheet-panel')).not.toBeNull();
     expect(bodyText()).toContain('Open external link?');
@@ -233,7 +241,7 @@ describe('EmailRenderer external link handling', () => {
     const wrapper = mountRenderer(RISKY_TEXT);
 
     await firstLink(wrapper).trigger('click');
-    await flushPromises();
+    await asked();
 
     expect(openExternalUrlMock).not.toHaveBeenCalled();
     expect(bodyText()).toContain('Check the link before opening');
@@ -246,7 +254,7 @@ describe('EmailRenderer external link handling', () => {
     const wrapper = mountRenderer(SUBDOMAIN_TEXT);
 
     await firstLink(wrapper).trigger('click');
-    await flushPromises();
+    await asked();
 
     expect(bodyText()).toContain('Open links to example.com and its subdomains');
     await confirmWithTrust();
@@ -260,7 +268,7 @@ describe('EmailRenderer external link handling', () => {
     const wrapper = mountRenderer(SAFE_TEXT);
 
     await firstLink(wrapper).trigger('click');
-    await flushPromises();
+    await asked();
 
     expect(document.querySelector('.link-dialog')).not.toBeNull();
     expect(document.querySelector('.sheet-panel')).toBeNull();

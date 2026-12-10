@@ -2,7 +2,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { defineComponent, h, nextTick, ref } from 'vue';
 import { flushPromises, mount } from '@vue/test-utils';
-import { captureOpener, carryOpener, holdOpener, installFocusReturn } from '@/utils/focusReturn';
+import {
+  captureOpener, carryOpener, goToDestination, holdOpener, installFocusReturn, settleFocus,
+} from '@/utils/focusReturn';
 import { defineAsyncSurface, useFocusReturn } from './useFocusReturn';
 import { useFocusTrap } from './useFocusTrap';
 
@@ -380,6 +382,120 @@ describe('useFocusTrap return focus after a click', () => {
     expect(document.activeElement?.textContent).toBe('first');
     close(wrapper);
     expect(document.activeElement).toBe($('#trigger'));
+  });
+
+  /** Vue shares one pending loader between instances; the opener must not be shared with it. */
+  it('drops the opener of a lazy surface closed before its chunk arrived', async () => {
+    const $ = page('<button id="sidebar">sidebar</button><button id="row">row</button>');
+    let arrive!: () => void;
+    const Lazy = defineAsyncSurface(() => new Promise<typeof Overlay>((resolve) => {
+      arrive = () => resolve(Overlay);
+    }));
+    const shown = ref(false);
+    open(defineComponent({ setup: () => () => (shown.value ? h(Lazy) : null) }));
+
+    click($('#sidebar'));
+    shown.value = true;
+    await later();
+    shown.value = false;
+    await later();
+    $('#row').focus();
+    keydown($('#row'), 'k', { metaKey: true });
+    shown.value = true;
+    await later();
+    arrive();
+    await flushPromises();
+    await settled();
+    shown.value = false;
+    await settled();
+    expect(document.activeElement).toBe($('#row'));
+  });
+
+  it('takes a new opener each time a mounted lazy surface is asked to open', async () => {
+    const $ = page('<button id="first">a</button><button id="second">b</button>');
+    let arrive!: () => void;
+    const Lazy = defineAsyncSurface(() => new Promise<typeof Overlay>((resolve) => {
+      arrive = () => resolve(Overlay);
+    }));
+    const shown = ref(false);
+    open(defineComponent({ setup: () => () => h(Lazy, { open: shown.value }) }));
+
+    click($('#first'));
+    shown.value = true;
+    await later();
+    shown.value = false;
+    await later();
+    click($('#second'));
+    shown.value = true;
+    await later();
+    arrive();
+    await flushPromises();
+    await settled();
+    shown.value = false;
+    await settled();
+    expect(document.activeElement).toBe($('#second'));
+  });
+
+  it('skips a surface that is closed but still in the page', async () => {
+    const $ = page('<button id="more">more</button><div id="parent"><button id="sub">sub</button></div><div id="child"></div>');
+    const surface = (id: string) => {
+      let held!: ReturnType<typeof useFocusReturn>;
+      open(defineComponent({
+        setup() {
+          held = useFocusReturn(() => document.getElementById(id));
+          return () => null;
+        },
+      }));
+      return held;
+    };
+    const parent = surface('parent');
+    const child = surface('child');
+    click($('#more'));
+    parent.remember();
+    click($('#sub'));
+    child.remember();
+    (document.activeElement as HTMLElement | null)?.blur();
+
+    parent.restore();
+    child.restore();
+    expect(document.activeElement).toBe($('#more'));
+  });
+
+  it('keeps the ancestor the user moved to after focus had entered', async () => {
+    const $ = page('<div tabindex="-1" id="cell"><button id="chip">open</button></div>');
+    click($('#chip'));
+    const host = document.body.appendChild(document.createElement('div'));
+    const wrapper = mount(Overlay, { attachTo: host });
+    mounted.push(wrapper);
+    await settled();
+    expect(document.activeElement?.textContent).toBe('first');
+    $('#cell').focus();
+    close(wrapper);
+    expect(document.activeElement).toBe($('#cell'));
+  });
+
+  it('hands focus to the page when a choice navigates, not back to the opener', async () => {
+    const $ = page('<button id="trigger">open</button><main></main>');
+    click($('#trigger'));
+    const wrapper = open();
+    await settled();
+    goToDestination();
+    close(wrapper);
+    expect(document.activeElement).toBe($('main'));
+    $('#trigger').focus();
+    expect($('main').hasAttribute('tabindex')).toBe(false);
+  });
+
+  it.each([
+    ['takes over from <body>', '', true],
+    ['takes over from its leaving sheet', 'sheet-fade-leave-active', true],
+    ['leaves a sheet entered since', 'sheet-fade-enter-active', false],
+  ])('%s when a sheet misses its hand-back', async (_, state, takes) => {
+    const $ = page(`<button id="chip">chip</button><div class="sheet-root ${state}"><button id="in">in</button></div>`);
+    if (state) $('#in').focus();
+    settleFocus(() => $('#chip'));
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    expect(document.activeElement).toBe($(takes ? '#chip' : '#in'));
   });
 
   it.each([

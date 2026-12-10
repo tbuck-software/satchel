@@ -51,7 +51,7 @@ describe('focus return of the other surfaces', () => {
 
   const surfaces = [
     ['context menu', () => h(ContextMenu, {
-      open: open.value, anchor, label: 'menu', returnTo: returnTo.value, onClose: () => { open.value = false; },
+      open: open.value, anchor, label: 'menu', returnTo: returnTo.value && new WeakRef(returnTo.value), onClose: () => { open.value = false; },
     }, () => h('button', { role: 'menuitem', id: 'inside' }, 'item'))],
     ['bottom sheet', () => h(BottomSheet, {
       open: open.value, label: 'sheet', onDismiss: () => { open.value = false; },
