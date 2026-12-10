@@ -10,6 +10,7 @@ import type { Message } from '@/types/mail';
 import type { ComposerDraftPersistenceOptions } from '@/composables/useComposerDraftPersistence';
 import { normalizeInvokeError } from '@/services/backend/core';
 import { composerBackupPersistence } from '@/persistence/composerBackup';
+import { attachmentContentId } from '@/utils/composerDraftState';
 
 const harness = vi.hoisted(() => ({
   sendMessage: vi.fn(),
@@ -43,8 +44,26 @@ const harness = vi.hoisted(() => ({
   composePlainText: true,
   realEditor: false,
   draftSetup: vi.fn<(options: ComposerDraftPersistenceOptions) => void>(),
+  /** Runs the composer on the real draft persistence, saving into `saveDraft`. */
+  realPersistence: false,
+  saveDraft: vi.fn(),
   initialDraftIdentity: 'draft-1' as string | null,
   signatures: [] as Array<{ id: string; name: string }>,
+}));
+
+const recovery = vi.hoisted(() => ({
+  read: vi.fn(async (_key: string, id: string) => {
+    if (id === 'gone') throw new Error('missing');
+    return 'UmVwb3J0';
+  }),
+}));
+vi.mock('@/services/backend/composer', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/services/backend/composer')>(),
+  backendStageRecoveryAttachment: vi.fn(async () => {}),
+  backendMissingRecoveryAttachments: vi.fn(async (_key: string, files: { id: string }[]) => files.map((file) => file.id)),
+  backendReadRecoveryAttachment: recovery.read,
+  backendReleaseRecoveryAttachments: vi.fn(async () => {}),
+  backendSweepRecoveryAttachments: vi.fn(async () => {}),
 }));
 
 vi.mock('vue-router', () => ({
@@ -68,7 +87,7 @@ vi.mock('@/stores/aliases', () => ({
   }),
 }));
 vi.mock('@/stores/drafts', () => ({
-  useDraftsStore: () => ({ save: vi.fn(), remove: vi.fn(), fetchOne: harness.fetchDraft, load: harness.draftsLoad }),
+  useDraftsStore: () => ({ save: harness.saveDraft, remove: vi.fn(), fetchOne: harness.fetchDraft, load: harness.draftsLoad }),
 }));
 vi.mock('@/stores/messages', () => ({
   bodyHtmlWithInlineImages: (message: { bodyHtml?: string }) => message.bodyHtml,
@@ -109,15 +128,17 @@ vi.mock('@/composables/useComposerCloseGuard', () => ({
     closePopout: harness.closePopout,
   }),
 }));
-vi.mock('@/composables/useComposerDraftPersistence', () => ({
+vi.mock('@/composables/useComposerDraftPersistence', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/composables/useComposerDraftPersistence')>();
+  return {
   useComposerDraftPersistence: (options: ComposerDraftPersistenceOptions) => {
+    if (harness.realPersistence) return actual.useComposerDraftPersistence(options);
     harness.draftSetup(options);
     return {
       draftId: ref(harness.initialDraftIdentity),
       serverRevision: ref<number | null>(null),
       saveError: ref(null),
       recordDraftConflict: vi.fn(() => false),
-      noteLoadedDraft: vi.fn(),
       saveAsNewDraft: vi.fn().mockResolvedValue(null),
       persist: vi.fn().mockResolvedValue(null),
       persistLatest: vi.fn().mockResolvedValue(null),
@@ -129,7 +150,8 @@ vi.mock('@/composables/useComposerDraftPersistence', () => ({
       closeWithoutSaving: vi.fn(),
     };
   },
-}));
+  };
+});
 vi.mock('@/composables/useComposerCrypto', () => ({
   useComposerCrypto: () => ({
     load: harness.cryptoLoad,
@@ -204,6 +226,11 @@ vi.mock('@/composables/useToast', () => ({
 }));
 
 import ComposeView from './ComposeView.vue';
+
+/** The staged id of the file `recovery.read` returns. */
+const reportId = () => attachmentContentId({
+  filename: 'report.pdf', mime_type: 'application/pdf', content_base64: 'UmVwb3J0', content_id: null, inline: false,
+});
 import InsertAvailabilityDialog from '@/components/mail/InsertAvailabilityDialog.vue';
 import { useUiStore } from '@/stores/ui';
 
@@ -257,6 +284,7 @@ beforeEach(() => {
   harness.signingBlocked.value = false;
   harness.templatesLoadFailed = false;
   harness.fetchDraft.mockResolvedValue(null);
+  harness.realPersistence = false;
   harness.discardDraft.mockResolvedValue(undefined);
   harness.initialDraftIdentity = 'draft-1';
   harness.draftsLoad.mockResolvedValue(undefined);
@@ -330,6 +358,177 @@ describe('composer fields and actions', () => {
       expect(write).toHaveBeenCalled();
     } finally {
       write.mockRestore();
+      wrapper.unmount();
+      localStorage.clear();
+    }
+  });
+
+  it.each([
+    { ids: ['report'], keeps: false },
+    { ids: ['report', 'gone'], keeps: true },
+  ])('re-attaches the files of a recovery copy ($ids)', async ({ ids, keeps }) => {
+    composerBackupPersistence.write({
+      key: 'copy-with-files', draftId: null, savedAt: new Date().toISOString(), aliveAt: 0,
+      content: {
+        accountId: 'account-1', fromAddress: 'me@example.com', fromName: null,
+        threadId: null, replyTo: null, sendOptions: {}, to: ['someone@example.com'], cc: [], bcc: [],
+        subject: 'With files', body: 'See attached', bodyHtml: null,
+        plainText: true, scheduledFor: null, signatureId: null,
+        signatureVariant: 'none' as const, signatureOverrideText: null, signatureOverrideHtml: null,
+      },
+      attachments: ids.map((name) => ({
+        id: name === 'report' ? reportId() : name,
+        filename: `${name}.pdf`, mime_type: 'application/pdf', content_id: null, inline: false,
+      })),
+    });
+    harness.initialDraftIdentity = null;
+    const wrapper = render([], false, { initialBody: '' });
+    try {
+      await flushPromises();
+      expect(wrapper.text()).toContain(ids.length === 1 ? 'It includes 1 attachment.' : 'It includes 2 attachments.');
+      await wrapper.findAll('button').find((button) => button.text() === 'Restore')!.trigger('click');
+      await flushPromises();
+
+      const input = harness.draftSetup.mock.calls[0]![0].buildInput()!;
+      expect(input.attachments).toEqual([{
+        filename: 'report.pdf', mime_type: 'application/pdf', content_base64: 'UmVwb3J0',
+        content_id: null, inline: false,
+      }]);
+      // A copy with a file that did not come back stays on offer.
+      expect(composerBackupPersistence.keys()?.includes('copy-with-files')).toBe(keeps);
+      expect(wrapper.text().includes('could not be restored: gone.pdf')).toBe(keeps);
+    } finally {
+      wrapper.unmount();
+      localStorage.clear();
+    }
+  });
+
+  const pdf = (filename: string, content_base64: string) => ({
+    filename, mime_type: 'application/pdf', content_base64, content_id: null, inline: false,
+  });
+  const openings = [
+    { opened: 'a blank composer', initialDraftId: undefined },
+    { opened: 'the draft itself', initialDraftId: 'draft-1' },
+  ];
+
+  /**
+   * Restores a copy of `draft-1`, which is at revision 2 and holds a file this
+   * composer never had, then waits past the next autosave.
+   */
+  async function restoreOverDraft(
+    initialDraftId: string | undefined,
+    base: { baseRevision?: number | null; conflict?: boolean },
+    options: { attachments?: boolean; saveFails?: boolean; wait?: number } = {},
+  ) {
+    const rows = new Map<string, Record<string, unknown> & { revision: number }>([['draft-1', {
+      id: 'draft-1', revision: 2, account_id: 'account-1', subject: 'Theirs', body: 'Their text',
+      to: ['someone@example.com'], cc: [], bcc: [], attachments: [pdf('theirs.pdf', 'VGhlaXJz')],
+    }]]);
+    harness.fetchDraft.mockImplementation(async (id: string) => rows.get(id) ?? null);
+    harness.saveDraft.mockImplementation(async (input: { id: string; expectedRevision: number | null }) => {
+      if (options.saveFails) throw { key: 'backend.errors.databaseBusy' };
+      const current = rows.get(input.id);
+      if ((current?.revision ?? null) !== input.expectedRevision) {
+        throw { key: 'backend.errors.draftChangedElsewhere' };
+      }
+      const next = { ...input, account_id: 'account-1', revision: (current?.revision ?? 0) + 1 };
+      rows.set(input.id, next);
+      return next;
+    });
+    harness.realPersistence = true;
+    composerBackupPersistence.write({
+      key: 'copy-of-draft', draftId: 'draft-1', ...base,
+      savedAt: new Date().toISOString(), aliveAt: 0,
+      content: {
+        accountId: 'account-1', fromAddress: 'me@example.com', fromName: null,
+        threadId: null, replyTo: null, sendOptions: {}, to: ['someone@example.com'], cc: [], bcc: [],
+        subject: 'Mine', body: 'My text', bodyHtml: null, plainText: true, scheduledFor: null,
+        signatureId: null, signatureVariant: 'none' as const,
+        signatureOverrideText: null, signatureOverrideHtml: null,
+      },
+      ...(options.attachments === false ? {} : {
+        attachments: [{ id: reportId(), filename: 'report.pdf', mime_type: 'application/pdf', content_id: null, inline: false }],
+      }),
+    });
+    vi.useFakeTimers();
+    const wrapper = render([], false, { initialBody: '', initialDraftId });
+    await vi.advanceTimersByTimeAsync(100);
+    await wrapper.findAll('button').find((button) => button.text() === 'Restore')!.trigger('click');
+    await vi.advanceTimersByTimeAsync(options.wait ?? 25_000);
+    const done = () => {
+      wrapper.unmount();
+      vi.useRealTimers();
+      localStorage.clear();
+    };
+    return { wrapper, rows, done };
+  }
+
+  it.each([
+    { copy: 'a conflicting copy', base: { baseRevision: 2, conflict: true } },
+    { copy: 'a copy of an older revision', base: { baseRevision: 1 } },
+    { copy: 'a copy written during the first save', base: { baseRevision: null } },
+    { copy: 'a copy of an earlier version', base: {} },
+  ].flatMap((row) => openings.map((opening) => ({ ...row, ...opening }))))(
+    'restores $copy into a new draft, from $opened',
+    async ({ base, initialDraftId }) => {
+      const { wrapper, rows, done } = await restoreOverDraft(initialDraftId, base);
+      try {
+        expect(rows.get('draft-1')).toMatchObject({ revision: 2, attachments: [pdf('theirs.pdf', 'VGhlaXJz')] });
+        const mine = [...rows.values()].filter((row) => row !== rows.get('draft-1'));
+        expect(mine).toMatchObject([{ subject: 'Mine', attachments: [pdf('report.pdf', 'UmVwb3J0')] }]);
+        expect(wrapper.text()).toContain('restored as a new draft');
+      } finally { done(); }
+    },
+  );
+
+  it.each(openings)('restores into the draft a copy that still builds on it, from $opened', async ({ initialDraftId }) => {
+    const { wrapper, rows, done } = await restoreOverDraft(initialDraftId, { baseRevision: 2 });
+    try {
+      expect([...rows.keys()]).toEqual(['draft-1']);
+      expect(rows.get('draft-1')).toMatchObject({ subject: 'Mine', attachments: [pdf('report.pdf', 'UmVwb3J0')] });
+      expect(wrapper.text()).not.toContain('restored as a new draft');
+    } finally { done(); }
+  });
+
+  it.each(openings)('keeps the text in this editor\'s copy while its new draft is not saved, from $opened', async ({ initialDraftId }) => {
+    const { wrapper, rows, done } = await restoreOverDraft(initialDraftId, { baseRevision: 1 }, { saveFails: true, wait: 100 });
+    try {
+      expect(wrapper.text()).toContain('not saved yet');
+      expect(wrapper.text()).not.toContain('restored as a new draft');
+      expect(rows.get('draft-1')).toMatchObject({ revision: 2, subject: 'Theirs' });
+      // The editor's own copy, without the old draft id, replaces the offer so
+      // it is not offered again once a later autosave succeeds.
+      const keys = composerBackupPersistence.keys() ?? [];
+      expect(keys).not.toContain('copy-of-draft');
+      expect(keys).toHaveLength(1);
+      const stored = JSON.stringify({ ...localStorage });
+      expect(stored).toContain('My text');
+      expect(stored).not.toContain('draft-1');
+    } finally { done(); }
+  });
+
+  it.each([
+    { copy: 'a copy of an earlier version', attachments: undefined, says: true },
+    { copy: 'a copy without attachments', attachments: [], says: false },
+  ])('mentions missing attachments for $copy: $says', async ({ attachments, says }) => {
+    composerBackupPersistence.write({
+      key: 'offered-copy', draftId: null, savedAt: new Date().toISOString(), aliveAt: 0,
+      content: {
+        accountId: 'account-1', fromAddress: 'me@example.com', fromName: null,
+        threadId: null, replyTo: null, sendOptions: {}, to: ['someone@example.com'], cc: [], bcc: [],
+        subject: 'Offered', body: 'Text', bodyHtml: null, plainText: true, scheduledFor: null,
+        signatureId: null, signatureVariant: 'none' as const,
+        signatureOverrideText: null, signatureOverrideHtml: null,
+      },
+      ...(attachments ? { attachments } : {}),
+    });
+    harness.initialDraftIdentity = null;
+    const wrapper = render([], false, { initialBody: '' });
+    try {
+      await flushPromises();
+      expect(wrapper.text()).toContain('Restore');
+      expect(wrapper.text().includes('Attachments are not part of this copy.')).toBe(says);
+    } finally {
       wrapper.unmount();
       localStorage.clear();
     }

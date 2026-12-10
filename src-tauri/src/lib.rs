@@ -766,6 +766,11 @@ pub fn run() {
             commands::workflow::transition_threads,
             commands::open_with::take_pending_open_with,
             commands::draft_flush::acknowledge_draft_flush,
+            commands::composer_recovery::stage_recovery_attachment,
+            commands::composer_recovery::read_recovery_attachment,
+            commands::composer_recovery::release_recovery_attachments,
+            commands::composer_recovery::missing_recovery_attachments,
+            commands::composer_recovery::sweep_recovery_attachments,
             commands::oauth::abort_oauth_flow,
             commands::oauth::pending_permission_step,
             commands::oauth::finish_permission_step,
@@ -1124,6 +1129,9 @@ pub fn run() {
             // A system logout ends here without `ExitRequested`, already
             // prepared by `mac_terminate`: signal only, never wait.
             if matches!(&event, tauri::RunEvent::Exit) {
+                // Whoever asked with a quit event hears that it worked.
+                #[cfg(target_os = "macos")]
+                utils::mac_terminate::answer_quit_events(true);
                 app.state::<AppState>().delivery_reconciler.shutdown();
                 if let Some(idle) = app.try_state::<sync::idle::IdleControl>() {
                     idle.signal_logout();
@@ -1180,6 +1188,8 @@ pub(crate) fn system_shutting_down() -> bool {
 /// An interactive quit was refused: bring back what its logout stopped.
 #[cfg(desktop)]
 pub(crate) fn resume_after_refused_quit(app: &tauri::AppHandle) {
+    #[cfg(target_os = "macos")]
+    utils::mac_terminate::answer_quit_events(false);
     if let Some(idle) = app.try_state::<sync::idle::IdleControl>() {
         idle.resume_after_quit();
     }

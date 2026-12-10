@@ -39,3 +39,4 @@ keine Statusquelle.
 | 0030 | Kein PGP-Plugin, Releases ohne Plugins | angenommen |
 | 0031 | Provider-Regeln: Weiterleiten, Beweis nach verlorener Antwort, kein Import | vorgeschlagen |
 | 0032 | Zertifikate lokaler Mailserver pinnen | angenommen |
+| 0033 | Beenden: eigenes Quit-Event, offene Dialoge, Anhänge in der lokalen Kopie | angenommen |
