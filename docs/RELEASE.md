@@ -79,12 +79,47 @@ unavailable. A missing or unreadable keychain-only key stops the import. The
 scripts pass keys to `security -i` over stdin, capture both output streams, and
 never include key material in process arguments or diagnostic messages.
 
-## Upgrade notes
+## Keychain prompts
 
-macOS asks once for Keychain access when Satchel first reads the migrated key.
-Click "Always Allow". Ad-hoc-signed Daily builds made with `--no-sign` may ask
-again after each new build because the code signature changes. Click "Always
-Allow" again for the new build.
+Satchel keeps one key per profile in the keychain. It encrypts the stored mail
+passwords, sign-ins and private keys. macOS lets the app that created an entry
+read it without asking, and recognises that app by its code signature.
+
+| Build | Signature | macOS asks |
+|---|---|---|
+| Public release | Developer ID, notarized | Not on install or update: bundle identifier and Team ID stay the same |
+| Local install with a stable identity | Apple Development or Developer ID | Once, for an entry an earlier ad-hoc build created |
+| Ad-hoc (local install without an identity, private release build) | Changes with every build | After every install or update |
+
+A new profile creates its own entry and reads no other installation's. The
+shared entry `pgp-master-key-v1`, written by old single-profile versions, is
+read only when the profile's database holds secrets that its own key does not
+open. Moving between builds signed by different identities asks once.
+
+The command-line installers (`install:mac`, `install:daily:mac`,
+`install-satchel.mjs`) copy the key into the pre-install backup with
+`/usr/bin/security`, which is not the app: macOS can ask once on its behalf, and
+they say so before it does. In-app updates do not.
+
+Satchel reads silently first. If macOS would have to ask, a banner says why and
+macOS asks only after **Continue**; choose **Always Allow**. A refusal leaves
+the sign-ins locked and is not repeated until **Try again**. The one exception is
+a restore that is already staged: it runs before any window exists, so macOS
+asks without the banner.
+
+### Signing local installs
+
+`scripts/install-mac.mjs` (`install:mac`, `install:daily:mac`) signs with the
+first valid "Developer ID Application" identity, else the first "Apple
+Development" one, with the hardened runtime and `src-tauri/Entitlements.plist`.
+Without either it signs ad-hoc and says so. Set `SATCHEL_CODESIGN_IDENTITY` to
+a name or hash from `security find-identity -v -p codesigning` to pick another,
+or to `-` for ad-hoc.
+
+To get an identity without a paid membership: Xcode → Settings → Accounts → add
+your Apple ID → Manage Certificates → **+** → *Apple Development*. The first
+signing may ask for access to its private key; choose **Always Allow**. Apple
+Development certificates expire after a year, and a new one asks once more.
 
 The active desktop key lives under service `satchel`, account
 `pgp-master-key-v1:<sha256 of the profile directory's native path bytes>`.

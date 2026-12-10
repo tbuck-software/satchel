@@ -68,6 +68,10 @@ function backup() {
   mkdirSync(destination, { recursive: true, mode: 0o700 });
   const snapshot = join(destination, 'satchel.db');
   execFileSync('sqlite3', [db, `.backup '${snapshot.replace(/'/g, "''")}'`], { stdio: 'inherit' });
+  if (process.platform === 'darwin') {
+    console.log('Backing up the master key. If macOS asks for your login keychain password for "security", '
+      + 'it is for this backup; "Always Allow" avoids the next question.');
+  }
   copyProfileMasterKey(profile, destination, { backup: true });
   const previous = readdirSync(backups).filter(value => /^pre-(install|import)-/.test(value))
     .sort((a, b) => b.replace(/^pre-(install|import)-/, '').localeCompare(a.replace(/^pre-(install|import)-/, '')));

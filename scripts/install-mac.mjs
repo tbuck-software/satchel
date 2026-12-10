@@ -14,7 +14,13 @@ import {
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { processListContainsApp, stableInstallProblem, versionTagProblem } from './install-mac-helpers.mjs';
+import {
+  chooseSigningIdentity,
+  codesignArguments,
+  processListContainsApp,
+  stableInstallProblem,
+  versionTagProblem,
+} from './install-mac-helpers.mjs';
 import { copyProfileMasterKey, removeBackupMasterKey } from './profile-master-key.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -282,6 +288,10 @@ function backupAppData() {
     process.exit(result.status ?? 1);
   }
 
+  console.log(
+    'Backing up the master key. If macOS asks for your login keychain password for "security", '
+      + 'it is for this backup; "Always Allow" avoids the next question.',
+  );
   copyProfileMasterKey(appSupportRoot, backupDir, { backup: true });
 
   console.log(`Backed up ${channel.appName} data to ${backupDir}`);
@@ -291,6 +301,24 @@ function backupAppData() {
 if (process.platform !== 'darwin') {
   console.error('install:mac is only supported on macOS.');
   process.exit(1);
+}
+
+// Chosen before the build, so a mistyped identity fails right away.
+const signing = chooseSigningIdentity(
+  spawnSync('security', ['find-identity', '-v', '-p', 'codesigning'], { encoding: 'utf8' }).stdout ?? '',
+  process.env.SATCHEL_CODESIGN_IDENTITY,
+);
+if (signing.problem) {
+  console.error(signing.problem);
+  process.exit(1);
+}
+if (signing.identity) {
+  console.log(`Signing with "${signing.identity.name}".`);
+} else {
+  console.warn(
+    'Signing ad-hoc: macOS will ask for your keychain password again after each install.\n'
+      + 'To stop that, sign with a stable identity: docs/RELEASE.md, "Keychain prompts".',
+  );
 }
 
 quitRunningApp();
@@ -333,9 +361,9 @@ cpSync(builtApp, stagedApp, { recursive: true });
 run('xattr', ['-dr', 'com.apple.quarantine', stagedApp]);
 
 // Rust release binaries are linker-signed, but that does not seal the app
-// bundle's Info.plist and resources. Ad-hoc sign the complete local bundle so
+// bundle's Info.plist and resources. Sign the complete local bundle so
 // LaunchServices never receives the incomplete bundle produced by the build.
-run('codesign', ['--force', '--deep', '--sign', '-', stagedApp]);
+run('codesign', codesignArguments(signing.identity, stagedApp, join(repoRoot, 'src-tauri', 'Entitlements.plist')));
 run('codesign', ['--verify', '--deep', '--strict', '--verbose=2', stagedApp]);
 
 try {

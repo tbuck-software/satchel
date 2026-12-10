@@ -414,6 +414,12 @@ Thread-Liste 320–760 px). Grenzen im UI-Store, nicht in Komponenten ändern.
   Pfad überschreibt einen Schlüsselbund-Eintrag, ohne den alten als
   `…:previous-<Fingerprint>` aufzuheben (`crypto::replace_profile_key`).
 
+- Schlüsselbund-Reads laufen durch `utils::keychain_gate`: still, bis die App die
+  Rückfrage von macOS erklärt hat, und nach „Ablehnen" erst wieder auf Wunsch.
+  Den gemeinsamen Alt-Eintrag liest der Loader nur, wenn die DB etwas
+  Versiegeltes enthält, das der eigene Schlüssel nicht öffnet — er kann einer
+  anderen Installation gehören.
+
 ## Architekturentscheidungen
 
 `docs/adr/` hält die getroffenen Entscheidungen (Zielbild, Crate-Split,
