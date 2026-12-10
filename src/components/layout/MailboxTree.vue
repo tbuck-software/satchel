@@ -187,10 +187,26 @@ function applyWorkflowSelection(accountId: string | null, workflowState: Workflo
   resetToInboxView();
 }
 
+/** Without server folders (POP3) drafts exist only locally, and their mailbox lists nothing. */
+function draftsAreLocalOnly(): boolean {
+  const scope = accounts.activeAccount
+    ? [accounts.activeAccount]
+    : accounts.emailAccounts.filter((account) => accounts.isVisible(account.id));
+  return scope.length > 0 && scope.every((account) => !accounts.capabilitiesFor(account).has_folders);
+}
+
+function openRoute(name: string) {
+  emit('navigate');
+  void router.push({ name });
+}
+
 function selectSection(section: SectionSpec, accountId: string | null = null) {
   if (section.source === 'route') {
-    emit('navigate');
-    void router.push({ name: section.routeName });
+    openRoute(section.routeName!);
+    return;
+  }
+  if (section.id === 'drafts' && draftsAreLocalOnly()) {
+    openRoute('drafts');
     return;
   }
   if (section.source === 'workflow') {

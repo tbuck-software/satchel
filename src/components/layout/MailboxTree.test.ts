@@ -1,0 +1,57 @@
+// @vitest-environment jsdom
+import { mount } from '@vue/test-utils';
+import { createPinia, setActivePinia } from 'pinia';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { useAccountsStore } from '@/stores/accounts';
+import { useMailboxesStore } from '@/stores/mailboxes';
+import type { Account } from '@/types/mail';
+import MailboxTree from './MailboxTree.vue';
+
+const router = vi.hoisted(() => ({ push: vi.fn(), currentRoute: { value: { name: 'inbox' } } }));
+vi.mock('vue-router', () => ({ useRouter: () => router, useRoute: () => router.currentRoute.value }));
+
+function account(id: string, provider: Account['provider']): Account {
+  return { id, email: `${id}@example.test`, provider, displayName: id, kind: 'email', color: '#000000' } as Account;
+}
+
+describe('the Drafts row', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    router.push.mockClear();
+    const accounts = useAccountsStore();
+    accounts.accounts = [account('imap', 'imap'), account('gmail', 'gmail'), account('graph', 'outlook'), account('pop', 'pop3')];
+    accounts.capabilities = {
+      email: { has_folders: true, can_compose: true },
+      pop3: { has_folders: false, can_compose: true },
+    } as unknown as typeof accounts.capabilities;
+    useMailboxesStore().mailboxes = accounts.accounts.map(({ id }) => ({
+      id: `${id}:drafts`, account_id: id, account_email: `${id}@example.test`,
+      name: 'Drafts', mailbox_type: 'drafts', thread_count: 0, unread_count: 0,
+    }));
+  });
+
+  async function openDrafts(accountId: string) {
+    useAccountsStore().activeAccountId = accountId;
+    const wrapper = mount(MailboxTree);
+    await wrapper.findAll('button').find((button) => button.text() === 'Drafts')!.trigger('click');
+    wrapper.unmount();
+    return router.push.mock.lastCall?.[0];
+  }
+
+  it('opens the Drafts view for an account without server folders', async () => {
+    expect(await openDrafts('pop')).toEqual({ name: 'drafts' });
+  });
+
+  it.each(['imap', 'gmail', 'graph'])('keeps the mailbox list for %s', async (id) => {
+    expect(await openDrafts(id)).toEqual({ name: 'inbox' });
+  });
+
+  it('keeps the mailbox list across accounts while one of them has server drafts', async () => {
+    expect(await openDrafts('')).toEqual({ name: 'inbox' });
+  });
+
+  it('opens the Drafts view across accounts when none has server folders', async () => {
+    useAccountsStore().accounts = [account('pop', 'pop3')];
+    expect(await openDrafts('')).toEqual({ name: 'drafts' });
+  });
+});

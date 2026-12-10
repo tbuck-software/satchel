@@ -26,6 +26,7 @@ export function sectionIdForWorkflow(state: Exclude<WorkflowFilter, 'all'>): str
 export function activeMailboxNavNode(state: MailboxNavState): string {
   const { routeName, workflowFilter, mailboxFilter, activeAccountId } = state;
   if (routeName === 'outbox') return 'section:outbox';
+  if (routeName === 'drafts') return 'section:drafts';
   if (!routeName || !MAILBOX_ROUTES.has(routeName)) return '';
 
   if (workflowFilter !== 'all' && mailboxFilter.kind === 'all') {
