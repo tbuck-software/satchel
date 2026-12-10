@@ -12,6 +12,7 @@ import { useSettingsStore, type InboxGroupingMode } from '@/stores/settings';
 import { useThreadsStore } from '@/stores/threads';
 import type { AnchorBox } from '@/utils/popoverPlacement';
 import { scopeToAccount } from '@/router/mailViews';
+import { showDrafts } from '@/router/draftsDestination';
 
 const props = defineProps<{
   anchor: AnchorBox | null;
@@ -26,7 +27,7 @@ const settings = useSettingsStore();
 const threads = useThreadsStore();
 
 function selectAccount(id: string) {
-  scopeToAccount(router, id);
+  scopeToAccount(router, id, () => void showDrafts(router, { keepSwitcher: true }));
   emit('close');
 }
 

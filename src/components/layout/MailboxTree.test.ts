@@ -34,6 +34,7 @@ describe('the Drafts row', () => {
     useAccountsStore().activeAccountId = accountId;
     const wrapper = mount(MailboxTree);
     await wrapper.findAll('button').find((button) => button.text() === 'Drafts')!.trigger('click');
+    await vi.dynamicImportSettled();
     wrapper.unmount();
     return router.push.mock.lastCall?.[0];
   }

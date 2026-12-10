@@ -578,7 +578,7 @@ describe('useFocusTrap return focus after a click', () => {
       click($('#trigger'));
       shown.value = true;
       for (let round = 0; round < 2; round += 1) {
-        await flushPromises();
+        await vi.dynamicImportSettled();
         await settled();
         expect(useUiStore().modalOpen).toBe(false);
         expect(useUiStore().dismissTopmostOverlay()).toBe(false);
@@ -609,7 +609,7 @@ describe('useFocusTrap return focus after a click', () => {
       }));
       const toast = useToast();
       toast.clear();
-      await flushPromises();
+      await vi.dynamicImportSettled();
       expect(toast.state.toasts).toHaveLength(1);
 
       request.value = 2;

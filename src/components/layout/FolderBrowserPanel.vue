@@ -15,7 +15,7 @@ import { useToast } from '@/composables/useToast';
 import { useConfirm } from '@/composables/useConfirm';
 import { useFocusReturn } from '@/composables/useFocusReturn';
 import { goToDestination } from '@/utils/focusReturn';
-import { openFolder } from '@/router/mailViews';
+import { openFolder } from '@/router/draftsDestination';
 
 const props = defineProps<{
   open: boolean;

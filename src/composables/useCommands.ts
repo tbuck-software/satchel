@@ -27,7 +27,8 @@ import { KEYBINDING_SPECS, viewLabelKey } from '@/config/keybindingDefaults';
 import { viewKeywords } from '@/config/keybindings';
 import { MAILBOX_SECTIONS } from '@/config/mailboxSections';
 import { useMailboxesStore } from '@/stores/mailboxes';
-import { openFolder, openView, showMailList } from '@/router/mailViews';
+import { openFolder } from '@/router/draftsDestination';
+import { openView, showMailList } from '@/router/mailViews';
 import { offersNotSpam } from '@/utils/threadList';
 
 

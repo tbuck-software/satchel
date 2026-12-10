@@ -12,7 +12,7 @@ import { labsSidebarItems } from '@/labs/state';
 import { useThreadActions } from '@/composables/useThreadActions';
 import { matchesWorkflowFilter, type WorkflowFilter } from '@/types/workflow';
 import { MAILBOX_SECTIONS, type CounterMode, type SectionIcon, type SectionSpec } from '@/config/mailboxSections';
-import { openFolder, showDrafts, showMailList } from '@/router/mailViews';
+import { showMailList } from '@/router/mailViews';
 import NavItem from '@/components/ui/NavItem.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import { Ban, Bell, Bookmark, Check, ChevronRight, Clock, FilePen, Folder, Inbox, Send, SendHorizontal, ShieldAlert, Trash2 } from 'lucide';
@@ -200,7 +200,7 @@ function selectSection(section: SectionSpec, accountId: string | null = null) {
   if (section.id === 'drafts') {
     if (accountId !== null) accounts.setActiveAccount(accountId);
     emit('navigate');
-    void showDrafts(router);
+    void import('@/router/draftsDestination').then(({ showDrafts }) => showDrafts(router));
     return;
   }
   if (section.source === 'workflow') {
@@ -212,7 +212,7 @@ function selectSection(section: SectionSpec, accountId: string | null = null) {
 
 function selectFavoriteFolder(accountId: string, path: string) {
   emit('navigate');
-  void openFolder(router, accountId, path);
+  void import('@/router/draftsDestination').then(({ openFolder }) => openFolder(router, accountId, path));
 }
 
 const dragHoverFolderKey = ref<string>('');

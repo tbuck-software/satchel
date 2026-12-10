@@ -6,8 +6,6 @@ import {
   captureOpener, closeSurface, registerSurface, releaseSurface, returnFocus, type Opener, type Surface,
 } from '@/utils/focusReturn';
 import { useUiStore } from '@/stores/ui';
-import { useToast } from '@/composables/useToast';
-import { t } from '@/i18n/runtime';
 import { announcedErrors } from '@/utils/announcedErrors';
 
 const REQUESTED: InjectionKey<() => Opener | null> = Symbol('opener');
@@ -46,6 +44,19 @@ export function useFocusReturn(root: () => Element | null | undefined) {
   return { remember, restore, forfeit };
 }
 
+// Declared here: the catalogue splitter reads even a type import as loading the module.
+/** Surfaces whose open state the UI store holds, where it would count without a dialog to close. */
+export type StoreSurface = 'omni' | 'shortcuts' | 'settings' | 'accountSetup' | 'mailboxSwitcher';
+
+/** One instance that was asked for when its chunk failed. */
+export interface FailedSurface {
+  /** Still asked for, and nothing has loaded or retried it since. */
+  waiting: () => boolean;
+  retry: () => void;
+  /** Hands over the way to take the notice down with the request. */
+  noticed: (clear: () => void) => void;
+}
+
 export interface AsyncSurfaceOptions {
   /** The attribute that asks for the surface. Without it on the tag, being mounted is the request. */
   request?: string;
@@ -54,11 +65,8 @@ export interface AsyncSurfaceOptions {
    * surface's own `close`, `dismiss` or `cancel` listener, so state held elsewhere needs this.
    */
   dismiss?: () => unknown;
-  /**
-   * After a failed load: takes back state held elsewhere that would count as open,
-   * and returns how to ask for the surface again.
-   */
-  withdraw?: () => (() => void) | void;
+  /** The UI store state to take back after a failed load, so nothing counts as open unseen. */
+  store?: StoreSurface;
   /** `false` where the UI store already counts the surface on the back stack. */
   counted?: boolean;
   /** A menu: a press or a navigation while it loads withdraws it, and focus stays where it went. */
@@ -69,31 +77,37 @@ export interface AsyncSurfaceOptions {
  * `defineAsyncComponent` for a surface. Each request takes its own opener and hands it over when
  * the chunk lands; closing or superseding the request before then drops it. Until the chunk is
  * there, this holds the surface's place on the back stack, so Escape and Back cancel the open.
- * A chunk that fails gives the place up and offers a retry; the request stays unless `withdraw`
- * takes it back.
+ * A chunk that fails gives the place up and offers a retry; the request stays unless it is
+ * `store` state, which is taken back.
  */
 export function defineAsyncSurface<T extends Component>(
   loader: AsyncComponentLoader<T>,
-  { request = 'open', dismiss, withdraw: takeBack, counted = true, transient = false }: AsyncSurfaceOptions = {},
+  { request = 'open', dismiss, store, counted = true, transient = false }: AsyncSurfaceOptions = {},
 ): T {
   let loaded = false;
   const waiting = new Set<() => void>();
-  /** Each answers whether it put a notice up. */
-  const failing = new Set<() => boolean>();
+  /** Each answers with itself if it was asked for. */
+  const failing = new Set<() => FailedSurface | undefined>();
   /** Notices that outlive the instance that asked, whose request was taken back. */
-  const orphans = new Set<string>();
+  const orphans = new Set<() => void>();
   const Inner: Component = defineAsyncComponent({
     loader: () => loader().then((component) => {
       loaded = true;
       // The entries go before the surface renders and takes its own.
       for (const release of waiting) release();
-      for (const id of orphans) useToast().dismiss(id);
+      for (const clear of orphans) clear();
       orphans.clear();
       return component;
-    }, (error: unknown) => {
-      let announced = false;
-      for (const fail of failing) announced = fail() || announced;
-      if (announced && error instanceof Error) announcedErrors.add(error);
+    }, async (error: unknown) => {
+      const asked = [...failing].flatMap((fail) => fail() ?? []);
+      if (asked.length) {
+        try {
+          (await import('./surfaceFailure')).reportSurfaceFailure(asked, store, orphans);
+          announcedErrors.add(error as object);
+        } catch {
+          dismiss?.();
+        }
+      }
       throw error;
     }),
     // With one, Vue reports a rejected chunk instead of throwing.
@@ -109,18 +123,13 @@ export function defineAsyncSurface<T extends Component>(
       // Vue only runs the loader again for a new instance.
       const attempt = ref(0);
       let failed = false;
-      let notice = '';
+      let clearNotice: (() => void) | undefined;
       // Absent in windows without a router.
       const router = getCurrentInstance()?.appContext.config.globalProperties.$router;
 
-      // The notice can be dismissed, so coming back to the app tries again too.
-      const onReturn = () => { if (document.visibilityState === 'visible') retry(); };
-
       function dismissNotice() {
-        window.removeEventListener('focus', onReturn);
-        document.removeEventListener('visibilitychange', onReturn);
-        if (notice) useToast().dismiss(notice);
-        notice = '';
+        clearNotice?.();
+        clearNotice = undefined;
       }
 
       function retry() {
@@ -133,20 +142,12 @@ export function defineAsyncSurface<T extends Component>(
       function fail() {
         release?.();
         failed = true;
-        if (!asked) return false;
-        const reissue = takeBack?.();
-        const id = useToast().error(t('app.surfaceFailed'), {
-          timeout: 0,
-          action: { label: t('common.retry'), handler: reissue || retry },
-        });
-        if (reissue) {
-          orphans.add(id);
-          return true;
-        }
-        notice = id;
-        window.addEventListener('focus', onReturn);
-        document.addEventListener('visibilitychange', onReturn);
-        return true;
+        if (!asked) return undefined;
+        return {
+          waiting: () => failed && Boolean(asked),
+          retry,
+          noticed: (clear: () => void) => { clearNotice = clear; },
+        };
       }
       failing.add(fail);
 

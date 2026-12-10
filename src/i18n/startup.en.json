@@ -68,7 +68,6 @@
       "syncFailed": "Sync failed",
       "syncing": "Syncing"
     },
-    "surfaceFailed": "Couldn't load this window. Nothing in it is lost.",
     "sync": {
       "failures": {
         "label": "{count} item needs attention | {count} items need attention"

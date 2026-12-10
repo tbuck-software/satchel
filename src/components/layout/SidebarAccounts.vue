@@ -125,7 +125,7 @@ function openMarker(accountId: string, marker: Marker) {
  */
 function open(accountId: string) {
   if (accounts.activeAccountId === accountId) return;
-  if (scopeToAccount(router, accountId)) return;
+  if (scopeToAccount(router, accountId, () => void import('@/router/draftsDestination').then(({ showDrafts }) => showDrafts(router, { keepSwitcher: true })))) return;
   if (threads.mailboxFilter.kind === 'folder') {
     threads.workflowFilter = 'all';
     threads.setMailboxFilter({ kind: 'section', value: 'inbox' });
