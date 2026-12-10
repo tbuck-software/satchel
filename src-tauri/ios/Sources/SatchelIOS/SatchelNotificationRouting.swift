@@ -140,8 +140,16 @@ enum SatchelNotificationResponse {
 /// In-process response retention. A listener lease is reserved before JS registers
 /// and activated afterwards. Replacing or disposing it stops delivery; every
 /// unacknowledged response is replayed in native order to the next active lease.
-/// Neither this queue nor the OS completion closures survive process termination.
+/// A typed reply is also kept in `store` until acknowledged, because nothing
+/// else holds it; the OS completion closures do not survive the process.
 final class SatchelRouteGate {
+    /// App-private, never the App Group: it holds the user's own reply text.
+    static var replyStore: URL? {
+        try? FileManager.default.url(
+            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+        ).appendingPathComponent("satchel-notification-replies.json")
+    }
+
     private struct Response {
         let id: String
         let route: [String: Any]
@@ -154,10 +162,43 @@ final class SatchelRouteGate {
     private var active = false
     private var responses: [Response] = []
     private var draining = false
+    private let store: URL?
     private let emit: ([String: Any]) -> Void
 
-    init(emit: @escaping ([String: Any]) -> Void) {
+    init(store: URL? = nil, emit: @escaping ([String: Any]) -> Void) {
+        self.store = store
         self.emit = emit
+        responses = Self.stored(at: store)
+    }
+
+    private static func stored(at url: URL?) -> [Response] {
+        guard let url, let data = try? Data(contentsOf: url),
+              let entries = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
+        return entries.compactMap { entry in
+            guard let id = entry["id"] as? String, let route = entry["route"] as? [String: Any] else { return nil }
+            return Response(id: id, route: route, completion: {})
+        }
+    }
+
+    /// Called with the lock held. A failed write leaves the replies in memory only.
+    private func persist() {
+        guard var url = store else { return }
+        let entries: [[String: Any]] = responses
+            .filter { $0.route["inputValue"] != nil }
+            .map { ["id": $0.id, "route": $0.route] }
+        guard !entries.isEmpty else {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        var options: Data.WritingOptions = [.atomic]
+        #if os(iOS)
+        options.insert(.completeFileProtectionUntilFirstUserAuthentication)
+        #endif
+        guard let data = try? JSONSerialization.data(withJSONObject: entries),
+              (try? data.write(to: url, options: options)) != nil else { return }
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
     }
 
     func beginListener() -> UInt32 {
@@ -185,17 +226,19 @@ final class SatchelRouteGate {
     func queue(_ route: [String: Any], completion: @escaping () -> Void = {}) {
         lock.lock()
         responses.append(Response(id: UUID().uuidString, route: route, completion: completion))
+        if route["inputValue"] != nil { persist() }
         drain()
     }
 
     func acknowledge(_ responseId: String) {
         lock.lock()
         let index = responses.firstIndex { $0.id == responseId }
-        let completion = index.map { responses.remove(at: $0).completion }
+        let response = index.map { responses.remove(at: $0) }
+        if response?.route["inputValue"] != nil { persist() }
         lock.unlock()
         // An older listener may finish after a new lease took ownership.
         // ACK is response-scoped and can complete each OS callback only once.
-        completion?()
+        response?.completion()
     }
 
     /// Called with the lock held; always releases it before returning. Recheck

@@ -7,7 +7,7 @@ import WebKit
 @_silgen_name("satchel_mobile_event")
 private func satchel_mobile_event(_ json: UnsafePointer<CChar>)
 
-private let routeGate = SatchelRouteGate(emit: SatchelMobileIntegration.emit)
+private let routeGate = SatchelRouteGate(store: SatchelRouteGate.replyStore, emit: SatchelMobileIntegration.emit)
 
 private final class SatchelMobileIntegration: NSObject, UNUserNotificationCenterDelegate {
     static let shared = SatchelMobileIntegration()

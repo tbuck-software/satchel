@@ -275,4 +275,32 @@ assert(replacement.held == ["satchel-calendar:late", "satchel-calendar:shown"])
 assert(SatchelCalendarNotification.id(from: "satchel-calendar:new") == "new")
 assert(SatchelCalendarNotification.id(from: "17") == nil)
 
+// A typed reply survives the process: written before dispatch and replayed by a
+// newly constructed gate until acknowledged. Other responses are not kept.
+let replyStore = FileManager.default.temporaryDirectory
+    .appendingPathComponent("satchel-route-gate-\(UUID().uuidString).json")
+var beforeKill: [[String: Any]] = []
+let killedGate = SatchelRouteGate(store: replyStore) { route in
+    let stored = try? String(contentsOf: replyStore, encoding: .utf8)
+    assert(stored?.contains("only copy") == true, "A reply must be on disk before dispatch")
+    beforeKill.append(route)
+}
+killedGate.setListener(killedGate.beginListener(), ready: true)
+killedGate.queue(decoded(pluginInfo, action: "satchel.reply", input: "only copy"))
+killedGate.queue(decoded(pluginInfo, action: "satchel.read"))
+assert(beforeKill.count == 2)
+
+var afterRestart: [[String: Any]] = []
+let restartedGate = SatchelRouteGate(store: replyStore) { afterRestart.append($0) }
+restartedGate.setListener(restartedGate.beginListener(), ready: true)
+assert(afterRestart.count == 1, "Only the reply carries something nothing else holds")
+for key in ["responseId", "type", "threadId", "actionId", "inputValue"] {
+    assert(afterRestart[0][key] as? String == beforeKill[0][key] as? String, key)
+}
+assert(afterRestart[0]["inputValue"] as? String == "only copy")
+restartedGate.acknowledge(afterRestart[0]["responseId"] as! String)
+assert(!FileManager.default.fileExists(atPath: replyStore.path), "An acknowledged reply leaves nothing behind")
+let emptyGate = SatchelRouteGate(store: replyStore) { _ in fatalError("Acknowledged reply replayed") }
+emptyGate.setListener(emptyGate.beginListener(), ready: true)
+
 print("iOS notification payload, listener lifetime, replay and concurrency regressions passed")
