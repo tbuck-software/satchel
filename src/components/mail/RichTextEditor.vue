@@ -4,7 +4,7 @@ import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import CardButton from '@/components/ui/CardButton.vue';
 import IconButton from '@/components/ui/IconButton.vue';
-import { BetweenHorizontalEnd, BetweenHorizontalStart, BetweenVerticalEnd, BetweenVerticalStart, Bold, Italic, LetterA, Link as LinkIcon, List, ListOrdered, PanelTop, Paperclip, RotateCcw, Strikethrough, Table, TextAlignCenter, TextAlignEnd, TextAlignStart, Trash2 } from 'lucide';
+import { BetweenHorizontalEnd, BetweenHorizontalStart, BetweenVerticalEnd, BetweenVerticalStart, Bold, Italic, LetterA, Link as LinkIcon, List, ListOrdered, PanelTop, Paperclip, RotateCcw, Strikethrough, Table, TextAlignCenter, TextQuote, TextAlignEnd, TextAlignStart, Trash2 } from 'lucide';
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { Editor, EditorContent, Mark, mergeAttributes } from '@tiptap/vue-3';
@@ -27,10 +27,11 @@ import { composerHtmlFromText, isComposerHistoryIntro } from '@/utils/composerHi
 import {
   composerTableExtensions,
   insertMailTable,
-  mailTableHtml,
   tableAtSelection,
   tableShortcuts,
 } from '@/utils/composerTable';
+import { composerMailHtml } from '@/utils/composerMailHtml';
+import { ComposerParagraph, composerTextSlice } from '@/utils/composerParagraph';
 import { ComposerImage, IMAGE_WIDTHS, parseImageAlignment, type ImageAlignment } from '@/utils/composerImage';
 import { ariaKeyshortcuts, bindingKeycaps, formatBinding } from '@/config/keybindings';
 import type { ShortcutHint } from '@/types/shortcuts';
@@ -145,7 +146,9 @@ editor.value = new Editor({
     StarterKit.configure({
       heading: { levels: [1, 2, 3] },
       link: false,
+      paragraph: false,
     }),
+    ComposerParagraph,
     InlineTextStyle,
     Link.configure({
       openOnClick: false,
@@ -162,6 +165,7 @@ editor.value = new Editor({
     ...composerTableExtensions({ onToolbarRequest: focusTableToolbar }),
   ],
   editorProps: {
+    clipboardTextParser: (text, $context) => composerTextSlice(text, $context),
     handleKeyDown: (view, event) => {
       if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
         event.preventDefault();
@@ -215,7 +219,7 @@ editor.value = new Editor({
   editable: !props.disabled,
   autofocus: props.autofocus ? props.focusPosition : false,
   onUpdate: ({ editor: ed }) => {
-    const html = mailTableHtml(ed.getHTML());
+    const html = composerMailHtml(ed.getHTML());
     const text = ed.getText();
     lastEmittedHtml = html;
     emit('update:modelValue', text);
@@ -240,7 +244,7 @@ watch(
     if (!editor.value) return;
     if (newHtml === oldHtml) return;
     if (newHtml !== null && newHtml === lastEmittedHtml) return;
-    const current = mailTableHtml(editor.value.getHTML());
+    const current = composerMailHtml(editor.value.getHTML());
     const candidate = newHtml || htmlFromText(props.modelValue);
     if (candidate !== current) {
       editor.value.commands.setContent(candidate, { emitUpdate: false });
@@ -652,6 +656,9 @@ defineExpose({ focusEditor, openLinkDialog, insertHtml, insertAttachmentImage, r
       </IconButton>
       <IconButton :active="ed.isActive('orderedList')" :title="$t('compose.editor.orderedList')" @click="toggle(() => ed?.chain().focus().toggleOrderedList().run())">
         <AppIcon :icon="ListOrdered" />
+      </IconButton>
+      <IconButton :active="ed.isActive('blockquote')" :title="$t('compose.editor.blockquote')" @click="toggle(() => ed?.chain().focus().toggleBlockquote().run())">
+        <AppIcon :icon="TextQuote" />
       </IconButton>
       <IconButton :active="ed.isActive('link')" :title="$t('compose.editor.link')" :aria-label="$t('compose.editor.link')" @click="openLinkDialog">
         <AppIcon :icon="LinkIcon" />

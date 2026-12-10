@@ -8,7 +8,10 @@
  * looked as if it came from another program. As text it reads like the plain
  * messages around it.
  */
-const PLAIN_TAG = /<\/?(?:p|br|div|span)\s*\/?>/gi;
+// `<p style="margin:0">` is the composer's line (composerMailHtml).
+const PLAIN_TAG = /<\/?(?:p|br|div|span)\s*\/?>|<p style="margin:0">/gi;
+const COMPOSER_LINE = /<p style="margin:0">/i;
+const COMPOSER_BLANK_LINE = /(<p style="margin:0">)\s*<br\s*\/?>\s*(<\/p\s*>)/gi;
 const ANY_TAG = /<[a-z!/?]/i;
 const MAX_LENGTH = 20_000;
 
@@ -25,12 +28,14 @@ const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"'
 /**
  * The text of a formatting-free body with its paragraphs kept apart. The
  * general HTML-to-text pass ends a paragraph with one line break, which ran
- * "Hi Tom," and the letter after it together.
+ * "Hi Tom," and the letter after it together. The composer's own paragraphs
+ * are lines, and its blank lines are already in the HTML.
  */
 export function formattingFreeText(html: string): string {
-  return html
+  const lines = COMPOSER_LINE.test(html);
+  const text = (lines ? html.replace(COMPOSER_BLANK_LINE, '$1$2') : html)
     .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/p\s*>/gi, '\n\n')
+    .replace(/<\/p\s*>/gi, lines ? '\n' : '\n\n')
     .replace(/<\/div\s*>/gi, '\n')
     .replace(PLAIN_TAG, '')
     .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (entity, name: string) => {
@@ -41,7 +46,6 @@ export function formattingFreeText(html: string): string {
       return ENTITIES[name.toLowerCase()] ?? entity;
     })
     .replace(/ /g, ' ')
-    .replace(/[ \t]+\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+    .replace(/[ \t]+\n/g, '\n');
+  return (lines ? text : text.replace(/\n{3,}/g, '\n\n')).trim();
 }

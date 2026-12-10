@@ -5,6 +5,7 @@ import { formattingFreeText, isFormattingFreeHtml } from './formattingFreeHtml';
 describe('isFormattingFreeHtml', () => {
   it('accepts paragraphs and line breaks the composer writes', () => {
     expect(isFormattingFreeHtml('<p>Thanks for the notes.</p><p>Tom<br>Work</p>')).toBe(true);
+    expect(isFormattingFreeHtml('<p style="margin:0">Thanks.</p><p style="margin:0"><br></p><p style="margin:0">Tom</p>')).toBe(true);
   });
 
   it('keeps anything that carries formatting in the frame', () => {
@@ -25,6 +26,12 @@ describe('formattingFreeText', () => {
   it('keeps paragraphs apart and lines within them together', () => {
     expect(formattingFreeText('<p>Hi Tom,</p><p>A quiet weekend.</p><p>See you!<br>Alex</p>'))
       .toBe('Hi Tom,\n\nA quiet weekend.\n\nSee you!\nAlex');
+  });
+
+  it('reads the composer\'s paragraphs as lines and keeps its blank lines', () => {
+    const line = (inner: string) => `<p style="margin:0">${inner}</p>`;
+    expect(formattingFreeText(line('Hi Tom,') + line('<br>') + line('A quiet weekend.') + line('See you!') + line('<br>') + line('<br>') + line('Alex')))
+      .toBe('Hi Tom,\n\nA quiet weekend.\nSee you!\n\n\nAlex');
   });
 
   it('decodes entities', () => {

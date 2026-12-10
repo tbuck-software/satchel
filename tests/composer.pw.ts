@@ -844,3 +844,33 @@ test('an inline image resizes and aligns without distorting', async ({ page }) =
   expect(await ratio()).toBeCloseTo(2, 1);
   await expect(readout).toHaveText(`${Math.round(before.width) + 80} px`);
 });
+
+/** Pastes a clipboard payload into the editor the way the system would. */
+async function paste(editor: Locator, data: Record<string, string>) {
+  await editor.evaluate((target, payload) => {
+    const clipboardData = new DataTransfer();
+    for (const [type, value] of Object.entries(payload)) clipboardData.setData(type, value);
+    target.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+  }, data);
+}
+
+test('pasted blank lines stay blank lines', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'New message', exact: true }).click();
+  const composer = page.getByRole('dialog', { name: 'Compose email' });
+  const editor = composer.locator('.ProseMirror').first();
+  await expect(editor).toBeVisible({ timeout: 30_000 });
+  const lines = () => editor.locator(':scope > p').evaluateAll((paragraphs) => paragraphs.map((p) => p.textContent));
+
+  // Apple Mail, Notes and Gmail mark a blank line as `<div><br></div>`.
+  await editor.click();
+  await paste(editor, { 'text/html': '<div>Hi,</div><div><br></div><div>Text</div>', 'text/plain': 'Hi,\n\nText' });
+  await expect.poll(lines).toEqual(['Hi,', '', 'Text']);
+  const blank = editor.locator(':scope > p').nth(1);
+  expect((await blank.boundingBox())!.height).toBeGreaterThan(10);
+
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.press('Backspace');
+  await paste(editor, { 'text/plain': 'Hi,\n\nText\n\n\nEnd' });
+  await expect.poll(lines).toEqual(['Hi,', '', 'Text', '', '', 'End']);
+});
