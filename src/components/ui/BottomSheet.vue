@@ -17,6 +17,8 @@ import { useUiStore } from '@/stores/ui';
  * would be the wrong promise. Anything the user can get lost inside belongs in
  * a modal with its own back step instead. Only the scrim is shared, through
  * --bg-backdrop.
+ *
+ * `appear` on the transition: a lazy sheet is often mounted already open.
  */
 const props = withDefaults(defineProps<{
   label: string;
@@ -193,7 +195,7 @@ onBeforeUnmount(() => removeOverlayRegistration?.());
 </script>
 
 <template>
-  <Transition :name="ui.isSinglePane ? 'sheet-rise' : 'sheet-fade'">
+  <Transition :name="ui.isSinglePane ? 'sheet-rise' : 'sheet-fade'" appear>
     <div v-if="open" class="sheet-root" :class="{ 'sheet-root--anchored': !ui.isSinglePane }">
       <div class="sheet-scrim" :style="scrimStyle" @click="dismiss" />
       <div
@@ -290,6 +292,12 @@ onBeforeUnmount(() => removeOverlayRegistration?.());
   transition: transform var(--duration-normal) var(--ease-out);
 }
 
+/* Vue times a transition by its root. Without this it drops `enter-active` after two
+   frames, and WebKit then cancels the panel's slide. */
+.sheet-rise-enter-active {
+  transition: opacity var(--duration-normal);
+}
+
 .sheet-rise-enter-from .sheet-panel,
 .sheet-rise-leave-to .sheet-panel {
   transform: translateY(100%);
@@ -307,6 +315,7 @@ onBeforeUnmount(() => removeOverlayRegistration?.());
 
 @media (prefers-reduced-motion: reduce) {
   .sheet-panel--settling,
+  .sheet-rise-enter-active,
   .sheet-rise-enter-active .sheet-panel,
   .sheet-rise-leave-active .sheet-panel,
   .sheet-fade-enter-active,

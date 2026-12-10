@@ -403,6 +403,25 @@ for (const mode of ['dialog', 'touch sheet'] as const) {
   });
 }
 
+test('the touch link sheet slides up on its first opening, not only later ones', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => {
+    const matchMedia = window.matchMedia.bind(window);
+    window.matchMedia = (query) => matchMedia(query === '(hover: hover)' ? 'not all' : query);
+  });
+  const slides = await countSlides(page);
+  const link = (await renderLinks(page, `<p>Hello.</p>${RISKY}`)).first();
+  const confirm = page.getByRole('alertdialog');
+  for (const opening of ['first', 'second']) {
+    await link.click();
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.slides), { message: `${opening} opening` }).toBe('1');
+    await slides();
+    await confirm.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(confirm).toHaveCount(0);
+    await slides();
+  }
+});
+
 test('a wrapped link returns to its named hotspot from the second line', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const label = 'https://bank.example.com/' + 'a-rather-long-segment/'.repeat(4);
@@ -447,6 +466,22 @@ test('the message file window returns to its link when the confirmation loads la
   await expect(confirm).toHaveCount(0);
   await expect(link).toBeFocused();
 });
+
+/** Counts the sheet slides that ran to their end; read and reset with the returned function. */
+async function countSlides(page: Page) {
+  await page.addInitScript(() => {
+    document.addEventListener('transitionend', (event) => {
+      if ((event.target as Element).matches('.sheet-panel') && event.propertyName === 'transform') {
+        document.documentElement.dataset.slides = String(Number(document.documentElement.dataset.slides ?? 0) + 1);
+      }
+    }, true);
+  });
+  return () => page.evaluate(() => {
+    const count = Number(document.documentElement.dataset.slides ?? 0);
+    delete document.documentElement.dataset.slides;
+    return count;
+  });
+}
 
 test.describe('on a phone shell', () => {
   // The mock reads the platform from the user agent; the image guard is a phone's.
