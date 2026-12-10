@@ -595,6 +595,9 @@ test.describe('on a phone shell', () => {
     });
     const choices = page.getByRole('button', { name: 'Always load images', exact: true }).first();
     await expect(choices).toBeVisible();
+    // The topic jumps to its end again 450 ms after loading. A click aimed before that jump
+    // and sent after it lands in a mail body.
+    await page.waitForTimeout(500);
     await choices.click();
     await page.waitForTimeout(100);
     arrive();
