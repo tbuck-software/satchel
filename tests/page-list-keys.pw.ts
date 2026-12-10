@@ -33,7 +33,7 @@ test('Drafts: j and k move through the rows, Enter edits, Delete discards and ca
 });
 
 test('Outbox: j and k move the selection, Delete cancels a queued item', async ({ page }) => {
-  await page.goto('/outbox');
+  await page.goto('/outbox?mockOutbox=failed');
   const rows = page.locator('li[data-page-row]');
   await expect(rows.first()).toBeVisible();
 

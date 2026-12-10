@@ -420,7 +420,7 @@ test('closing a whole menu stack returns to the menu button', async ({ page }) =
 });
 
 test('a failure sheet left with Tab keeps focus where the user took it', async ({ page }, testInfo) => {
-  await page.goto('/');
+  await page.goto('/?mockOutbox=failed');
   await expect(row(page)).toBeVisible();
   const status = page.locator('.sync-button');
   await status.click();
@@ -649,7 +649,7 @@ test.describe('on a phone shell', () => {
   // Its parent used to unmount the closed sheet, so there was nothing left to slide.
   test('the failure sheet slides down on closing and can be opened again meanwhile', async ({ page }) => {
     const slides = await countSlides(page);
-    await page.goto('/');
+    await page.goto('/?mockOutbox=failed');
     const chip = page.getByRole('button', { name: '2 to review', exact: true }).filter({ visible: true });
     const failures = dialog(page, 'Needs attention');
     const slid = (message: string) => expect.poll(() => page.evaluate(() => document.documentElement.dataset.slides), { message }).toBe('1');
@@ -670,7 +670,7 @@ test.describe('on a phone shell', () => {
 
   test('the failure sheet slides down after the status that opened it cleared', async ({ page }) => {
     const slides = await countSlides(page);
-    await page.goto('/');
+    await page.goto('/?mockOutbox=failed');
     const chip = page.getByRole('button', { name: '2 to review', exact: true }).filter({ visible: true });
     const failures = dialog(page, 'Needs attention');
     await chip.click();
@@ -705,7 +705,7 @@ test.describe('on a phone shell', () => {
   });
 
   test('a sheet entered after the failure sheet keeps its focus', async ({ page }) => {
-    await page.goto('/');
+    await page.goto('/?mockOutbox=failed');
     const chip = page.getByRole('button', { name: '2 to review', exact: true }).filter({ visible: true });
     const mailbox = page.locator('.list-pane').getByRole('button', { name: /switch mailbox/i });
     const switcher = dialog(page, 'Mailboxes');

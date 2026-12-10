@@ -350,14 +350,19 @@ function spamFilterStatus() {
   };
 }
 const importPhase = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('mockImportPhase');
-const outbox: BackendOutboxItem[] = mockOutboxItems.map((item) => ({
-  ...item,
-  last_error: item.id === 'failed-move' ? 'backend.errors.queueFolderChanged'
-    : item.id === 'ob-failed' ? 'backend.errors.queueMessageTooLarge' : item.last_error,
-}));
-// `?mockOutbox=0` starts with a clean Outbox, for screens that are not about it.
+// The default start has nothing failed, so it does not open on error toasts.
+// `?mockOutbox=failed` adds a failed send and a failed move; `?mockOutbox=0`
+// starts with an empty Outbox, for screens that are not about it.
+const outboxParam = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('mockOutbox');
+const outbox: BackendOutboxItem[] = mockOutboxItems
+  .filter((item) => outboxParam === 'failed' || item.status !== 'failed')
+  .map((item) => ({
+    ...item,
+    last_error: item.id === 'failed-move' ? 'backend.errors.queueFolderChanged'
+      : item.id === 'ob-failed' ? 'backend.errors.queueMessageTooLarge' : item.last_error,
+  }));
 if (typeof window !== 'undefined' && (new URLSearchParams(window.location.search).has('mockVisibility')
-  || new URLSearchParams(window.location.search).get('mockOutbox') === '0')) outbox.splice(0);
+  || outboxParam === '0')) outbox.splice(0);
 /*
  * `?mockLongThread=120` adds one HTML conversation of that many messages on
  * top of the Inbox, and `?mockExtraThreads=40` that many short threads below

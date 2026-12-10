@@ -30,7 +30,8 @@ const VIEWS = {
   '/calendar': '.calendar__heading h2',
   '/tasks': '.tasks-view h2',
   '/contacts': '.contact-header h2',
-  '/outbox': '.outbox .list li',
+  // With the failed items, so their reasons and actions are read too.
+  '/outbox?mockOutbox=failed': '.outbox .list li',
   '/drafts': '.drafts .list li',
   '/cleanup': '.cleanup-view h2',
   '/new-senders': '.new-senders-view h2',
@@ -163,14 +164,9 @@ for (const locale of ['en', 'de'] as const) {
  * What a cold start loads besides the startup catalogue. Components that
  * mount on every start belong in FIRST_PAINT (scripts/i18n-split.mjs), whose
  * keys ship in startup; the reader and palette are warmed once the Inbox is
- * usable (IDLE_PREFETCH). The rest below are what the mock's data shows on
- * every start: a failed sync and an outbox item that needs attention.
+ * usable (IDLE_PREFETCH). The mock starts without failures, so nothing else.
  */
-const MOCK_STATE_CHUNKS = ['components.layout.SyncFailures', 'components.ui.ToastStack', 'components.ui.UndoFab'];
-const ALLOWED_AT_START = new Set([
-  ...IDLE_PREFETCH.map((file) => chunkId(new URL(`../${file}`, import.meta.url).pathname)),
-  ...MOCK_STATE_CHUNKS,
-]);
+const ALLOWED_AT_START = new Set(IDLE_PREFETCH.map((file) => chunkId(new URL(`../${file}`, import.meta.url).pathname)));
 
 for (const viewport of [{ name: 'desktop', width: 1440, height: 900 }, { name: 'phone', width: 390, height: 844 }]) {
   test(`a cold start on the ${viewport.name} loads no chunk beyond the idle prefetch`, async ({ page }) => {
