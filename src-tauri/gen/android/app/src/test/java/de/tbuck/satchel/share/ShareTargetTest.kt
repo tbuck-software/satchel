@@ -275,6 +275,29 @@ class ShareTargetTest {
     putExtra(Intent.EXTRA_STREAM, uri)
   }
 
+  @Test fun aShareTheWebviewHoldsSurvivesEvictionAndCanBeSkipped() {
+    ShareInbox.resetForTest()
+    fun capture(name: String) {
+      val uri = Uri.parse("content://share.test/$name")
+      register(uri, bytes(3))
+      ShareInbox.capture(context, shareIntent(uri))
+      ShareInbox.awaitIdle()
+    }
+    capture("held")
+    val held = ShareInbox.peek()!!
+    (1..5).forEach { capture("later$it") }
+
+    assertTrue(File(held.files.single().path).isFile)
+    assertEquals(held.token, ShareInbox.peek()!!.token)
+    val next = ShareInbox.peek(listOf(held.token))!!
+    assertEquals(1, next.droppedShares)
+
+    val tokens = mutableListOf<String>()
+    while (true) tokens.add((ShareInbox.peek(tokens) ?: break).token)
+    assertEquals(5, tokens.size)
+    tokens.forEach { ShareInbox.acknowledge(context, it) }
+  }
+
   @Test fun peekLeavesTheShareInPlaceAndOnlyAckRemovesIt() {
     ShareInbox.resetForTest()
     val uri = Uri.parse("content://share.test/peek")

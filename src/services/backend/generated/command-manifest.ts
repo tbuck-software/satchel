@@ -3587,7 +3587,17 @@ export default {
         },
         "take_pending_share": {
             "kind": "object",
-            "fields": {}
+            "fields": {
+                "skip": {
+                    "required": true,
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                }
+            }
         },
         "test_imap_account_connection": {
             "kind": "object",

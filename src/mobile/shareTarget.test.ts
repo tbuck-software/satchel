@@ -104,11 +104,13 @@ describe('share to composer draft', () => {
   });
 });
 
-/** The native queue: peek returns the head, ack removes it, nothing else does. */
+/** The native queue: peek returns the head not skipped, ack removes it, nothing else does. */
 function nativeQueue(...shares: BackendSharedContent[]) {
   const queue = [...shares];
-  backend.backendTakePendingShare.mockImplementation(async () =>
-    queue[0] ? { ...queue[0], queued: queue.map((entry) => entry.token) } : null);
+  backend.backendTakePendingShare.mockImplementation(async (skip: string[] = []) => {
+    const next = queue.find((entry) => !skip.includes(entry.token));
+    return next ? { ...next, queued: queue.map((entry) => entry.token) } : null;
+  });
   backend.backendAckPendingShare.mockImplementation(async (token: string) => {
     const index = queue.findIndex((entry) => entry.token === token);
     if (index >= 0) queue.splice(index, 1);
@@ -366,8 +368,8 @@ describe('installShareTarget', () => {
 
     composer.markStored(composer.request!.sourceId);
     await installed;
+    await vi.waitFor(() => expect(queue).toHaveLength(0));
     expect(backend.backendAckPendingShare).toHaveBeenCalledOnce();
-    expect(queue).toHaveLength(0);
     expect(composer.instance).toBe(1);
   });
 
@@ -382,9 +384,9 @@ describe('installShareTarget', () => {
     setActivePinia(createPinia());
     const after = setup();
     await after.install();
+    await vi.waitFor(() => expect(queue).toHaveLength(0));
     expect(after.composer.request?.body).toBe('only copy');
     expect(after.composer.instance).toBe(1);
-    expect(queue).toHaveLength(0);
   });
 
   it.each([
@@ -433,18 +435,30 @@ describe('installShareTarget', () => {
   });
 
   it('leaves the acknowledgement of a disposed bootstrap to one operation', async () => {
-    nativeQueue(share({ text: 'only copy' }));
+    const queue = nativeQueue(share({ text: 'only copy' }));
     const { composer, install } = setup(undefined, { stores: false });
-    const first = install();
-    await vi.waitFor(() => expect(composer.isOpen).toBe(true));
+    await install();
     disposeAll();
-    // Released at once, not parked until the composer stores something.
-    await first;
-    const second = install();
-    await new Promise((resolve) => setTimeout(resolve));
+    // The next bootstrap neither offers it again nor starts a second wait.
+    await install();
+    expect(composer.instance).toBe(1);
     composer.markStored(composer.request!.sourceId);
-    await second;
+    await vi.waitFor(() => expect(queue).toHaveLength(0));
     expect(backend.backendAckPendingShare).toHaveBeenCalledOnce();
+  });
+
+  it('serves later shares while one still waits to be stored', async () => {
+    const queue = nativeQueue(share({ text: 'never stored' }), share({ text: 'declined' }));
+    const guard = vi.fn<(next: ComposerRequest) => Promise<ComposerReplaceOutcome>>().mockResolvedValue('kept');
+    const { install } = setup(guard, { stores: false });
+    await install();
+    await vi.waitFor(() => expect(queue.map((entry) => entry.text)).toEqual(['never stored']));
+    expect(guard).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: 'declined' }));
+
+    queue.push(share({ text: 'declined too' }));
+    events.handler!();
+    await vi.waitFor(() => expect(guard).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(queue.map((entry) => entry.text)).toEqual(['never stored']));
   });
 
   it('warns about rejected files, omissions and dropped shares, and acknowledges a share that carried nothing else', async () => {

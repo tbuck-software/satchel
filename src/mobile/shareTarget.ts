@@ -65,7 +65,7 @@ export function rejectedShareMessage(file: BackendSharedContent['rejected'][numb
 export interface ShareTargetDependencies {
   composer: Pick<
     ReturnType<typeof useComposerStore>,
-    'openWithOutcome' | 'whenStored' | 'markStored' | 'isStored' | 'retireSource' | 'isOpen'
+    'openWithOutcome' | 'whenStored' | 'markStored' | 'isStored' | 'retireSource' | 'retryHost' | 'isOpen'
   >;
   /** Runs `task` once the stores are loaded: a cold start must not open the composer on an empty app. */
   afterStartup(task: () => Promise<void>): void;
@@ -85,10 +85,10 @@ const handOffs = new WeakMap<object, Map<string, Promise<boolean>>>();
  *
  * The native queue is the only copy. A share is peeked, opened, stored by the
  * composer, and only then acknowledged: a composer that never mounts leaves it
- * queued for the next launch. A draft that cannot be saved or a question nobody
- * answered leaves it at the head until another share arrives or the composer
- * closes; resume and focus ask again only when the queue holds something new.
- * Nothing waits in the WebView.
+ * queued for the next launch. Shares behind one that waits to be stored are
+ * served meanwhile. A draft that cannot be saved or a question nobody answered
+ * leaves it at the head until another share arrives or the composer closes;
+ * resume and focus ask again only when the queue holds something new.
  */
 export async function installShareTarget(deps: ShareTargetDependencies): Promise<void> {
   const openComposer = (request: ComposerRequest) => new Promise<ComposerOpenOutcome>((resolve) => {
@@ -153,8 +153,10 @@ export async function installShareTarget(deps: ShareTargetDependencies): Promise
     return operation;
   }
 
-  /** Releases a drain that waits on the composer once its bootstrap is gone. */
-  const disposed = new Promise<false>((resolve) => deps.adoptDisposer(() => resolve(false)));
+  let disposed = false;
+  deps.adoptDisposer(() => {
+    disposed = true;
+  });
 
   /** The head the composer last refused, and what was queued then. */
   let held: { token: string; queued: Set<string> } | null = null;
@@ -163,16 +165,18 @@ export async function installShareTarget(deps: ShareTargetDependencies): Promise
 
   async function drain(retryHeld: boolean): Promise<void> {
     for (;;) {
-      const shared = await backendTakePendingShare();
-      if (!shared || (!retryHeld && unchanged(shared))) return;
+      const shared = await backendTakePendingShare([...pending.keys()]);
+      if (disposed || !shared || (!retryHeld && unchanged(shared))) return;
       const awaited = await place(shared);
       if (awaited === false) {
         held = { token: shared.token, queued: new Set(shared.queued) };
         return;
       }
       held = null;
-      // A disposed bootstrap stops here; the ACK itself still happens once.
-      if (!(await Promise.race([handOff(shared.token, awaited), disposed]))) return;
+      const acked = handOff(shared.token, awaited);
+      // Storage may take forever, so it holds up nothing. A refused ACK ends the pass.
+      if (awaited) void acked;
+      else if (!(await acked)) return;
     }
   }
 
@@ -199,8 +203,11 @@ export async function installShareTarget(deps: ShareTargetDependencies): Promise
     return draining;
   }
 
-  const run = (retryHeld: boolean) =>
+  const run = (retryHeld: boolean) => {
+    // A share waiting to be stored may be waiting for a host that failed to load.
+    if (pending.size) deps.composer.retryHost();
     void schedule(retryHeld).catch((error) => console.warn('shared content could not be opened', error));
+  };
   const look = () => run(false);
   const visible = () => {
     if (document.visibilityState === 'visible') look();

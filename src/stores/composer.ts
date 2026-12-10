@@ -205,12 +205,17 @@ export const useComposerStore = defineStore('composer', () => {
     return turn;
   }
 
+  /** Asks a host that failed to load to try again. */
+  function retryHost() {
+    if (request.value && !replaceGuard) hostAsked.value += 1;
+  }
+
   async function openNow(normalized: ComposerRequest): Promise<ComposerOpenOutcome> {
     // The same native item again: no second composer and no "replace?" for it.
     const { sourceId } = normalized;
     if (sourceId && request.value?.sourceId === sourceId) {
       // A host chunk that failed to load is tried again.
-      if (!replaceGuard) hostAsked.value += 1;
+      retryHost();
       return 'opened';
     }
     if (sourceId && isStored(sourceId)) return 'opened';
@@ -307,6 +312,7 @@ export const useComposerStore = defineStore('composer', () => {
     whenStored,
     isStored,
     retireSource,
+    retryHost,
     openNew,
     openEmail,
     openDraft,

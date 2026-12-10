@@ -1219,7 +1219,7 @@ describe('bootstrap entries', () => {
     const sources = {
       share(text: string) {
         let queued = true;
-        vi.mocked(backendTakePendingShare).mockImplementation(async () => (queued ? {
+        vi.mocked(backendTakePendingShare).mockImplementation(async (skip: string[] = []) => (queued && !skip.length ? {
           token: 'held-item', subject: null, text, to: [], cc: [], bcc: [], attachments: [],
           rejected: [], omittedFiles: 0, droppedShares: 0, queued: ['held-item'],
         } : null));
@@ -1282,6 +1282,39 @@ describe('bootstrap entries', () => {
       await vi.waitFor(() => expect(composer.isStored('held-item')).toBe(false));
       expect(composer.instance).toBe(1);
       expect(useConfirm().state.pending).toBeNull();
+    });
+
+    it('reloads a failed host for the share it holds as soon as a later one arrives', async () => {
+      composeForm.persistDraft.mockResolvedValue('saved-draft');
+      const queue = ['first'];
+      vi.mocked(backendTakePendingShare).mockImplementation(async (skip: string[] = []) => {
+        const token = queue.find((entry) => !skip.includes(entry));
+        return token ? {
+          token, subject: null, text: token, to: [], cc: [], bcc: [], attachments: [],
+          rejected: [], omittedFiles: 0, droppedShares: 0, queued: [...queue],
+        } : null;
+      });
+      vi.mocked(backendAckPendingShare).mockImplementation(async (token) => { queue.splice(queue.indexOf(token), 1); });
+      const { pinia, composer } = newApp();
+      const load = vi.fn<() => Promise<typeof ComposerHost>>()
+        .mockRejectedValueOnce(new Error('chunk missing'))
+        .mockResolvedValue(ComposerHost);
+      lazyHost(pinia, load);
+      boot(useAppBootstrap, pinia);
+      await vi.waitFor(() => expect(useToast().state.toasts).not.toHaveLength(0));
+      expect(load).toHaveBeenCalledTimes(1);
+
+      // Only the native event: no focus, nothing else to retry the load.
+      queue.push('second');
+      const shareReady = vi.mocked(listen).mock.calls.find(([name]) => name === 'mobile:share-ready')![1];
+      await shareReady({} as never);
+      await vi.waitFor(() => expect(queue).toEqual(['second']));
+      expect(load).toHaveBeenCalledTimes(2);
+
+      await vi.waitFor(() => expect(useConfirm().state.pending).not.toBeNull());
+      useConfirm().answer(true);
+      await vi.waitFor(() => expect(queue).toEqual([]));
+      expect(composer.request?.body).toBe('second');
     });
 
     it.each(['share', 'reply'] as const)('only retries the ACK of a stored %s after a restart', async (kind) => {

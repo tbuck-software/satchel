@@ -94,6 +94,8 @@ object ShareInbox {
   private val tokenPattern = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
   /** The only source of truth: a share stays here, and on disk, until it is acknowledged. */
   private val queue = ArrayDeque<StagedShare>()
+  /** Peeked and not yet acknowledged: the webview holds these, so nothing removes them. */
+  private val handedOver = mutableSetOf<String>()
   private val restored = AtomicBoolean(false)
   private var listener: (() -> Unit)? = null
 
@@ -106,25 +108,31 @@ object ShareInbox {
       synchronized(this) {
         var dropped = 0
         while (queue.size >= MAX_QUEUED) {
-          deleteStaged(context, queue.removeFirst().token)
+          val oldest = queue.firstOrNull { it.token !in handedOver } ?: break
+          queue.remove(oldest)
+          deleteStaged(context, oldest.token)
           dropped++
         }
-        // Reported with the share that is next in line.
-        queue.firstOrNull()?.let { it.droppedShares += dropped }
         queue.addLast(staged)
+        // Reported with the share that is handed over next.
+        queue.first { it.token !in handedOver }.droppedShares += dropped
       }
       synchronized(this) { listener }?.invoke()
     }
   }
 
-  /** The head share, left in place: only [acknowledge] removes it. */
+  /** The oldest share not in [skip], left in place: only [acknowledge] removes it. */
   @Synchronized
-  fun peek(): StagedShare? = queue.firstOrNull()
+  fun peek(skip: Collection<String> = emptyList()): StagedShare? =
+    queue.firstOrNull { it.token !in skip }?.also { handedOver.add(it.token) }
 
   /** The composer has the content. Unknown or repeated tokens are a no-op. */
   fun acknowledge(context: Context, token: String) {
     if (!tokenPattern.matches(token)) return
-    synchronized(this) { queue.removeAll { it.token == token } }
+    synchronized(this) {
+      queue.removeAll { it.token == token }
+      handedOver.remove(token)
+    }
     deleteStaged(context, token)
   }
 
@@ -167,7 +175,10 @@ object ShareInbox {
   /** Test hook: a new process has not restored yet. */
   internal fun resetForTest() {
     restored.set(false)
-    synchronized(this) { queue.clear() }
+    synchronized(this) {
+      queue.clear()
+      handedOver.clear()
+    }
   }
 
   fun setListener(value: (() -> Unit)?) {
@@ -276,6 +287,7 @@ object ShareInbox {
 
   private fun sweepStale(root: File) {
     val cutoff = System.currentTimeMillis() - STALE_AFTER_MS
-    root.listFiles()?.forEach { if (it.lastModified() < cutoff) it.deleteRecursively() }
+    val held = synchronized(this) { handedOver.toSet() }
+    root.listFiles()?.forEach { if (it.lastModified() < cutoff && it.name !in held) it.deleteRecursively() }
   }
 }
