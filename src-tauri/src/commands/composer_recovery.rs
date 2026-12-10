@@ -56,6 +56,18 @@ fn stage(root: &Path, key: &str, id: &str, bytes: &[u8]) -> io::Result<()> {
     fs::rename(&partial, &target)
 }
 
+/// The ids of `ids` that have no staged file.
+fn missing(root: &Path, key: &str, ids: Vec<String>) -> io::Result<Vec<String>> {
+    let directory = root.join(file_name(key)?);
+    let mut missing = Vec::new();
+    for id in ids {
+        if !fs::metadata(directory.join(file_name(&id)?)).is_ok_and(|file| file.is_file()) {
+            missing.push(id);
+        }
+    }
+    Ok(missing)
+}
+
 fn read(root: &Path, key: &str, id: &str) -> io::Result<Vec<u8>> {
     fs::read(root.join(file_name(key)?).join(file_name(id)?))
 }
@@ -119,6 +131,15 @@ pub async fn stage_recovery_attachment(
 }
 
 #[tauri::command]
+pub async fn missing_recovery_attachments(
+    app: tauri::AppHandle,
+    key: String,
+    ids: Vec<String>,
+) -> CommandResult<Vec<String>> {
+    in_directory(app, move |root| missing(&root, &key, ids)).await
+}
+
+#[tauri::command]
 pub async fn read_recovery_attachment(
     app: tauri::AppHandle,
     key: String,
@@ -163,6 +184,8 @@ mod tests {
         stage(root.path(), "composer-b", "one", b"other").unwrap();
         assert_eq!(read(root.path(), "composer-a", "one").unwrap(), b"report");
         assert!(!root.path().join("composer-a/one.part").exists());
+        let ids = || vec!["one".to_owned(), "two".to_owned()];
+        assert_eq!(missing(root.path(), "composer-a", ids()).unwrap(), ["two"]);
 
         release(root.path(), "composer-a").unwrap();
         release(root.path(), "composer-a").unwrap();

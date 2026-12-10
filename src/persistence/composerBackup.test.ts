@@ -212,4 +212,32 @@ describe('composer backup persistence', () => {
     });
     expect(composerBackupPersistence.findOrphan({}, NOW)).toBeNull();
   });
+
+  it('keeps a copy a composer still holds, however long its text has been unchanged', () => {
+    useStorage();
+    composerBackupPersistence.write(backup({ key: 'composer-old', savedAt: '2026-09-01T10:00:00Z' }));
+    composerBackupPersistence.write(backup({ key: 'composer-new' }));
+
+    expect(composerBackupPersistence.keys()).toEqual(expect.arrayContaining(['composer-old', 'composer-new']));
+    // Closed just now, so it is still on offer.
+    composerBackupPersistence.remove('composer-new');
+    expect(composerBackupPersistence.findOrphan({}, LATER)?.key).toBe('composer-old');
+  });
+
+  it('protects the files of a copy it cannot read, and not those of an expired one', () => {
+    useStorage({ [`${COMPOSER_BACKUP_KEY_PREFIX}composer-newer-format`]: '{"version":9}' });
+    composerBackupPersistence.write(backup({
+      key: 'composer-expired', savedAt: '2026-09-01T10:00:00Z', aliveAt: Date.parse('2026-09-01T10:00:00Z'),
+    }));
+
+    expect(composerBackupPersistence.keys()).toEqual(['composer-newer-format']);
+  });
+
+  it('does not claim to know the copies when storage cannot be listed', () => {
+    const storage = useStorage();
+    composerBackupPersistence.write(backup());
+    storage.key = () => { throw new Error('denied'); };
+
+    expect(composerBackupPersistence.keys()).toBeNull();
+  });
 });

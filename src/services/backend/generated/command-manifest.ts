@@ -2053,6 +2053,26 @@ export default {
                 }
             }
         },
+        "missing_recovery_attachments": {
+            "kind": "object",
+            "fields": {
+                "ids": {
+                    "required": true,
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "key": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "mobile_notification_response_handled": {
             "kind": "object",
             "fields": {

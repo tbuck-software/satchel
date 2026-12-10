@@ -57,6 +57,7 @@ const COMMANDS: &[&str] = &[
     "stage_recovery_attachment",
     "read_recovery_attachment",
     "release_recovery_attachments",
+    "missing_recovery_attachments",
     "sweep_recovery_attachments",
     "abort_oauth_flow",
     "pending_permission_step",

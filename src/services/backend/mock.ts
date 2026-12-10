@@ -130,7 +130,7 @@ const recoveryFilesSlot = createPersistedSlot<Record<string, Record<string, stri
 function updateRecoveryFiles(update: (files: Record<string, Record<string, string>>) => void) {
   const files = persistence.read(recoveryFilesSlot);
   update(files);
-  persistence.write(recoveryFilesSlot, files);
+  if (!persistence.write(recoveryFilesSlot, files)) throw new Error('recovery file not stored');
 }
 function defaultVisibilityPolicy(): BackendAccountVisibilityPolicy {
   return { mode: 'always', weekdays: [1, 2, 3, 4, 5], from: null, to: null, override_date: null, override_visible: null };
@@ -2996,6 +2996,10 @@ const handlers: Record<string, Handler> = {
   stage_recovery_attachment: ({ key, id, contentBase64 }) => updateRecoveryFiles((files) => {
     (files[key as string] ??= {})[id as string] = contentBase64 as string;
   }),
+  missing_recovery_attachments: ({ key, ids }) => {
+    const staged = persistence.read(recoveryFilesSlot)[key as string] ?? {};
+    return (ids as string[]).filter((id) => !(id in staged));
+  },
   read_recovery_attachment: ({ key, id }) => {
     const content = persistence.read(recoveryFilesSlot)[key as string]?.[id as string];
     if (content === undefined) throw new Error('recovery file not found');

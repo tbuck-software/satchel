@@ -8,10 +8,10 @@ import {
   type ComposerBackupContent,
 } from '@/persistence/composerBackup';
 import {
+  backendMissingRecoveryAttachments,
   backendReadRecoveryAttachment,
   backendReleaseRecoveryAttachments,
   backendStageRecoveryAttachment,
-  backendSweepRecoveryAttachments,
 } from '@/services/backend/composer';
 import type { BackendOutgoingAttachment } from '@/types/composer';
 import {
@@ -32,16 +32,6 @@ export interface ComposerLocalBackupOptions {
   debounceMs?: number;
 }
 
-/** Once per window: files whose copy expired or was dropped go. */
-let swept = false;
-
-function sweepStagedFiles() {
-  if (swept) return;
-  swept = true;
-  void backendSweepRecoveryAttachments(composerBackupPersistence.keys())
-    .catch((error) => console.warn('recovery file sweep failed', error));
-}
-
 function reference(attachment: BackendOutgoingAttachment): BackupAttachment {
   return {
     id: attachmentContentId(attachment),
@@ -60,11 +50,11 @@ export function useComposerLocalBackup(options: ComposerLocalBackupOptions) {
   const key = `composer-${crypto.randomUUID()}`;
   let heartbeat: ReturnType<typeof setInterval> | null = null;
   let stored = false;
-  const staged = new Set<string>();
+  /** Whether files may be staged under `key`. */
+  let hasFiles = false;
   /** Stage and release calls in order; resolves to whether the last one worked. */
   let files = Promise.resolve(true);
   const attachments = () => options.attachments?.() ?? [];
-  sweepStagedFiles();
 
   function queue(task: () => Promise<void>) {
     files = files.then(task).then(() => true, (error) => {
@@ -73,20 +63,21 @@ export function useComposerLocalBackup(options: ComposerLocalBackupOptions) {
     });
   }
 
-  /** Makes the staged files match the copy just written; none without `current`. */
+  /** Stages whatever of the copy's files is not on disk; none without `current`. */
   function stage(current: readonly BackendOutgoingAttachment[] | null) {
     queue(async () => {
       if (!current) {
-        if (staged.size === 0) return;
+        if (!hasFiles) return;
         await backendReleaseRecoveryAttachments(key);
-        staged.clear();
+        hasFiles = false;
         return;
       }
-      for (const attachment of current) {
-        const id = attachmentContentId(attachment);
-        if (staged.has(id)) continue;
-        await backendStageRecoveryAttachment(key, id, attachment.content_base64);
-        staged.add(id);
+      if (current.length === 0) return;
+      hasFiles = true;
+      const contents = new Map(current.map((file) => [attachmentContentId(file), file.content_base64]));
+      // Asked every time: a file staged earlier may have been cleaned up since.
+      for (const id of await backendMissingRecoveryAttachments(key, [...contents.keys()])) {
+        await backendStageRecoveryAttachment(key, id, contents.get(id)!);
       }
     });
   }
@@ -133,6 +124,10 @@ export function useComposerLocalBackup(options: ComposerLocalBackupOptions) {
   watch(options.enabled, (enabled) => {
     if (enabled) changes.rebaseline();
   }, { flush: 'sync' });
+  // A file is staged when the composer takes it; typing must not put that off.
+  watch(() => attachmentSignature(attachments()), () => {
+    if (options.enabled.value) writeNow();
+  });
 
   /** Writes a pending change now — the page may not get another chance. */
   function flush() {

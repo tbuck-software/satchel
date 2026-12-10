@@ -13,6 +13,8 @@ const backend = vi.hoisted(() => ({
   backendStageRecoveryAttachment: vi.fn(async (key: string, id: string, content: string) => {
     disk.set(`${key}/${id}`, content);
   }),
+  backendMissingRecoveryAttachments: vi.fn(async (key: string, ids: string[]) =>
+    ids.filter((id) => !disk.has(`${key}/${id}`))),
   backendReadRecoveryAttachment: vi.fn(async (key: string, id: string) => {
     const content = disk.get(`${key}/${id}`);
     if (content === undefined) throw new Error('missing');
@@ -260,4 +262,31 @@ it('takes a file the composer already holds over a staged copy that is gone', as
     await expect(next.backup.readAttachments(orphan()))
       .resolves.toEqual({ restored: [file('report.pdf', 'UmVwb3J0')], missing: [] });
   } finally { next.wrapper.unmount(); }
+});
+
+it('stages a file again when it went missing, before calling the copy complete', async () => {
+  const { wrapper, attachments, backup } = editor();
+  try {
+    attachments.value = [file('report.pdf', 'UmVwb3J0')];
+    await settle();
+    // Another window's sweep, or anything else that cleans the profile.
+    disk.clear();
+
+    await expect(backup.keep()).resolves.toBe(true);
+    expect([...disk.values()]).toEqual(['UmVwb3J0']);
+  } finally { wrapper.unmount(); }
+});
+
+it('stages a file as soon as it is added, while typing goes on', async () => {
+  const { wrapper, content, attachments } = editor();
+  try {
+    attachments.value = [file('report.pdf', 'UmVwb3J0')];
+    for (const body of ['H', 'He', 'Hel']) {
+      content.value.body = body;
+      await nextTick();
+      await vi.advanceTimersByTimeAsync(100);
+    }
+    expect([...disk.values()]).toEqual(['UmVwb3J0']);
+    expect(orphan().attachments).toMatchObject([{ filename: 'report.pdf' }]);
+  } finally { wrapper.unmount(); }
 });

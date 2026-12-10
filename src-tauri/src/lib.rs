@@ -769,6 +769,7 @@ pub fn run() {
             commands::composer_recovery::stage_recovery_attachment,
             commands::composer_recovery::read_recovery_attachment,
             commands::composer_recovery::release_recovery_attachments,
+            commands::composer_recovery::missing_recovery_attachments,
             commands::composer_recovery::sweep_recovery_attachments,
             commands::oauth::abort_oauth_flow,
             commands::oauth::pending_permission_step,

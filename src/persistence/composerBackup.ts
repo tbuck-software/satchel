@@ -176,14 +176,14 @@ function slotFor(key: string) {
   return ownSlot(COMPOSER_BACKUP_KEY_PREFIX + key);
 }
 
+/** Age counts from when a composer last held the copy, not from its last edit. */
 function isRecent(backup: ComposerBackup): boolean {
-  return Date.parse(backup.savedAt) > Date.now() - MAX_AGE_MS;
+  return Math.max(Date.parse(backup.savedAt), backup.aliveAt) > Date.now() - MAX_AGE_MS;
 }
 
 /** Every stored copy, expired ones included. */
 function readStored(): ComposerBackup[] {
-  const own = persistence
-    .keys(COMPOSER_BACKUP_KEY_PREFIX)
+  const own = (persistence.keys(COMPOSER_BACKUP_KEY_PREFIX) ?? [])
     .map((storageKey) => persistence.read(ownSlot(storageKey)))
     .filter((backup): backup is ComposerBackup => backup !== null);
   const keys = new Set(own.map((backup) => backup.key));
@@ -240,9 +240,19 @@ export const composerBackupPersistence = {
     removeStored(key);
   },
 
-  /** Every copy still on offer; their staged files have to stay. */
-  keys(): string[] {
-    return readAll().map((backup) => backup.key);
+  /**
+   * Every copy whose staged files have to stay, unreadable ones included.
+   * `null` when storage cannot be listed.
+   */
+  keys(): string[] | null {
+    const stored = persistence.keys(COMPOSER_BACKUP_KEY_PREFIX);
+    if (stored === null) return null;
+    const expired = new Set(readStored().filter((backup) => !isRecent(backup)).map((backup) => backup.key));
+    const keys = new Set([
+      ...stored.map((storageKey) => storageKey.slice(COMPOSER_BACKUP_KEY_PREFIX.length)),
+      ...persistence.read(legacySlot).map((backup) => backup.key),
+    ]);
+    return [...keys].filter((key) => !expired.has(key));
   },
 
   /**

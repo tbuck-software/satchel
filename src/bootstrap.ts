@@ -817,6 +817,8 @@ export function useAppBootstrap(): void {
         loadOmniSearch(),
         loadPublicSuffixTable(),
       ]);
+      // Once per start, not only when a composer happens to open.
+      void import('@/composables/sweepRecoveryFiles').then((m) => m.sweepRecoveryFiles());
     });
     const recovery = await wizardRecovery;
     if (bootstrapDisposed) return;
