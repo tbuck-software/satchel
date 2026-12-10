@@ -15,6 +15,10 @@ use super::{
 /// treated as failed. At the 15-minute fallback delay this is about six hours.
 pub const MAX_RATE_LIMIT_ROUNDS: u32 = 24;
 
+/// How long an action waits for a locked key before looking again. Unlocking
+/// in the app wakes it at once.
+const KEY_UNAVAILABLE_RETRY_SECS: i64 = 5 * 60;
+
 #[derive(Debug)]
 pub enum Outcome {
     Completed,
@@ -146,6 +150,22 @@ pub async fn settle_action(
         queue.mark_delivery_unknown(pool, &action.id).await?;
         return Ok(Outcome::DeliveryUnknown {
             error: DELIVERY_STATUS_UNKNOWN_ERROR_KEY.into(),
+        });
+    }
+    // Nothing reached the provider, and only the user can help: no attempt used.
+    if failure.is_key_unavailable() {
+        let next_at = Utc::now() + chrono::Duration::seconds(KEY_UNAVAILABLE_RETRY_SECS);
+        queue
+            .mark_failed_retry(pool, &action.id, action.retry_count, next_at, &error)
+            .await?;
+        // An unlock during this attempt looked for the row before it was parked.
+        if queue.unlocks() != action.unlocks_at_claim {
+            queue.retry_held_for_key(pool).await?;
+        }
+        return Ok(Outcome::Retry {
+            retry_count: action.retry_count,
+            next_at,
+            error,
         });
     }
     // A rate limit is the provider asking us to wait, not this action failing,
@@ -686,6 +706,150 @@ mod tests {
             .fetch_optional(pool)
             .await
             .expect("status")
+    }
+
+    /// Does what the app's send does before it submits: loads the account's
+    /// credentials, then delivers.
+    struct Sender {
+        pool: SqlitePool,
+        config: String,
+        delivered: std::sync::atomic::AtomicUsize,
+        /// Set to unlock the key while the next attempt is already failing.
+        unlock_midway: std::sync::Mutex<Option<Arc<SyncQueue>>>,
+    }
+
+    #[async_trait]
+    impl ActionExecutor for Sender {
+        type Permit = ();
+
+        async fn try_acquire(&self, _: &QueuedAction) -> Result<Option<()>, String> {
+            Ok(Some(()))
+        }
+
+        async fn execute(&self, _: &QueuedAction) -> SyncResult<()> {
+            let refreshed = crate::utils::oauth::refresh_account_config(
+                &self.pool,
+                "account",
+                "gmail",
+                &self.config,
+            )
+            .await;
+            let unlock = self.unlock_midway.lock().unwrap().take();
+            if let Some(queue) = unlock {
+                crate::utils::crypto::key_failure::inject(None);
+                queue.wake_held_for_key(&self.pool).await.unwrap();
+            }
+            refreshed?;
+            self.delivered
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+
+        async fn observe(&self, _: &QueuedAction, _: Result<Outcome, String>) {}
+    }
+
+    /// A queued send of a Gmail account whose credentials need the key.
+    async fn queued_send() -> (SqlitePool, Arc<SyncQueue>, QueuedAction, Arc<Sender>) {
+        crate::utils::crypto::seed_master_key_for_tests();
+        let pool = fresh_pool().await;
+        let config = crate::accounts::encrypt_account_config(
+            "account",
+            &serde_json::json!({"oauth": {
+                "client_id": "client", "redirect_uri": "http://127.0.0.1:1",
+                "access_token": "access", "refresh_token": "refresh", "scope": "scope",
+                "expires_at": "2099-01-01T00:00:00Z"
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO accounts (id, display_name, email, provider, config, credentials_ref, created_at, updated_at)
+             VALUES ('account', 'Fixture', 'fixture@example.test', 'gmail', ?, 'encrypted-in-config', '2026-01-01', '2026-01-01')",
+        )
+        .bind(&config)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let queue = Arc::new(SyncQueue::new());
+        let send = QueuedAction::new(
+            "account".into(),
+            super::super::queue::ACTION_SEND_MESSAGE,
+            serde_json::json!({}),
+        );
+        queue.enqueue(&pool, send.clone()).await.unwrap();
+        let sender = Arc::new(Sender {
+            pool: pool.clone(),
+            config,
+            delivered: Default::default(),
+            unlock_midway: Default::default(),
+        });
+        (pool, queue, send, sender)
+    }
+
+    #[tokio::test]
+    async fn a_send_due_while_the_key_is_locked_waits_and_goes_out_once() {
+        use crate::utils::{crypto, keychain_gate};
+        use std::sync::atomic::Ordering;
+
+        let (pool, queue, send, sender) = queued_send().await;
+        let mut worker = QueueWorker::new(pool.clone(), queue.clone(), sender.clone(), 1);
+
+        for locked in [
+            keychain_gate::KEYCHAIN_ACCESS_DENIED,
+            keychain_gate::KEYCHAIN_PROMPT_PENDING,
+            "credential key unavailable: the keyring is locked",
+        ] {
+            crypto::key_failure::inject(Some(locked));
+            sqlx::query("UPDATE sync_queue SET next_retry_at = NULL")
+                .execute(&pool)
+                .await
+                .unwrap();
+            assert_eq!(worker.dispatch_ready().await.unwrap(), 1);
+            worker.wait_for_completion().await;
+            let (status, retries, next, error): (String, u32, Option<String>, String) =
+                sqlx::query_as(
+                    "SELECT status, retry_count, next_retry_at, last_error FROM sync_queue",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!((status.as_str(), retries), ("pending", 0), "{locked}");
+            assert!(next.is_some(), "parked, not spinning: {locked}");
+            // Parked rows are not claimed again until woken or due.
+            assert_eq!(worker.dispatch_ready().await.unwrap(), 0);
+            assert!(
+                keychain_gate::is_key_unavailable(&error),
+                "{locked}: {error}"
+            );
+        }
+
+        crypto::key_failure::inject(None);
+        assert_eq!(queue.wake_held_for_key(&pool).await.unwrap(), 1);
+        assert_eq!(worker.dispatch_ready().await.unwrap(), 1);
+        worker.wait_for_completion().await;
+        assert_eq!(worker.dispatch_ready().await.unwrap(), 0);
+        assert_eq!(sender.delivered.load(Ordering::SeqCst), 1);
+        assert_eq!(status_of(&pool, &send.id).await, None);
+    }
+
+    /// The other order: the unlock looks for parked rows before this one is.
+    #[tokio::test]
+    async fn an_unlock_during_the_attempt_leaves_the_send_due_now() {
+        use crate::utils::{crypto, keychain_gate};
+        use std::sync::atomic::Ordering;
+
+        let (pool, queue, send, sender) = queued_send().await;
+        let mut worker = QueueWorker::new(pool.clone(), queue.clone(), sender.clone(), 1);
+        crypto::key_failure::inject(Some(keychain_gate::KEYCHAIN_PROMPT_PENDING));
+        *sender.unlock_midway.lock().unwrap() = Some(queue.clone());
+
+        assert_eq!(worker.dispatch_ready().await.unwrap(), 1);
+        worker.wait_for_completion().await;
+        assert_eq!(worker.dispatch_ready().await.unwrap(), 1, "left parked");
+        worker.wait_for_completion().await;
+
+        assert_eq!(sender.delivered.load(Ordering::SeqCst), 1);
+        assert_eq!(status_of(&pool, &send.id).await, None);
     }
 
     #[tokio::test]

@@ -15,6 +15,8 @@ pub mod mac_quick_look;
 #[cfg(target_os = "macos")]
 pub mod mac_terminate;
 pub mod redact;
+#[cfg(target_os = "macos")]
+pub mod restore_permission;
 pub mod telemetry;
 
 /// `<AppData>/satchel` — the profile directory holding the database and the

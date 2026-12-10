@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { processListContainsApp, stableInstallProblem, versionTagProblem } from './install-mac-helpers.mjs';
+import {
+  chooseSigningIdentity,
+  codesignArguments,
+  processListContainsApp,
+  stableInstallProblem,
+  versionTagProblem,
+} from './install-mac-helpers.mjs';
 
 describe('processListContainsApp', () => {
   it('recognizes a translocated app without confusing stable, daily, or helper processes', () => {
@@ -52,5 +58,41 @@ describe('stable version tags', () => {
   });
   it('refuses to move an existing release tag', () => {
     expect(versionTagProblem('v0.1.0', 'previous', 'current')).toContain('Bump the release version');
+  });
+});
+
+describe('local code signing', () => {
+  const hash = (/** @type {string} */ digit) => digit.repeat(40);
+  const development = `  1) ${hash('A')} "Apple Development: Example Person (AAAAAAAAAA)"`;
+  const developerId = `  2) ${hash('B')} "Developer ID Application: Example Person (BBBBBBBBBB)"`;
+  const other = `  3) ${hash('C')} "Example Self Signed"`;
+  const listing = [development, developerId, other, '     3 valid identities found'].join('\n');
+
+  it('prefers Developer ID, then Apple Development, over anything unknown', () => {
+    expect(chooseSigningIdentity(listing, undefined).identity?.hash).toBe(hash('B'));
+    expect(chooseSigningIdentity([development, other].join('\n'), undefined).identity?.hash).toBe(hash('A'));
+    expect(chooseSigningIdentity(other, undefined)).toEqual({ identity: null, problem: null });
+    expect(chooseSigningIdentity('     0 valid identities found\n', undefined)).toEqual({ identity: null, problem: null });
+  });
+
+  it('follows the requested identity by name or hash, and ad-hoc on request', () => {
+    expect(chooseSigningIdentity(listing, 'Example Self Signed').identity?.hash).toBe(hash('C'));
+    expect(chooseSigningIdentity(listing, hash('a')).identity?.hash).toBe(hash('A'));
+    expect(chooseSigningIdentity(listing, '-')).toEqual({ identity: null, problem: null });
+  });
+
+  it('refuses a requested identity that is not there instead of signing ad-hoc', () => {
+    const choice = chooseSigningIdentity(listing, 'Developer ID Application: Somebody Else');
+    expect(choice.identity).toBeNull();
+    expect(choice.problem).toContain('SATCHEL_CODESIGN_IDENTITY');
+  });
+
+  it('signs a real identity like a release and ad-hoc as before', () => {
+    expect(codesignArguments({ hash: hash('B') }, '/tmp/App.app', '/repo/Entitlements.plist')).toEqual([
+      '--force', '--deep', '--options', 'runtime', '--entitlements', '/repo/Entitlements.plist',
+      '--timestamp=none', '--sign', hash('B'), '/tmp/App.app',
+    ]);
+    expect(codesignArguments(null, '/tmp/App.app', '/repo/Entitlements.plist'))
+      .toEqual(['--force', '--deep', '--sign', '-', '/tmp/App.app']);
   });
 });

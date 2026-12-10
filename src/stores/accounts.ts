@@ -9,6 +9,7 @@ import {
   type BackendAccountVisibilityStatus,
   backendClearAccountOauthError,
   backendCredentialsStatus,
+  backendUnlockCredentialKey,
   backendResetStoredCredentials,
   backendGetSourceCapabilities,
   backendListAccounts,
@@ -199,7 +200,13 @@ export const useAccountsStore = defineStore('accounts', () => {
    * hold values Satchel did not encrypt. Either way the accounts stay locked,
    * and a log line nobody reads is not how the user should find out.
    */
-  const credentialLock = ref<{ keyUnavailable: boolean; keyLost: boolean; unreadableAccounts: number } | null>(null);
+  const credentialLock = ref<{
+    keyUnavailable: boolean;
+    keyLost: boolean;
+    /** The system's keychain question: not asked yet, or refused. */
+    keychain: 'prompt' | 'denied' | null;
+    unreadableAccounts: number;
+  } | null>(null);
 
   async function loadCredentialLock() {
     if (!backendCommandsAvailable()) return;
@@ -209,6 +216,8 @@ export const useAccountsStore = defineStore('accounts', () => {
         ? {
           keyUnavailable: !status.master_key_present,
           keyLost: status.master_key_lost,
+          keychain: status.keychain_prompt_pending ? 'prompt'
+            : status.keychain_access_denied ? 'denied' : null,
           unreadableAccounts: status.plaintext_accounts,
         }
         : null;
@@ -217,17 +226,31 @@ export const useAccountsStore = defineStore('accounts', () => {
     }
   }
 
+  /** Ask the system for the key now; the banner follows the outcome. */
+  async function unlockCredentialKey() {
+    try {
+      await backendUnlockCredentialKey();
+    } finally {
+      await Promise.all([loadCredentialLock(), loadAccounts()]);
+    }
+  }
+
   /** Clear what a lost key sealed; mail and account ids stay, accounts ask for a new sign-in. */
   async function resetStoredCredentials() {
     await backendResetStoredCredentials();
-    await Promise.all([loadCredentialLock(), load()]);
+    await Promise.all([loadCredentialLock(), loadAccounts()]);
   }
 
   let loadRequestId = 0;
 
   async function load() {
-    const requestId = ++loadRequestId;
     void loadCredentialLock();
+    await loadAccounts();
+  }
+
+  /** `load` without the status read, for callers that await their own. */
+  async function loadAccounts() {
+    const requestId = ++loadRequestId;
     try {
       const [rows] = await Promise.all([backendListAccounts(), refreshVisibility()]);
       const nextCapabilities = await backendGetSourceCapabilities().catch(() => null);
@@ -429,6 +452,7 @@ export const useAccountsStore = defineStore('accounts', () => {
     credentialLock,
     loadCredentialLock,
     resetStoredCredentials,
+    unlockCredentialKey,
     setActiveAccount,
     addAccount,
     load,

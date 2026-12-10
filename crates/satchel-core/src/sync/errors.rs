@@ -44,6 +44,10 @@ pub enum SyncError {
     /// it twice, so this is terminal and waits for the user.
     #[error("{0}")]
     DeliveryUnknown(String),
+    /// The credential key is locked or unreadable for now. The queue parks the
+    /// action without consuming an attempt.
+    #[error("{0}")]
+    KeyUnavailable(String),
     /// Network failures, timeouts, server errors, and unclassified failures.
     #[error("{0}")]
     Transient(String),
@@ -62,7 +66,9 @@ impl SyncError {
 
     pub fn from_message(message: impl Into<String>) -> Self {
         let message = message.into();
-        if is_rate_limit_message(&message) {
+        if crate::utils::keychain_gate::is_key_unavailable(&message) {
+            Self::KeyUnavailable(message)
+        } else if is_rate_limit_message(&message) {
             Self::rate_limited(message, None)
         } else if is_permanent_message(&message) {
             Self::Permanent(message)
@@ -87,7 +93,9 @@ impl SyncError {
             return diagnostic;
         }
         let lower = diagnostic.to_ascii_lowercase();
-        let key = if self.is_rate_limited() {
+        let key = if self.is_key_unavailable() {
+            crate::utils::keychain_gate::CREDENTIAL_KEY_UNAVAILABLE
+        } else if self.is_rate_limited() {
             "backend.errors.queueRateLimited"
         } else if !self.is_permanent() {
             "backend.errors.queueTemporary"
@@ -167,6 +175,19 @@ impl SyncError {
         .any(|marker| lower.contains(marker))
     }
 
+    /// A failure to open or seal stored credentials.
+    pub fn credential_failure(message: String) -> Self {
+        if crate::utils::keychain_gate::is_key_unavailable(&message) {
+            Self::KeyUnavailable(message)
+        } else {
+            Self::Permanent(message)
+        }
+    }
+
+    pub fn is_key_unavailable(&self) -> bool {
+        matches!(self, Self::KeyUnavailable(_))
+    }
+
     pub fn is_rate_limited(&self) -> bool {
         matches!(self, Self::RateLimited { .. })
     }
@@ -193,6 +214,7 @@ impl SyncError {
             Self::Permanent(_)
             | Self::Delivered(_)
             | Self::DeliveryUnknown(_)
+            | Self::KeyUnavailable(_)
             | Self::Transient(_) => None,
         }
     }

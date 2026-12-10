@@ -12,7 +12,6 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { copyProfileMasterKey } from './profile-master-key.mjs';
 import { advanceImportedCutoff, holdImportedSends } from './hold-imported-sends.mjs';
 
 const home = process.env.HOME;
@@ -67,7 +66,6 @@ function backupDailyData() {
 
   const backupDir = join(dailyRoot, 'backups', `pre-import-${timestamp()}`);
   mkdirSync(backupDir, { recursive: true });
-  if (existsSync(dailyDb)) copyProfileMasterKey(dailyRoot, backupDir, { backup: true });
   for (const entry of entries) {
     if (['satchel.db', 'satchel.db-wal', 'satchel.db-shm', 'pgp-master-key-v1', 'crypto'].includes(entry)) continue;
     cpSync(join(dailyRoot, entry), join(backupDir, entry), { recursive: true });
@@ -75,7 +73,7 @@ function backupDailyData() {
   if (existsSync(dailyDb)) {
     run('sqlite3', [dailyDb, `.backup ${sqliteLiteral(join(backupDir, 'satchel.db'))}`]);
   }
-  // Only copy legacy crypto data after preserving the active key separately.
+  // Daily's own key stays in its keychain entry; no key file travels.
   if (existsSync(join(dailyRoot, 'crypto'))) {
     cpSync(join(dailyRoot, 'crypto'), join(backupDir, 'crypto'), {
       recursive: true,
@@ -167,9 +165,7 @@ try {
   process.exit(1);
 }
 
-// Verify the imported key before replacing the database.
 try {
-  copyProfileMasterKey(stableRoot, dailyRoot);
   advanceImportedCutoff(tempDb);
   for (const suffix of ['-wal', '-shm']) rmSync(`${dailyDb}${suffix}`, { force: true });
   renameSync(tempDb, dailyDb);
@@ -177,7 +173,6 @@ try {
   if (previousDailyBackup && existsSync(join(previousDailyBackup, 'satchel.db'))) {
     try {
       copyFileSync(join(previousDailyBackup, 'satchel.db'), tempDb);
-      copyProfileMasterKey(previousDailyBackup, dailyRoot);
       for (const suffix of ['-wal', '-shm']) rmSync(`${dailyDb}${suffix}`, { force: true });
       renameSync(tempDb, dailyDb);
     } catch {
@@ -199,5 +194,6 @@ if (existsSync(join(stableRoot, 'crypto'))) {
 }
 
 console.log(`Imported Stable data into Daily: "${dailyDb}"`);
-console.log('Copied the credential master key for the Daily profile.');
+console.log('No keys were copied: stored sign-ins stay sealed with Stable\'s key. Reset them in Satchel Daily and sign in again,\n'
+  + 'or bring them along with Backup & Export in Satchel and Restore in Satchel Daily instead of this import.');
 console.log('Held imported sends in the Outbox and paused mail merges.');

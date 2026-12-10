@@ -24,11 +24,14 @@ withDefaults(
     title: string;
     detail?: string;
     variant?: 'strip' | 'card';
+    /** Never cut the detail off, for text the actions cannot be taken without. */
+    fullDetail?: boolean;
   }>(),
   {
     tone: 'warning',
     detail: undefined,
     variant: 'strip',
+    fullDetail: false,
   },
 );
 </script>
@@ -47,7 +50,7 @@ withDefaults(
 
     <span class="banner__copy">
       <span class="banner__title">{{ title }}</span>
-      <span v-if="detail" class="banner__detail">{{ detail }}</span>
+      <span v-if="detail" class="banner__detail" :class="{ 'banner__detail--full': fullDetail }">{{ detail }}</span>
       <!-- Supporting material below the line, e.g. a collapsed server response. -->
       <slot />
     </span>
@@ -170,6 +173,12 @@ withDefaults(
   -webkit-line-clamp: 4;
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+.banner .banner__detail.banner__detail--full {
+  display: block;
+  overflow: visible;
+  white-space: normal;
 }
 
 .banner--card .banner__actions {

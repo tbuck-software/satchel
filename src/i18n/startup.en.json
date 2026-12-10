@@ -225,6 +225,8 @@
       "imapUidValidityChanged": "Folder \"{folder}\" changed on the server. Sync the folder before retrying.",
       "imapUidValidityMissing": "Cannot verify folder \"{folder}\". Sync the folder before retrying.",
       "importFileTooLarge": "This file is {megabytes} MB. Satchel reads a file of this kind in one piece and stops at {limit} MB.",
+      "keychainAccessDenied": "macOS did not let Satchel read its key from the keychain. Try again and choose Always Allow.",
+      "keychainPromptPending": "Satchel needs your permission to read its key from the keychain first.",
       "mailActionFailed": "The mail action could not be saved. Please try again.",
       "mailMergeHeld": "Held: mail merge was removed. Discard this message.",
       "mailMoveFinalizing": "The server move is being finalized. Try again shortly.",

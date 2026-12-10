@@ -149,7 +149,8 @@ where
             return Err(reload_required());
         }
         original_provider.get_or_insert_with(|| provider.clone());
-        let config = decrypt_account_config(account_id, &snapshot).map_err(SyncError::Permanent)?;
+        let config =
+            decrypt_account_config(account_id, &snapshot).map_err(SyncError::credential_failure)?;
         let Ok(oauth_provider) = OAuthProvider::parse(&provider) else {
             return Ok(config);
         };
@@ -168,7 +169,7 @@ where
                 return Err(reload_required());
             }
             let current = decrypt_account_config(account_id, &current_snapshot)
-                .map_err(SyncError::Permanent)?;
+                .map_err(SyncError::credential_failure)?;
             // Reading a fresh token is not a successful refresh. In particular,
             // reloading after a reconnect must not clear that authorization's
             // newer error state just because our old HTTP response was discarded.
@@ -203,8 +204,8 @@ where
         if current_provider != provider {
             return Err(reload_required());
         }
-        let current =
-            decrypt_account_config(account_id, &current_snapshot).map_err(SyncError::Permanent)?;
+        let current = decrypt_account_config(account_id, &current_snapshot)
+            .map_err(SyncError::credential_failure)?;
         let updated = match &result {
             Ok(Some(updated))
                 if oauth_block(&config).is_some()
@@ -233,9 +234,8 @@ where
         match &result {
             Ok(_) => {
                 let stored = match &updated {
-                    Some(updated) => {
-                        encrypt_account_config(account_id, updated).map_err(SyncError::Permanent)?
-                    }
+                    Some(updated) => encrypt_account_config(account_id, updated)
+                        .map_err(SyncError::credential_failure)?,
                     None => current_snapshot,
                 };
                 sqlx::query(

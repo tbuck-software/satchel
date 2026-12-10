@@ -48,12 +48,30 @@ as `SATCHEL_GMAIL_DESKTOP_CLIENT_SECRET`. This is public client metadata, as
 [Google documents](https://developers.google.com/identity/protocols/oauth2/#installed).
 Confidential Web application client secrets must never be shipped. Generic
 `SATCHEL_*_CLIENT_SECRET` inputs remain development-only.
-The installer makes a consistent SQLite `.backup` snapshot before replacing the
-app. It also saves the credential master key in a separate Keychain item and
-writes its account name to `master-key.keychain` in the backup directory.
-Restore through Backup & Export uses that item. Automatic snapshots depend on
-this Mac's Keychain; use a passphrase-protected app backup for transfer to
-another machine. Pruning an automatic backup also deletes its Keychain snapshot.
+
+### Installer backups
+
+Before replacing the app, the installers take a `.backup` snapshot with
+`sqlite3`, check it as Restore would (`integrity_check` and the search index) and
+publish it in one rename as `backups/pre-install-<time>-<suffix>`, keeping the
+newest three. They never read, write or delete a keychain entry. A damaged index
+stops the install before anything is published or pruned: the installer asks
+Satchel to repair it, so open the app for a minute and rerun.
+
+The folder holds no key, only `sealed-with-profile-key`. That is enough for its
+one purpose, going back after an update: it is restored on the same Mac into the
+same profile, and an update does not touch that profile's keychain entry, so
+Restore opens the stored sign-ins with the key the profile already has. A copy of
+the key would add nothing there and was a second thing to protect. Restore
+checks every sealed row against that key and stages nothing if one does not open
+it; the installer cannot check this without reading the key. If the profile's
+key is lost, or on another Mac or profile, Restore refuses such a snapshot; the
+database file still holds the mail.
+
+Backups made by older installers also keep a key in a keychain entry named in
+`master-key.keychain`. The installers leave those folders alone; pruning a backup
+folder under Backup & Export removes the entry with it.
+
 For a portable backup, use Settings → Backup & Export: the database and its
 master key must travel together, with the key wrapped in a user passphrase.
 `VACUUM INTO` or `sqlite3 .backup` can produce a database snapshot, but that
@@ -71,20 +89,82 @@ than moving the tag. Override installs are unversioned. Before a release, keep t
 and `src-tauri/tauri.conf.json` aligned, then regenerate the lockfiles. Push the
 release tag explicitly after reviewing the installed build.
 
-`make import-daily-data` snapshots the existing Daily database and key first,
-then copies the Stable master key into Daily's profile-specific Keychain entry
-and verifies the read-back before replacing the database. It accepts legacy
-`pgp-master-key-v1` files, retaining an owner-only file fallback if Keychain is
-unavailable. A missing or unreadable keychain-only key stops the import. The
-scripts pass keys to `security -i` over stdin, capture both output streams, and
-never include key material in process arguments or diagnostic messages.
+`make import-daily-data` snapshots the existing Daily database first, then
+replaces it with a snapshot of Stable's. It copies no key: Stable's stored
+sign-ins cannot be opened by Daily, which offers to reset them so you can sign in
+again. To bring them along, use Settings → Backup & Export in Satchel (with a
+passphrase) and Restore in Satchel Daily instead. After a reset in Daily, the
+snapshot taken before the import no longer restores its own sign-ins.
 
-## Upgrade notes
+## Keychain prompts
 
-macOS asks once for Keychain access when Satchel first reads the migrated key.
-Click "Always Allow". Ad-hoc-signed Daily builds made with `--no-sign` may ask
-again after each new build because the code signature changes. Click "Always
-Allow" again for the new build.
+Satchel keeps one key per profile in the keychain. It encrypts the stored mail
+passwords, sign-ins and private keys. macOS lets the app that created an entry
+read it without asking, and recognises that app by its code signature.
+
+| Build | Signature | macOS asks |
+|---|---|---|
+| Public release | Developer ID, notarized | Not on install or update: bundle identifier and Team ID stay the same |
+| Local install with a stable identity | Apple Development or Developer ID | Once, for an entry an earlier ad-hoc build created |
+| Ad-hoc (local install without an identity, private release build) | Changes with every build | After every install or update |
+
+A new profile creates its own entry and reads no other installation's. The
+shared entry `pgp-master-key-v1`, written by old single-profile versions, is
+read only when the profile's database holds secrets that its own key does not
+open. Moving between builds signed by different identities asks once.
+
+Every keychain call is silent first, and all of them take turns. If macOS would
+have to ask, a banner says why; **Continue** lets the request that asked (that
+entry, to read, write or delete it) ask once. A refusal leaves the sign-ins
+locked and is not repeated until **Try again**. If the system's question cannot
+be switched off, the entry is not touched. A staged restore is applied before
+any window exists, so it explains in a native dialog; **Cancel** keeps the staged
+backup and its key.
+
+### Acceptance test for the keychain questions
+
+Unit tests cannot show what macOS draws. Run this by hand before a release that
+changes `utils::keychain_gate` or how the key is loaded. Use an isolated Mac or
+VM with a throwaway user account, never a machine that holds real Satchel data.
+
+1. Make a disposable keychain the only one in use:
+   `security create-keychain -p fixture fixture.keychain`,
+   `security default-keychain -s fixture.keychain`,
+   `security list-keychains -d user -s fixture.keychain`.
+2. Build two fixtures from the same commit and sign them differently (for
+   example two Apple Development identities, or one identity and ad-hoc).
+3. **Silent read.** Install fixture A, add a test account, quit, start again. No
+   macOS question and no banner.
+4. Queue a message with a delayed send, quit, and replace A with fixture B.
+   Start B. No macOS question, also with **Start minimized**; the banner explains;
+   the message stays queued and is not marked failed.
+5. **Continue**, then **Deny**. Exactly one question. The banner reports the
+   refusal, and nothing asks again for ten minutes of syncing.
+6. **Try again**, then **Allow**. One question; the sign-ins load and the queued
+   message goes out once.
+7. **Concurrent access.** Start B afresh, click **Continue**, and while the
+   question is open start a sync and a backup. No second question appears before
+   the first is answered, and none without an explanation.
+8. **Staged restore.** In fixture A stage a restore from a backup, quit, and
+   start fixture B. A Satchel dialog explains before any macOS question;
+   **Cancel** starts with the old data and keeps the restore pending, and the
+   next start asks again. With **Start minimized** and a login start, nothing is
+   asked until the window is opened.
+9. Delete the account's keychain: `security delete-keychain fixture.keychain`.
+
+### Signing local installs
+
+`scripts/install-mac.mjs` (`install:mac`, `install:daily:mac`) signs with the
+first valid "Developer ID Application" identity, else the first "Apple
+Development" one, with the hardened runtime and `src-tauri/Entitlements.plist`.
+Without either it signs ad-hoc and says so. Set `SATCHEL_CODESIGN_IDENTITY` to
+a name or hash from `security find-identity -v -p codesigning` to pick another,
+or to `-` for ad-hoc.
+
+To get an identity without a paid membership: Xcode → Settings → Accounts → add
+your Apple ID → Manage Certificates → **+** → *Apple Development*. The first
+signing may ask for access to its private key; choose **Always Allow**. Apple
+Development certificates expire after a year, and a new one asks once more.
 
 The active desktop key lives under service `satchel`, account
 `pgp-master-key-v1:<sha256 of the profile directory's native path bytes>`.
@@ -277,8 +357,8 @@ key. It has no npm dependency or access token of its own.
 
 The installer downloads a prebuilt app, verifies its Tauri/minisign signature
 against the public key in the checkout, checks the bundle identifier and code
-signature, asks the running app to quit, creates a consistent SQLite/keychain
-backup, and replaces the app atomically. An unsuccessful draft save prevents
+signature, asks the running app to quit, takes a verified database backup (see
+"Installer backups"), and replaces the app atomically. An unsuccessful draft save prevents
 quit and stops installation. The app's signing identity is preserved.
 
 While the repository is private, `gh auth login` supplies access to release

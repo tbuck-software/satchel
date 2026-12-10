@@ -57,6 +57,9 @@ export type UiStrings = {
     draft_quit_wait: string;
     draft_quit_anyway: string;
     draft_quit_cancel: string;
+    keychain_restore_title: string;
+    keychain_restore_message: string;
+    keychain_restore_continue: string;
     oauth_invalid_title: string;
     oauth_invalid_callback: string;
     oauth_invalid_state: string;

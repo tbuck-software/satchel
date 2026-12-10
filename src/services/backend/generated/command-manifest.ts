@@ -3796,6 +3796,10 @@ export default {
                 }
             }
         },
+        "unlock_credential_key": {
+            "kind": "object",
+            "fields": {}
+        },
         "unlock_pgp_keys": {
             "kind": "object",
             "fields": {
@@ -7338,6 +7342,24 @@ export default {
                     }
                 },
                 "follow_system_locale": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "keychain_restore_continue": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "keychain_restore_message": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "keychain_restore_title": {
                     "required": false,
                     "shape": {
                         "kind": "value"

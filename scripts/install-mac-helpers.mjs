@@ -38,3 +38,54 @@ export function versionTagProblem(tag, existingRevision, revision) {
     ? `${tag} already identifies another commit. Bump the release version before installing; release tags are immutable.`
     : null;
 }
+
+/** Certificate kinds whose designated requirement survives a rebuild, best first. */
+const STABLE_IDENTITY_KINDS = ['Developer ID Application:', 'Apple Development:'];
+
+/**
+ * The identities in `security find-identity -v -p codesigning` output.
+ * @param {string} output
+ */
+export function codesigningIdentities(output) {
+  return output.split('\n').flatMap((line) => {
+    const match = /^\s*\d+\)\s+([0-9A-F]{40})\s+"(.+)"\s*$/.exec(line);
+    return match ? [{ hash: match[1] ?? '', name: match[2] ?? '' }] : [];
+  });
+}
+
+/**
+ * What to sign a local install with. `requested` (SATCHEL_CODESIGN_IDENTITY) is
+ * a name or hash, or "-" to ask for ad-hoc.
+ * @param {string} output
+ * @param {string | undefined} requested
+ * @returns {{ identity: { hash: string, name: string } | null, problem: string | null }}
+ */
+export function chooseSigningIdentity(output, requested) {
+  const wanted = requested?.trim();
+  if (wanted === '-') return { identity: null, problem: null };
+  const identities = codesigningIdentities(output);
+  if (wanted) {
+    const identity = identities.find((entry) => entry.hash === wanted.toUpperCase() || entry.name === wanted);
+    return identity
+      ? { identity, problem: null }
+      : { identity: null, problem: 'SATCHEL_CODESIGN_IDENTITY matches no valid code signing identity. See `security find-identity -v -p codesigning`.' };
+  }
+  const identity = STABLE_IDENTITY_KINDS
+    .map((kind) => identities.find((entry) => entry.name.startsWith(kind)))
+    .find((entry) => entry !== undefined);
+  return { identity: identity ?? null, problem: null };
+}
+
+/**
+ * `codesign` arguments for the staged bundle. A real identity gets the hardened
+ * runtime and entitlements of a release; a local install is not notarized, so
+ * it needs no timestamp server.
+ * @param {{ hash: string } | null} identity
+ * @param {string} appPath
+ * @param {string} entitlements
+ */
+export function codesignArguments(identity, appPath, entitlements) {
+  return identity
+    ? ['--force', '--deep', '--options', 'runtime', '--entitlements', entitlements, '--timestamp=none', '--sign', identity.hash, appPath]
+    : ['--force', '--deep', '--sign', '-', appPath];
+}

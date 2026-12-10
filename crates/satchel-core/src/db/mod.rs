@@ -69,6 +69,7 @@ pub mod unread_repair;
 pub mod vacation;
 pub mod webhooks;
 
+use crate::backup::StagedRestore;
 use std::{path::PathBuf, time::Duration};
 
 use crate::utils::crypto::LiveKey;
@@ -145,6 +146,7 @@ pub async fn apply_pending_restore(profile_dir: &std::path::Path) -> Result<bool
     if !crate::backup::restore_staged(profile_dir) {
         return Ok(false);
     }
+    // Silent: an entry macOS would ask about leaves the staging for later.
     let live = LiveKey::from_load(crate::utils::crypto::load_or_create_master_key(profile_dir));
     apply_pending_restore_with(profile_dir, live, &crate::utils::crypto::OsKeyEntries).await
 }
@@ -172,17 +174,24 @@ pub(crate) async fn apply_pending_restore_with(
 static HELD_OPEN_LOCKS: std::sync::Mutex<Vec<profile_lock::DatabaseOpenLock>> =
     std::sync::Mutex::new(Vec::new());
 
-/// Open the profile database at `db_path`, applying a staged restore first.
+/// Open the profile database at `db_path`, applying a staged restore first
+/// unless it is deferred.
 ///
 /// The caller resolves the path: on the desktop and on mobile that is the
 /// Tauri app-data directory, and only the app crate knows how to ask for it.
-pub async fn connect(db_path: impl Into<PathBuf>) -> Result<SqlitePool, String> {
+pub async fn connect(
+    db_path: impl Into<PathBuf>,
+    staged: StagedRestore,
+) -> Result<SqlitePool, String> {
     let mut db_path = db_path.into();
     let mut restored = false;
 
     if let Some(parent) = db_path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
-        restored = apply_pending_restore(parent).await?;
+        // A swap already under way is finished or rolled back either way.
+        if staged == StagedRestore::Apply || crate::backup::recovery_in_progress(parent) {
+            restored = apply_pending_restore(parent).await?;
+        }
         let profile = parent.to_path_buf();
         tokio::task::spawn_blocking(move || {
             crate::backup::prune_replaced_profiles(
@@ -251,8 +260,16 @@ pub struct DatabasePools {
 }
 
 pub async fn connect_pools(path: impl Into<PathBuf>) -> Result<DatabasePools, String> {
+    connect_pools_with(path, StagedRestore::Apply).await
+}
+
+/// [`connect_pools`] with the startup's decision about a staged restore.
+pub async fn connect_pools_with(
+    path: impl Into<PathBuf>,
+    staged: StagedRestore,
+) -> Result<DatabasePools, String> {
     let path = path.into();
-    let write = connect(&path).await?;
+    let write = connect(&path, staged).await?;
     let read = SqlitePoolOptions::new()
         .max_connections(5)
         .connect_with(

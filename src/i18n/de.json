@@ -418,6 +418,8 @@
       "importCancelled": "Der Import wurde abgebrochen. Es wurde nichts geschrieben.",
       "importFileTooLarge": "Diese Datei ist {megabytes} MB groß. Satchel liest eine Datei dieser Art am Stück und hört bei {limit} MB auf.",
       "inlineBackfillAlreadyRunning": "Der Abgleich der Inline-Bilder läuft bereits.",
+      "keychainAccessDenied": "macOS hat Satchel den Schlüssel im Schlüsselbund nicht lesen lassen. Versuche es erneut und wähle „Immer erlauben“.",
+      "keychainPromptPending": "Satchel braucht zuerst deine Erlaubnis, seinen Schlüssel aus dem Schlüsselbund zu lesen.",
       "logsFolderUnavailable": "Der Log-Ordner konnte nicht geöffnet werden.",
       "mailActionFailed": "Die Mail-Aktion konnte nicht gespeichert werden. Bitte erneut versuchen.",
       "mailMergeHeld": "Angehalten: Serienmail wurde entfernt. Verwirf diese Nachricht.",
@@ -2366,6 +2368,11 @@
       "message": "Änderungen und Anhänge können verloren gehen.",
       "wait": "Weiter warten"
     },
+    "keychainRestore": {
+      "continue": "Fortfahren",
+      "message": "Satchel muss dafür seinen Schlüssel aus dem Schlüsselbund lesen; macOS fragt dabei nach deinem Passwort. Bei Abbrechen bleiben deine jetzigen Daten, und Satchel fragt beim nächsten Start wieder.",
+      "title": "Wiederherstellung abschließen"
+    },
     "notifications": {
       "actionFailedMessage": "{action} wurde lokal gespeichert. Der Serverabgleich wird weiter versucht.",
       "actionFailedTitle": "Aktion konnte nicht ausgeführt werden",
@@ -2902,10 +2909,15 @@
       "checkOrRenew": "Anmeldung prüfen oder erneuern",
       "connected": "verbunden",
       "credentialLock": {
-        "keyDetail": "Satchel kann gespeicherte Anmeldungen nicht entsperren, deshalb bleiben die Mailkonten gesperrt. Schlüsselbund entsperren und Satchel neu starten. Fehlt sein Eintrag, etwa nach einem Umzug des Profils, aus einer Sicherung mit dem Master-Key wiederherstellen.",
+        "deniedDetail": "Deine Anmeldungen bleiben erhalten, aber gesperrt. Versuche es erneut und wähle „Immer erlauben“.",
+        "deniedTitle": "Zugriff auf den Schlüsselbund nicht erlaubt",
+        "keyDetail": "Satchel kann gespeicherte Anmeldungen nicht entsperren, deshalb bleiben die Mailkonten gesperrt. Schlüsselbund entsperren und erneut versuchen. Fehlt sein Eintrag, etwa nach einem Umzug des Profils, aus einer Sicherung mit dem Master-Key wiederherstellen.",
         "keyTitle": "Der Schlüsselbund des Systems ist nicht erreichbar",
         "lostDetail": "Der Schlüsselbund des Systems hat den Schlüssel nicht mehr, der die Passwörter und Schlüssel dieses Profils schützt, und Satchel legt von sich aus keinen neuen an. Stelle den Schlüsselbund-Eintrag wieder her, wenn du kannst, oder eine Sicherung mit Master-Key (Backup & Export). Hast du beides nicht, setze die gespeicherten Zugangsdaten zurück: Deine Mails bleiben, die Anmeldungen gehen verloren.",
         "lostTitle": "Der Schlüssel für gespeicherte Anmeldungen fehlt",
+        "promptAction": "Weiter",
+        "promptDetail": "Im Schlüsselbund liegt der Schlüssel zu deinen gespeicherten Anmeldungen. Wähle „Immer erlauben“, wenn macOS fragt, damit es nicht wieder fragt.",
+        "promptTitle": "macOS fragt gleich nach deinem Schlüsselbund-Passwort",
         "reset": "Gespeicherte Zugangsdaten zurücksetzen …",
         "resetConfirm": "Zugangsdaten zurücksetzen",
         "resetConfirmBody": "Satchel legt einen neuen Schlüssel an. Deine Mails, Ordner und Konten bleiben erhalten, aber diese Daten sind nicht mehr lesbar und werden entfernt:",
@@ -2919,6 +2931,7 @@
         "resetLostOther": "Sonstiges",
         "resetLostOtherWhat": "API-Schlüssel für Übersetzung, Push-Kopplungen und offene Anmeldungen",
         "resetLostRecovery": "Danach fragt jedes Konto nach einer neuen Anmeldung; bei IMAP oder POP3 fügst du das Postfach mit derselben Adresse erneut hinzu, damit die Mails wieder zugeordnet werden.",
+        "retry": "Erneut versuchen",
         "unreadableDetail": "Die gespeicherte Anmeldung stammt nicht von Satchel und wird nicht verwendet. Konto entfernen und neu hinzufügen.",
         "unreadableTitle": "{count} Konto ist gesperrt | {count} Konten sind gesperrt"
       },
@@ -3179,6 +3192,8 @@
       "keyPassphraseHint": "Der Sicherungsordner enthält den Schlüssel zu allen gespeicherten Passwörtern, OAuth-Tokens und privaten PGP- und S/MIME-Schlüsseln. Mit einer Passphrase wird der Schlüssel umschlossen und der Ordner ohne sie wertlos.",
       "keyPassphrasePlaceholder": "Leer lassen, um den Schlüssel ungeschützt zu exportieren",
       "mailboxLabel": "Postfach",
+      "masterKeyAwaitingPermission": "wartet auf Freigabe",
+      "masterKeyLocked": "gesperrt",
       "masterKeyMissing": "fehlt",
       "masterKeyPresent": "vorhanden",
       "mboxExtension": ".mbox",

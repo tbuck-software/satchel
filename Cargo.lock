@@ -6467,6 +6467,7 @@ dependencies = [
  "rustls-platform-verifier",
  "satchel-core",
  "scraper",
+ "security-framework 2.11.1",
  "security-framework 3.7.0",
  "security-framework-sys",
  "serde",

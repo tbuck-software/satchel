@@ -32,6 +32,7 @@ import {
 } from '@/services/backend';
 import { discardCertificateSetup, isStaleRefusal, trustRejectedCertificate } from '@/composables/useCertificatePin';
 import AppButton from '@/components/ui/AppButton.vue';
+import AccountReauthBanner from '@/components/settings/AccountReauthBanner.vue';
 import { useFocusTrap } from '@/composables/useFocusTrap';
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue';
 import { openOAuthAuthorizationUrl } from '@/utils/mobileOAuth';
@@ -1004,6 +1005,8 @@ function finish() {
 
         <section class="wizard-content">
           <div class="progress-track"><div class="progress-fill" :style="{ width: `${progressPercent}%` }" /></div>
+          <!-- The setup covers the sidebar, and without the key no sign-in can be saved. -->
+          <AccountReauthBanner v-if="accounts.credentialLock?.keychain" class="setup-keychain" variant="card" />
 
           <Transition name="step" mode="out-in" @after-enter="focusStep">
             <div v-if="step === 1 && receiving" key="transfer" class="panel">
@@ -1342,6 +1345,7 @@ function finish() {
 .privacy-note svg { flex: 0 0 auto; margin-top: 1px; color: var(--accent-green); }
 
 .wizard-content { position: relative; display: grid; min-width: 0; padding: 68px 74px 54px; }
+.wizard-content:has(.setup-keychain) { grid-template-rows: auto minmax(0, 1fr); row-gap: var(--space-md); }
 .progress-track { position: absolute; top: 0; left: 0; right: 0; height: 2px; background: var(--border-color-muted); }
 .progress-fill { height: 100%; border-radius: var(--radius-full); background: linear-gradient(90deg, var(--accent-primary), var(--accent-cyan)); transition: width var(--duration-slow) var(--ease-out); }
 .panel { align-self: center; width: 100%; max-width: 570px; margin: auto; }

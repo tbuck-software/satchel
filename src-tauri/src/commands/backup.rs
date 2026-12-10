@@ -1630,6 +1630,10 @@ pub struct CredentialsStatus {
     pub master_key_present: bool,
     /// The key is gone, not merely unreachable: only a reset or a backup recovers.
     pub master_key_lost: bool,
+    /// The system would ask before the key can be read; explain, then unlock.
+    pub keychain_prompt_pending: bool,
+    /// That question was denied or cancelled.
+    pub keychain_access_denied: bool,
     pub database_bytes: u64,
     /// A restore is staged and takes effect on the next start.
     pub restore_pending: bool,
@@ -1692,8 +1696,16 @@ pub async fn create_backup(
     }
     let profile = profile_dir(&app)?;
     let export_keys = |dest: &Path| copy_master_keys(&profile, dest, passphrase.as_deref());
+    // The export below reads the cached key; a keychain question comes up here.
+    let key_dir = profile.clone();
+    let key = tokio::task::spawn_blocking(move || {
+        crate::utils::crypto::load_or_create_master_key(&key_dir).map(|_| ())
+    })
+    .await
+    .map_err(|error| error.to_string())?;
     if document == Some(true) {
-        let destination = state.write_grants.take_export(&app, &target_dir)?;
+        let destination =
+            claim_after_key(key, || state.write_grants.take_export(&app, &target_dir))?;
         let temporary = super::document_io::temporary_directory(&app)?;
         let mut entry = create_backup_in(
             pool.inner(),
@@ -1711,11 +1723,38 @@ pub async fn create_backup(
         entry.path = target_dir;
         return Ok(entry);
     }
-    let root = state.write_grants.take(Path::new(&target_dir))?;
+    create_directory_backup(
+        pool.inner(),
+        &state.write_grants,
+        &target_dir,
+        key,
+        export_keys,
+    )
+    .await
+}
+
+/// Spends the one-use destination grant only once the key could be read, so
+/// the retry after a keychain question still has it.
+fn claim_after_key<T>(
+    key: Result<(), String>,
+    claim: impl FnOnce() -> CommandResult<T>,
+) -> CommandResult<T> {
+    key?;
+    claim()
+}
+
+async fn create_directory_backup(
+    pool: &SqlitePool,
+    grants: &super::write_grants::WriteGrants,
+    target_dir: &str,
+    key: Result<(), String>,
+    export_keys: impl FnOnce(&Path) -> Result<usize, String>,
+) -> CommandResult<BackupEntry> {
+    let root = claim_after_key(key, || grants.take(Path::new(target_dir)))?;
     if !root.is_dir() {
         return Err(format!("{target_dir} is not a directory").into());
     }
-    create_backup_in(pool.inner(), &root, chrono::Utc::now(), export_keys)
+    create_backup_in(pool, &root, chrono::Utc::now(), export_keys)
         .await
         .map_err(Into::into)
 }
@@ -2026,9 +2065,11 @@ const ADOPT_PLAIN_KEY_REQUIRED: &str = "backend.errors.restoreAdoptPlainKeyRequi
 
 fn live_profile_key(app: &tauri::AppHandle) -> CommandResult<LiveKey> {
     let profile = profile_dir(app)?;
-    Ok(LiveKey::from_load(
-        crate::utils::crypto::load_or_create_master_key(&profile),
-    ))
+    match crate::utils::crypto::load_or_create_master_key(&profile) {
+        // The window explains and asks again; a restore without the key would only fail.
+        Err(error) if crate::utils::crypto::is_keychain_access_error(&error) => Err(error.into()),
+        loaded => Ok(LiveKey::from_load(loaded)),
+    }
 }
 
 /// Re-seals under the live key, or hands a locked profile the backup's key
@@ -2155,8 +2196,7 @@ pub async fn credentials_status(
     // The loader refuses a key that does not open this database, so "present" is
     // also "the right one".
     let key = crate::utils::crypto::load_or_create_master_key(&profile);
-    let master_key_present = key.is_ok();
-    let master_key_lost = key.is_err_and(|error| error == master_key_guard::CREDENTIAL_KEY_MISSING);
+    let failed_with = |expected: &str| key.as_ref().is_err_and(|error| error == expected);
     let database_bytes = std::fs::metadata(profile.join("satchel.db"))
         .map(|meta| meta.len())
         .unwrap_or(0);
@@ -2165,11 +2205,48 @@ pub async fn credentials_status(
         total_accounts,
         encrypted_accounts,
         plaintext_accounts: (total_accounts - encrypted_accounts).max(0),
-        master_key_present,
-        master_key_lost,
+        master_key_present: key.is_ok(),
+        master_key_lost: failed_with(master_key_guard::CREDENTIAL_KEY_MISSING),
+        keychain_prompt_pending: failed_with(crate::utils::crypto::KEYCHAIN_PROMPT_PENDING),
+        keychain_access_denied: failed_with(crate::utils::crypto::KEYCHAIN_ACCESS_DENIED),
         database_bytes,
         restore_pending: satchel_core::backup::restore_pending(&profile),
     })
+}
+
+/// The user has read why the system will ask for keychain access, or wants to
+/// try again after refusing: ask now. A lost key is not an error here, the
+/// status reports it.
+#[tauri::command]
+pub async fn unlock_credential_key(
+    app: tauri::AppHandle,
+    pool: tauri::State<'_, SqlitePool>,
+    state: tauri::State<'_, crate::AppState>,
+) -> CommandResult<()> {
+    let profile = profile_dir(&app)?;
+    let unlocked =
+        tokio::task::spawn_blocking(move || crate::utils::crypto::unlock_master_key(&profile))
+            .await
+            .map_err(|err| err.to_string())?;
+    match unlocked {
+        Ok(()) => {
+            // The startup check could not run without the key.
+            if let Err(error) = crate::utils::crypto::verify_master_key_against(pool.inner()).await
+            {
+                tracing::warn!(%error, "credential key check skipped");
+            }
+            if let Err(error) = state.queue.wake_held_for_key(pool.inner()).await {
+                tracing::warn!(%error, "could not wake the actions waiting for the key");
+            }
+            Ok(())
+        }
+        Err(error) if error == master_key_guard::CREDENTIAL_KEY_MISSING => Ok(()),
+        Err(error) if crate::utils::crypto::is_keychain_access_error(&error) => Err(error.into()),
+        Err(error) => {
+            tracing::warn!(%error, "credential key still unavailable");
+            Err("backend.errors.credentialKeyUnavailable".to_string().into())
+        }
+    }
 }
 
 /// Counts of what a reset cleared, for the confirmation toast.
@@ -3721,6 +3798,39 @@ mod tests {
         )
         .map_err(|e| e.to_string())?;
         Ok(1)
+    }
+
+    #[tokio::test]
+    async fn a_keychain_question_leaves_the_chosen_destination_for_the_retry() {
+        use crate::commands::write_grants::WriteGrants;
+        let (_profile, pool) = backup_source_pool().await;
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().to_string_lossy().into_owned();
+        let document = root
+            .path()
+            .join("backup.tar")
+            .to_string_lossy()
+            .into_owned();
+        let grants = WriteGrants::default();
+        grants.grant(root.path());
+        grants.grant(Path::new(&document));
+        let pending = || Err("backend.errors.keychainPromptPending".to_string());
+
+        let refused = create_directory_backup(&pool, &grants, &folder, pending(), |_| {
+            panic!("nothing is exported without the key")
+        })
+        .await
+        .unwrap_err();
+        assert!(serde_json::to_string(&refused)
+            .unwrap()
+            .contains("keychainPromptPending"));
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+        create_directory_backup(&pool, &grants, &folder, Ok(()), synthetic_key_export)
+            .await
+            .unwrap();
+
+        assert!(claim_after_key(pending(), || grants.take_local_export(&document)).is_err());
+        assert!(claim_after_key(Ok(()), || grants.take_local_export(&document)).is_ok());
     }
 
     #[tokio::test]
