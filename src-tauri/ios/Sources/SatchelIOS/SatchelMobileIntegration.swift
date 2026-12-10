@@ -448,6 +448,6 @@ public func satchel_mobile_frontend_ready(_ listenerId: UInt32, _ ready: Bool) -
 }
 
 @_cdecl("satchel_mobile_response_handled")
-public func satchel_mobile_response_handled(_ responseId: UnsafePointer<CChar>) {
+public func satchel_mobile_response_handled(_ responseId: UnsafePointer<CChar>) -> Bool {
     routeGate.acknowledge(String(cString: responseId))
 }

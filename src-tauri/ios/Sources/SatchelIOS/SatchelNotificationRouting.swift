@@ -1,4 +1,7 @@
 import Foundation
+#if os(iOS)
+import UIKit
+#endif
 
 /// Identifies notifications owned by the native mail reconciler. The original
 /// notification plugin used numeric identifiers and never wrote this metadata.
@@ -141,7 +144,9 @@ enum SatchelNotificationResponse {
 /// and activated afterwards. Replacing or disposing it stops delivery; every
 /// unacknowledged response is replayed in native order to the next active lease.
 /// A typed reply is also kept in `store` until acknowledged, because nothing
-/// else holds it; the OS completion closures do not survive the process.
+/// else holds it; the OS completion closures do not survive the process. A
+/// refused read or write is reported and tried again, and an acknowledgement is
+/// confirmed only once the reply is out of the store.
 final class SatchelRouteGate {
     /// App-private, never the App Group: it holds the user's own reply text.
     static var replyStore: URL? {
@@ -155,6 +160,8 @@ final class SatchelRouteGate {
         let route: [String: Any]
         let completion: () -> Void
         var deliveredTo: UInt32 = 0
+        var stored = false
+        var hasInput: Bool { route["inputValue"] != nil }
     }
 
     private let lock = NSLock()
@@ -163,42 +170,105 @@ final class SatchelRouteGate {
     private var responses: [Response] = []
     private var draining = false
     private let store: URL?
+    private let report: (String) -> Void
     private let emit: ([String: Any]) -> Void
+    /// The store may hold replies not read yet, so nothing writes over it.
+    private var unread: Bool
 
-    init(store: URL? = nil, emit: @escaping ([String: Any]) -> Void) {
+    init(
+        store: URL? = nil,
+        report: @escaping (String) -> Void = { NSLog("%@", $0) },
+        emit: @escaping ([String: Any]) -> Void
+    ) {
         self.store = store
+        self.report = report
         self.emit = emit
-        responses = Self.stored(at: store)
-    }
-
-    private static func stored(at url: URL?) -> [Response] {
-        guard let url, let data = try? Data(contentsOf: url),
-              let entries = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
-        return entries.compactMap { entry in
-            guard let id = entry["id"] as? String, let route = entry["route"] as? [String: Any] else { return nil }
-            return Response(id: id, route: route, completion: {})
+        unread = store != nil
+        load()
+        #if os(iOS)
+        // A locked device refuses the file; leaving the app is the last chance before a kill.
+        if store != nil {
+            for name in [UIApplication.protectedDataDidBecomeAvailableNotification, UIApplication.didEnterBackgroundNotification] {
+                NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    self?.retryStorage()
+                }
+            }
         }
+        #endif
     }
 
-    /// Called with the lock held. A failed write leaves the replies in memory only.
-    private func persist() {
-        guard var url = store else { return }
-        let entries: [[String: Any]] = responses
-            .filter { $0.route["inputValue"] != nil }
-            .map { ["id": $0.id, "route": $0.route] }
-        guard !entries.isEmpty else {
-            try? FileManager.default.removeItem(at: url)
+    /// Called with the lock held, or from `init`.
+    private func load() {
+        guard unread, let store else { return }
+        let data: Data
+        do {
+            data = try Data(contentsOf: store)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            unread = false
+            return
+        } catch {
+            report("notification replies cannot be read: \(error.localizedDescription)")
             return
         }
-        var options: Data.WritingOptions = [.atomic]
-        #if os(iOS)
-        options.insert(.completeFileProtectionUntilFirstUserAuthentication)
-        #endif
-        guard let data = try? JSONSerialization.data(withJSONObject: entries),
-              (try? data.write(to: url, options: options)) != nil else { return }
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try? url.setResourceValues(values)
+        guard let entries = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else {
+            do {
+                try FileManager.default.moveItem(
+                    at: store, to: store.appendingPathExtension("unreadable-\(UUID().uuidString)"))
+                unread = false
+                report("notification replies were not readable and have been set aside")
+            } catch {
+                report("notification replies cannot be set aside: \(error.localizedDescription)")
+            }
+            return
+        }
+        unread = false
+        responses.insert(contentsOf: entries.compactMap { entry in
+            guard let id = entry["id"] as? String, let route = entry["route"] as? [String: Any] else { return nil }
+            return Response(id: id, route: route, completion: {}, stored: true)
+        }, at: 0)
+    }
+
+    /// Called with the lock held. False while the store keeps its previous content.
+    private func write(_ list: [Response]) -> Bool {
+        guard var url = store else { return true }
+        guard !unread else { return false }
+        let entries: [[String: Any]] = list.filter { $0.hasInput }.map { ["id": $0.id, "route": $0.route] }
+        do {
+            if entries.isEmpty {
+                do {
+                    try FileManager.default.removeItem(at: url)
+                } catch let error as CocoaError where error.code == .fileNoSuchFile {}
+                return true
+            }
+            var options: Data.WritingOptions = [.atomic]
+            #if os(iOS)
+            options.insert(.completeFileProtectionUntilFirstUserAuthentication)
+            #endif
+            try JSONSerialization.data(withJSONObject: entries).write(to: url, options: options)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? url.setResourceValues(values)
+            return true
+        } catch {
+            report("notification replies cannot be saved: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    /// Called with the lock held. Catches up on whatever storage refused earlier.
+    private func sync() {
+        load()
+        guard responses.contains(where: { $0.hasInput && !$0.stored }), write(responses) else { return }
+        for index in responses.indices where responses[index].hasInput {
+            responses[index].stored = true
+        }
+    }
+
+    /// Reads and writes again, and delivers what only now could be read.
+    func retryStorage() {
+        lock.lock()
+        sync()
+        drain()
     }
 
     func beginListener() -> UInt32 {
@@ -220,25 +290,39 @@ final class SatchelRouteGate {
             generation += 1
         }
         active = ready
+        sync()
         drain()
     }
 
     func queue(_ route: [String: Any], completion: @escaping () -> Void = {}) {
         lock.lock()
         responses.append(Response(id: UUID().uuidString, route: route, completion: completion))
-        if route["inputValue"] != nil { persist() }
+        sync()
         drain()
     }
 
-    func acknowledge(_ responseId: String) {
+    /// False when the reply could not be removed from the store: it stays
+    /// retained, replays to the next lease and is acknowledged again.
+    @discardableResult
+    func acknowledge(_ responseId: String) -> Bool {
         lock.lock()
-        let index = responses.firstIndex { $0.id == responseId }
-        let response = index.map { responses.remove(at: $0) }
-        if response?.route["inputValue"] != nil { persist() }
-        lock.unlock()
+        sync()
         // An older listener may finish after a new lease took ownership.
         // ACK is response-scoped and can complete each OS callback only once.
-        response?.completion()
+        guard let index = responses.firstIndex(where: { $0.id == responseId }) else {
+            lock.unlock()
+            return true
+        }
+        var remaining = responses
+        let response = remaining.remove(at: index)
+        if response.stored && !write(remaining) {
+            lock.unlock()
+            return false
+        }
+        responses = remaining
+        lock.unlock()
+        response.completion()
+        return true
     }
 
     /// Called with the lock held; always releases it before returning. Recheck

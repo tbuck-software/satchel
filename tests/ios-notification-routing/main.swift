@@ -303,4 +303,70 @@ assert(!FileManager.default.fileExists(atPath: replyStore.path), "An acknowledge
 let emptyGate = SatchelRouteGate(store: replyStore) { _ in fatalError("Acknowledged reply replayed") }
 emptyGate.setListener(emptyGate.beginListener(), ready: true)
 
+// Storage that refuses: runs unprivileged, so file modes are enough to make it.
+func chmod(_ url: URL, _ mode: Int) {
+    try! FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
+}
+let storageRoot = FileManager.default.temporaryDirectory
+    .appendingPathComponent("satchel-route-storage-\(UUID().uuidString)")
+try! FileManager.default.createDirectory(at: storageRoot, withIntermediateDirectories: true)
+func onDisk(_ url: URL) -> String { (try? String(contentsOf: url, encoding: .utf8)) ?? "" }
+func replyRoute(_ text: String) -> [String: Any] { decoded(pluginInfo, action: "satchel.reply", input: text) }
+func texts(_ routes: [[String: Any]]) -> [String] { routes.map { $0["inputValue"] as! String } }
+func responseId(_ route: [String: Any]) -> String { route["responseId"] as! String }
+
+// A store that cannot be read is neither treated as empty nor written over.
+let lockedStore = storageRoot.appendingPathComponent("locked.json")
+SatchelRouteGate(store: lockedStore) { _ in }.queue(replyRoute("waiting"))
+let seeded = try! Data(contentsOf: lockedStore)
+chmod(lockedStore, 0o000)
+var reports: [String] = []
+var lockedDeliveries: [[String: Any]] = []
+let lockedGate = SatchelRouteGate(store: lockedStore, report: { reports.append($0) }) { lockedDeliveries.append($0) }
+assert(!reports.isEmpty, "A failed read must be reported")
+lockedGate.setListener(lockedGate.beginListener(), ready: true)
+lockedGate.queue(replyRoute("typed while locked"))
+assert(texts(lockedDeliveries) == ["typed while locked"])
+chmod(lockedStore, 0o600)
+assert((try! Data(contentsOf: lockedStore)) == seeded, "An unread store must not be overwritten")
+lockedGate.retryStorage()
+assert(texts(lockedDeliveries) == ["typed while locked", "waiting"])
+assert(onDisk(lockedStore).contains("waiting") && onDisk(lockedStore).contains("typed while locked"))
+
+// A refused rewrite confirms nothing, and a refused insert is written later.
+let folder = storageRoot.appendingPathComponent("read-only")
+try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+let refused = folder.appendingPathComponent("replies.json")
+var refusedReports: [String] = []
+var refusedDeliveries: [[String: Any]] = []
+var refusedCompletions = 0
+let refusingGate = SatchelRouteGate(store: refused, report: { refusedReports.append($0) }) { refusedDeliveries.append($0) }
+let refusingOwner = refusingGate.beginListener()
+refusingGate.setListener(refusingOwner, ready: true)
+refusingGate.queue(replyRoute("first")) { refusedCompletions += 1 }
+let first = responseId(refusedDeliveries[0])
+chmod(folder, 0o500)
+assert(!refusingGate.acknowledge(first), "Not removed from the store, so not confirmed")
+assert(refusedCompletions == 0 && !refusedReports.isEmpty)
+refusingGate.queue(replyRoute("second")) { refusedCompletions += 1 }
+assert(texts(refusedDeliveries) == ["first", "second"] && !onDisk(refused).contains("second"))
+// The unconfirmed response replays to the next lease.
+refusingGate.setListener(refusingGate.beginListener(), ready: true)
+assert(texts(refusedDeliveries) == ["first", "second", "first", "second"])
+chmod(folder, 0o700)
+refusingGate.retryStorage()
+assert(onDisk(refused).contains("second"), "A refused write is retried")
+assert(refusingGate.acknowledge(first) && refusedCompletions == 1)
+assert(!onDisk(refused).contains("first") && onDisk(refused).contains("second"))
+
+// Content that is no reply list is set aside, not overwritten.
+let garbled = storageRoot.appendingPathComponent("garbled.json")
+try! Data("not json".utf8).write(to: garbled)
+SatchelRouteGate(store: garbled, report: { _ in }) { _ in }.queue(replyRoute("after garbage"))
+assert(onDisk(garbled).contains("after garbage"))
+let aside = try! FileManager.default.contentsOfDirectory(atPath: storageRoot.path)
+    .filter { $0.hasPrefix("garbled.json.unreadable") }
+assert(aside.count == 1 && onDisk(storageRoot.appendingPathComponent(aside[0])) == "not json")
+try? FileManager.default.removeItem(at: storageRoot)
+
 print("iOS notification payload, listener lifetime, replay and concurrency regressions passed")
