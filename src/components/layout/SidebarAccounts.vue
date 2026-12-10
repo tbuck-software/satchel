@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref, shallowRef } from 'vue';
+import { computed, ref, shallowRef } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { useAccountsStore } from '@/stores/accounts';
@@ -21,8 +21,9 @@ import { backendErrorKey, backendErrorStringParam } from '@/utils/backendErrors'
 import { accountCertificateRejection } from '@/utils/certificateRejection';
 import { formatMoment } from '@/utils/listTime';
 import type { AnchorBox } from '@/utils/popoverPlacement';
+import { defineAsyncSurface } from '@/composables/useFocusReturn';
 
-const SidebarAccountMenu = defineAsyncComponent(() => import('./SidebarAccountMenu.vue'));
+const SidebarAccountMenu = defineAsyncSurface(() => import('./SidebarAccountMenu.vue'), { request: 'anchor' });
 
 const { t } = useI18n();
 const accounts = useAccountsStore();

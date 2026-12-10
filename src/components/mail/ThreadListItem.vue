@@ -28,12 +28,13 @@ import { transportErrorLabel } from '@/utils/transportLabels';
 import type { AnchorBox } from '@/utils/popoverPlacement';
 import { startThreadDrag } from '@/utils/appDrag';
 import { offersNotSpam } from '@/utils/threadList';
+import { defineAsyncSurface } from '@/composables/useFocusReturn';
 
 // Both menus mount on first use (see `contextMenuMounted`), so neither is
 // loaded with the list.
 // Resolve the items before mounting the menu, which measures and focuses them.
 const MenuItem = shallowRef<typeof import('@/components/ui/MenuItem.vue')['default']>();
-const ContextMenu = defineAsyncComponent(async () => {
+const ContextMenu = defineAsyncSurface(async () => {
   const [menu, item] = await Promise.all([
     import('@/components/ui/ContextMenu.vue'),
     import('@/components/ui/MenuItem.vue'),

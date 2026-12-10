@@ -7,6 +7,7 @@ import { useSettingsStore } from '@/stores/settings';
 import { useThreadsStore } from '@/stores/threads';
 import ThreadListItem from './ThreadListItem.vue';
 import { pointer } from '@/test/pointer';
+import ContextMenu from '@/components/ui/ContextMenu.vue';
 
 /** A menu row's name without the key hint drawn at its end. */
 function labelOf(row: Element | null | undefined): string {
@@ -696,20 +697,20 @@ describe('thread row layout', () => {
       },
     });
 
-    expect(wrapper.findAllComponents({ name: 'ContextMenu' })).toHaveLength(0);
+    expect(wrapper.findAllComponents(ContextMenu)).toHaveLength(0);
 
     await wrapper.get('article').trigger('contextmenu', { clientX: 20, clientY: 30 });
     await contextMenusOpen();
-    expect(wrapper.findAllComponents({ name: 'ContextMenu' })).toHaveLength(1);
+    expect(wrapper.findAllComponents(ContextMenu)).toHaveLength(1);
     expect(document.body.querySelector('.context-menu')).not.toBeNull();
 
     const trigger = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.context-menu button'))
       .find((button) => labelOf(button) === 'Sort sender into…');
     trigger?.click();
     await contextMenusOpen(2);
-    expect(wrapper.findAllComponents({ name: 'ContextMenu' })).toHaveLength(2);
+    expect(wrapper.findAllComponents(ContextMenu)).toHaveLength(2);
     // Both menus hold their opener weakly: the row outlives them.
-    for (const menu of wrapper.findAllComponents({ name: 'ContextMenu' })) {
+    for (const menu of wrapper.findAllComponents(ContextMenu)) {
       expect(menu.props('returnTo')).toBeInstanceOf(WeakRef);
     }
 

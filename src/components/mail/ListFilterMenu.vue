@@ -4,7 +4,7 @@
  * how it is laid out. The account choice used to sit in the sidebar and the
  * layout behind a second funnel beside the title — two funnels for one list.
  */
-import { computed, defineAsyncComponent, nextTick, ref } from 'vue';
+import { computed, nextTick, ref } from 'vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import { ListFilter } from 'lucide';
 import IconButton from '@/components/ui/IconButton.vue';
@@ -12,6 +12,7 @@ import FilterPill from '@/components/ui/FilterPill.vue';
 import { useAccountsStore } from '@/stores/accounts';
 import { useUiStore } from '@/stores/ui';
 import type { AnchorBox } from '@/utils/popoverPlacement';
+import { defineAsyncSurface } from '@/composables/useFocusReturn';
 
 const props = defineProps<{
   /** Folders have one layout; the grouped view is a mailbox feature. */
@@ -19,7 +20,7 @@ const props = defineProps<{
 }>();
 
 // Mounted on first open and then kept, so closing still plays its transition.
-const ListFilterMenuPanel = defineAsyncComponent(() => import('./ListFilterMenuPanel.vue'));
+const ListFilterMenuPanel = defineAsyncSurface(() => import('./ListFilterMenuPanel.vue'), { request: 'anchor' });
 const menuMounted = ref(false);
 
 const accounts = useAccountsStore();

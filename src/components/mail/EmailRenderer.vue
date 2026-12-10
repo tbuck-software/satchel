@@ -38,7 +38,7 @@ import { defineAsyncSurface } from '@/composables/useFocusReturn';
 
 const MailContextMenu = defineAsyncSurface(() => import('./MailContextMenu.vue'));
 // Loaded with the first link to confirm: the message-file viewer has no room for it up front.
-const ExternalLinkDialog = defineAsyncSurface(() => import('./ExternalLinkDialog.vue'), 'assessment');
+const ExternalLinkDialog = defineAsyncSurface(() => import('./ExternalLinkDialog.vue'), { request: 'assessment' });
 const ImageGuardDomainConfirm = defineAsyncComponent(() => import('./ImageGuardDomainConfirm.vue'));
 
 const settings = useSettingsStore();

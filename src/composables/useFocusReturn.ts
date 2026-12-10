@@ -5,6 +5,7 @@ import {
 import {
   captureOpener, closeSurface, registerSurface, releaseSurface, returnFocus, type Opener, type Surface,
 } from '@/utils/focusReturn';
+import { useUiStore } from '@/stores/ui';
 
 const REQUESTED: InjectionKey<() => Opener | null> = Symbol('opener');
 
@@ -42,28 +43,81 @@ export function useFocusReturn(root: () => Element | null | undefined) {
   return { remember, restore, forfeit };
 }
 
+export interface AsyncSurfaceOptions {
+  /** The attribute that asks for the surface. Without it on the tag, being mounted is the request. */
+  request?: string;
+  /**
+   * Withdraws the request while the chunk is still loading; `false` refuses. Defaults to the
+   * surface's own `close`, `dismiss` or `cancel` listener, so state held elsewhere needs this.
+   */
+  dismiss?: () => unknown;
+}
+
 /**
  * `defineAsyncComponent` for a surface. Each request takes its own opener and hands it over when
- * the chunk lands; closing or superseding the request before then drops it.
- * `request` names the attribute that asks. Without it on the tag, being mounted is the request.
+ * the chunk lands; closing or superseding the request before then drops it. Until the chunk is
+ * there, this holds the surface's place on the back stack, so Escape and Back cancel the open.
  */
-export function defineAsyncSurface<T extends Component>(loader: AsyncComponentLoader<T>, request = 'open'): T {
-  const Inner: Component = defineAsyncComponent(loader);
+export function defineAsyncSurface<T extends Component>(
+  loader: AsyncComponentLoader<T>,
+  { request = 'open', dismiss }: AsyncSurfaceOptions = {},
+): T {
+  let loaded = false;
+  const waiting = new Set<() => void>();
+  // The entries go before the surface renders and takes its own.
+  const Inner: Component = defineAsyncComponent(() => loader().then((component) => {
+    loaded = true;
+    for (const release of waiting) release();
+    return component;
+  }));
   return defineComponent({
     inheritAttrs: false,
     setup(_, { attrs, slots }) {
       let asked: unknown;
       let opener: Opener | null = null;
       let arrived = false;
+      let release: (() => void) | null = null;
+
+      function hold() {
+        const close = dismiss ?? ((attrs.onClose ?? attrs.onDismiss ?? attrs.onCancel) as (() => unknown) | undefined);
+        if (loaded || release || !close) return;
+        const ui = useUiStore();
+        const cancel = () => {
+          if (close() === false) return;
+          release?.();
+          // The surface never took focus, so this only repairs what the click left behind.
+          if (opener) returnFocus({ root: () => null, opener, entered: false });
+          opener = null;
+        };
+        // Windows without the app's keyboard handling still have to hear Escape.
+        const onKeydown = (event: KeyboardEvent) => {
+          if (event.key !== 'Escape' || event.defaultPrevented) return;
+          event.preventDefault();
+          ui.dismissTopmostOverlay();
+        };
+        const unregister = ui.registerOverlay({ isOpen: () => true, dismiss: cancel });
+        window.addEventListener('keydown', onKeydown);
+        release = () => {
+          unregister();
+          window.removeEventListener('keydown', onKeydown);
+          waiting.delete(release!);
+          release = null;
+        };
+        waiting.add(release);
+      }
+
       function take() {
         const next = request in attrs ? attrs[request] : true;
         if (next === asked) return;
         asked = next;
         // Once the surface is there it captures for itself.
         opener = next && !arrived ? captureOpener() : null;
+        if (next && !arrived) hold();
+        else release?.();
       }
       take();
       onBeforeUpdate(take);
+      onBeforeUnmount(() => release?.());
       provide(REQUESTED, () => {
         const taken = opener;
         opener = null;

@@ -286,13 +286,49 @@ test('a palette cancelled before its chunk arrived does not claim the next one',
   const palette = dialog(page, 'Search and commands');
   await button.click();
   await page.keyboard.press('Escape');
+  await expect(button).toBeFocused();
+  await row(page).focus();
   await page.keyboard.press('ControlOrMeta+k');
   await expect(palette).toHaveCount(0);
   arrive();
   await expect(palette).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(palette).toHaveCount(0);
-  await expect(button).not.toBeFocused();
+  await expect(row(page)).toBeFocused();
+});
+
+test('Escape while a menu is loading cancels it', async ({ page }) => {
+  const arrive = await holdChunk(page, 'SidebarAccountMenu.vue');
+  await page.goto('/?mockVisibility=1');
+  const account = page.getByRole('navigation', { name: 'Accounts', exact: true }).getByRole('button', { name: /^Personal/ });
+  const accountMenu = menu(page, 'Personal');
+  await account.click({ button: 'right' });
+  await page.keyboard.press('Escape');
+  const loaded = page.waitForResponse((response) => response.url().includes('/SidebarAccountMenu.vue'));
+  arrive();
+  await loaded;
+  await page.waitForTimeout(300);
+  await expect(accountMenu).toHaveCount(0);
+  await expect(account).toBeFocused();
+  await account.click({ button: 'right' });
+  await dismiss(page, accountMenu, account);
+});
+
+test('Escape in the message file window cancels a confirmation that is still loading', async ({ page }) => {
+  const arrive = await holdChunk(page, 'ExternalLinkDialog.vue');
+  await page.goto(`/viewer.html?p=${Buffer.from('/tmp/statement.eml').toString('base64url')}`);
+  const link = page.locator('.satchel-email-hotspot').first();
+  const confirm = page.getByRole('alertdialog');
+  await link.click();
+  await page.keyboard.press('Escape');
+  const loaded = page.waitForResponse((response) => response.url().includes('/ExternalLinkDialog.vue'));
+  arrive();
+  await loaded;
+  await page.waitForTimeout(300);
+  await expect(confirm).toHaveCount(0);
+  await expect(link).toBeFocused();
+  await link.click();
+  await expect(confirm).toBeVisible();
 });
 
 test('closing a whole menu stack returns to the menu button', async ({ page }) => {
@@ -510,6 +546,28 @@ test.describe('on a phone shell', () => {
     await dismiss(page, sheet, choices);
   });
 
+  test('Escape while the mailbox switcher is loading cancels it', async ({ page }) => {
+    const arrive = await holdChunk(page, 'MailboxSwitcherSheet.vue');
+    await page.goto('/');
+    await expect(row(page)).toBeVisible();
+    const mailbox = page.locator('.list-pane').getByRole('button', { name: /switch mailbox/i });
+    const switcher = dialog(page, 'Mailboxes');
+    // Twice: the sheet stays mounted once asked for, and the second request needs cancelling too.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await mailbox.click();
+      await page.keyboard.press('Escape');
+      await expect(mailbox).toBeFocused();
+    }
+    const loaded = page.waitForResponse((response) => response.url().includes('/MailboxSwitcherSheet.vue'));
+    arrive();
+    await loaded;
+    await page.waitForTimeout(300);
+    await expect(switcher).toHaveCount(0);
+    await expect(mailbox).toBeFocused();
+    await mailbox.click();
+    await dismiss(page, switcher, mailbox);
+  });
+
   test('closing the folder picker returns to All folders in the mailbox sheet', async ({ page }) => {
     await page.goto('/');
     const mailbox = page.locator('.list-pane').getByRole('button', { name: /switch mailbox/i });
@@ -530,8 +588,6 @@ test.describe('on a phone shell', () => {
     const mailbox = page.locator('.list-pane').getByRole('button', { name: /switch mailbox/i });
     const switcher = dialog(page, 'Mailboxes');
     await mailbox.click();
-    // Escape before the sheet's chunk lands finds nothing to dismiss.
-    await expect(switcher).toBeVisible();
     await dismiss(page, switcher, mailbox);
     await chip.click();
     const failures = dialog(page, 'Needs attention');

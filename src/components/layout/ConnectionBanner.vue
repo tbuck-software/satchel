@@ -48,7 +48,10 @@ import { defineAsyncSurface } from '@/composables/useFocusReturn';
 // Mounted here rather than in App: this banner already loads on demand and is
 // always present, and the certificate code stays out of the startup bundle.
 // The sidebar marker and the account settings open the same dialog.
-const CertificateDialog = defineAsyncSurface(() => import('./CertificateDialog.vue'));
+const CertificateDialog = defineAsyncSurface(
+  () => import('./CertificateDialog.vue'),
+  { dismiss: () => certificates.closeDetails() },
+);
 
 const props = withDefaults(defineProps<{
   variant?: 'strip' | 'card';

@@ -2,7 +2,7 @@
 import { useActionClock } from '@/composables/useActionClock';
 import { useResizeObserver, useTextareaAutosize } from '@vueuse/core';
 import { registerComposerChords, runComposerChord } from '@/composables/composerChords';
-import { defineAsyncComponent, computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
 import { isValidRecipient, recipientChipLabel } from '@/utils/recipients';
 import type { AnchorBox } from '@/utils/popoverPlacement';
 import { attachmentBytes, encodeBase64 } from '@/utils/attachmentBytes';
@@ -84,7 +84,7 @@ import { composerDraftInput, composerDraftSnapshot, composerRecoveryContent, has
 import type { ComposerBackup, ComposerBackupContent } from '@/persistence/composerBackup';
 import { defineAsyncSurface } from '@/composables/useFocusReturn';
 
-const SendLaterMenu = defineAsyncComponent(() => import('@/components/mail/SendLaterMenu.vue'));
+const SendLaterMenu = defineAsyncSurface(() => import('@/components/mail/SendLaterMenu.vue'));
 // Free slots and their text load the first time someone asks for them.
 const InsertAvailabilityDialog = defineAsyncSurface(() => import('@/components/mail/InsertAvailabilityDialog.vue'));
 

@@ -2,6 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { defineComponent, h, nextTick, ref } from 'vue';
 import { flushPromises, mount } from '@vue/test-utils';
+import { createPinia, setActivePinia } from 'pinia';
+import { useUiStore } from '@/stores/ui';
 import {
   captureOpener, carryOpener, goToDestination, holdOpener, installFocusReturn, settleFocus,
 } from '@/utils/focusReturn';
@@ -434,6 +436,70 @@ describe('useFocusTrap return focus after a click', () => {
     shown.value = false;
     await settled();
     expect(document.activeElement).toBe($('#second'));
+  });
+
+  describe('a close request while the chunk loads', () => {
+    beforeEach(() => setActivePinia(createPinia()));
+
+    function lazy(options?: Parameters<typeof defineAsyncSurface>[1]) {
+      let arrive!: () => void;
+      const Lazy = defineAsyncSurface(() => new Promise<typeof Overlay>((resolve) => {
+        arrive = () => resolve(Overlay);
+      }), options);
+      return { Lazy, arrive: async () => { arrive(); await flushPromises(); await settled(); } };
+    }
+
+    it('cancels on Escape and leaves focus with the opener', async () => {
+      const $ = page('<button id="trigger">open</button>');
+      const { Lazy, arrive } = lazy();
+      const shown = ref(false);
+      const wrapper = open(defineComponent({
+        setup: () => () => (shown.value ? h(Lazy, { onClose: () => { shown.value = false; } }) : null),
+      }));
+      click($('#trigger'));
+      shown.value = true;
+      await later();
+      expect(useUiStore().modalOpen).toBe(true);
+      keydown(document.body, 'Escape');
+      await settled();
+      await arrive();
+      expect(shown.value).toBe(false);
+      expect(wrapper.find('.first').exists()).toBe(false);
+      expect(document.activeElement).toBe($('#trigger'));
+      expect(useUiStore().modalOpen).toBe(false);
+    });
+
+    it('cancels each request of a surface that stays mounted, by Back too', async () => {
+      page('');
+      const { Lazy, arrive } = lazy();
+      const shown = ref(false);
+      const wrapper = open(defineComponent({
+        setup: () => () => h(Lazy, { open: shown.value, onDismiss: () => { shown.value = false; } }),
+      }));
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        shown.value = true;
+        await settled();
+        expect(useUiStore().dismissTopmostOverlay()).toBe(true);
+        await settled();
+        expect(shown.value).toBe(false);
+        expect(useUiStore().modalOpen).toBe(false);
+      }
+      await arrive();
+      expect(wrapper.find('.first').exists()).toBe(false);
+    });
+
+    it('keeps a request that refuses, and gives up its place once the surface is there', async () => {
+      page('');
+      let asked = 0;
+      const { Lazy, arrive } = lazy({ dismiss: () => { asked += 1; return false; } });
+      const wrapper = open(defineComponent({ render: () => h(Lazy) }));
+      keydown(document.body, 'Escape');
+      keydown(document.body, 'Escape');
+      expect(asked).toBe(2);
+      await arrive();
+      expect(wrapper.find('.first').exists()).toBe(true);
+      expect(useUiStore().modalOpen).toBe(false);
+    });
   });
 
   it('skips a surface that is closed but still in the page', async () => {
