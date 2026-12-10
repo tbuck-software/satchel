@@ -10,7 +10,13 @@ import type { BackendDraftSendOptions } from '@/types/composer';
  * Attachments stay out: they would blow the storage quota, and the draft row
  * keeps the ones that were saved.
  */
-export const COMPOSER_BACKUP_STORAGE_KEY = 'satchel.composer.backups.v1';
+/**
+ * One storage key per composer: windows share `localStorage`, and a list that
+ * each of them rewrites loses whatever another stored in between.
+ */
+export const COMPOSER_BACKUP_KEY_PREFIX = 'satchel.composer.backup.v2:';
+/** The shared list earlier versions wrote. Still read and pruned, never added to. */
+export const LEGACY_COMPOSER_BACKUPS_KEY = 'satchel.composer.backups.v1';
 
 /** A backup this old is not offered any more. */
 const MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
@@ -121,58 +127,94 @@ function decodeBackup(value: unknown): ComposerBackup | undefined {
   return { key: raw.key, draftId: raw.draftId, savedAt: raw.savedAt, aliveAt: raw.aliveAt, content };
 }
 
-const backupsSlot = createPersistedSlot<ComposerBackup[]>(COMPOSER_BACKUP_STORAGE_KEY, {
+const legacySlot = createPersistedSlot<ComposerBackup[]>(LEGACY_COMPOSER_BACKUPS_KEY, {
   fallback: () => [],
   decode: (raw) => {
     const parsed: unknown = JSON.parse(raw);
     if (typeof parsed !== 'object' || parsed === null) return undefined;
     const { version, backups } = parsed as { version?: unknown; backups?: unknown };
     if (version !== 1 || !Array.isArray(backups)) return undefined;
-    const cutoff = Date.now() - MAX_AGE_MS;
     return backups
       .map(decodeBackup)
-      .filter((backup): backup is ComposerBackup => backup !== undefined)
-      .filter((backup) => Date.parse(backup.savedAt) > cutoff);
+      .filter((backup): backup is ComposerBackup => backup !== undefined);
   },
   encode: (backups) => JSON.stringify({ version: 1, backups }),
 });
 
-function readAll(): ComposerBackup[] {
-  return persistence.read(backupsSlot);
+function ownSlot(storageKey: string) {
+  return createPersistedSlot<ComposerBackup | null>(storageKey, {
+    fallback: () => null,
+    decode: (raw) => decodeBackup(JSON.parse(raw)),
+    encode: (backup) => JSON.stringify(backup),
+  });
 }
 
-function writeAll(backups: ComposerBackup[]): boolean {
-  if (backups.length === 0) return persistence.remove(backupsSlot);
-  return persistence.write(backupsSlot, backups);
+function slotFor(key: string) {
+  return ownSlot(COMPOSER_BACKUP_KEY_PREFIX + key);
+}
+
+function isRecent(backup: ComposerBackup): boolean {
+  return Date.parse(backup.savedAt) > Date.now() - MAX_AGE_MS;
+}
+
+/** Every stored copy, expired ones included. */
+function readStored(): ComposerBackup[] {
+  const own = persistence
+    .keys(COMPOSER_BACKUP_KEY_PREFIX)
+    .map((storageKey) => persistence.read(ownSlot(storageKey)))
+    .filter((backup): backup is ComposerBackup => backup !== null);
+  const keys = new Set(own.map((backup) => backup.key));
+  return [...own, ...persistence.read(legacySlot).filter((backup) => !keys.has(backup.key))];
+}
+
+function readAll(): ComposerBackup[] {
+  return readStored().filter(isRecent);
+}
+
+function removeStored(key: string): void {
+  persistence.remove(slotFor(key));
+  const legacy = persistence.read(legacySlot);
+  const remaining = legacy.filter((backup) => backup.key !== key);
+  if (remaining.length === legacy.length) return;
+  if (remaining.length === 0) persistence.remove(legacySlot);
+  else persistence.write(legacySlot, remaining);
 }
 
 function isAlive(backup: ComposerBackup, now: number): boolean {
   return now - backup.aliveAt < ALIVE_WINDOW_MS;
 }
 
+/** Drops expired copies and, beyond the cap, the oldest ones no composer holds. */
+function prune(keep: string, now = Date.now()): void {
+  const others = readStored()
+    .filter((backup) => backup.key !== keep)
+    .sort((a, b) => b.savedAt.localeCompare(a.savedAt));
+  others.forEach((backup, index) => {
+    if (!isRecent(backup) || (index >= MAX_BACKUPS - 1 && !isAlive(backup, now))) {
+      removeStored(backup.key);
+    }
+  });
+}
+
 export const composerBackupPersistence = {
-  /** Stores this composer's copy, newest first, capped. `false` when storage refused. */
+  /** Stores this composer's copy. `false` when storage refused. */
   write(backup: ComposerBackup): boolean {
     const content = backup.content.bodyHtml && backup.content.bodyHtml.length > MAX_BACKUP_HTML_CHARS
       ? { ...backup.content, bodyHtml: null }
       : backup.content;
-    const others = readAll().filter((entry) => entry.key !== backup.key);
-    return writeAll([{ ...backup, content }, ...others].slice(0, MAX_BACKUPS));
+    // First, so a full storage has room again.
+    prune(backup.key);
+    return persistence.write(slotFor(backup.key), { ...backup, content });
   },
 
   /** Marks this composer as still open, so no other window offers its copy. */
   touch(key: string, now = Date.now()): void {
-    const backups = readAll();
-    const entry = backups.find((backup) => backup.key === key);
-    if (!entry) return;
-    entry.aliveAt = now;
-    writeAll(backups);
+    const entry = persistence.read(slotFor(key));
+    if (entry) persistence.write(slotFor(key), { ...entry, aliveAt: now });
   },
 
   remove(key: string): void {
-    const backups = readAll();
-    const remaining = backups.filter((backup) => backup.key !== key);
-    if (remaining.length !== backups.length) writeAll(remaining);
+    removeStored(key);
   },
 
   /**

@@ -9,6 +9,9 @@ export interface StorageLike {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
+  /** `localStorage`'s enumeration; a store without it lists no keys. */
+  readonly length?: number;
+  key?(index: number): string | null;
 }
 
 export type StorageProvider = () => StorageLike | null | undefined;
@@ -33,6 +36,8 @@ export interface Persistence {
   read<T>(slot: PersistedSlot<T>): T;
   write<T>(slot: PersistedSlot<T>, value: T): boolean;
   remove<T>(slot: PersistedSlot<T>): boolean;
+  /** The stored keys that start with `prefix`. */
+  keys(prefix: string): string[];
 }
 
 function browserStorage(): StorageLike | null {
@@ -121,6 +126,22 @@ export const persistence: Persistence = {
     } catch {
       return false;
     }
+  },
+
+  keys(prefix: string): string[] {
+    const storage = resolveStorage();
+    if (!storage) return [];
+
+    const found: string[] = [];
+    try {
+      for (let index = 0; index < (storage.length ?? 0); index += 1) {
+        const key = storage.key?.(index);
+        if (key?.startsWith(prefix)) found.push(key);
+      }
+    } catch {
+      return [];
+    }
+    return found;
   },
 };
 
