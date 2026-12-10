@@ -19,7 +19,7 @@ const backend = vi.hoisted(() => ({
     return content;
   }),
   backendReleaseRecoveryAttachments: vi.fn(async (key: string) => {
-    for (const file of [...disk.keys()]) if (file.startsWith(`${key}/`)) disk.delete(file);
+    for (const file of disk.keys()) if (file.startsWith(`${key}/`)) disk.delete(file);
   }),
   backendSweepRecoveryAttachments: vi.fn(async (_keys: string[]) => {}),
 }));
@@ -245,4 +245,19 @@ it('does not call a copy complete when a file could not be staged', async () => 
     });
     await expect(backup.keep()).resolves.toBe(true);
   } finally { wrapper.unmount(); }
+});
+
+it('takes a file the composer already holds over a staged copy that is gone', async () => {
+  const first = editor();
+  first.attachments.value = [file('report.pdf', 'UmVwb3J0')];
+  await settle();
+  first.wrapper.unmount();
+  disk.clear();
+
+  const next = editor();
+  try {
+    next.attachments.value = [file('report.pdf', 'UmVwb3J0')];
+    await expect(next.backup.readAttachments(orphan()))
+      .resolves.toEqual({ restored: [file('report.pdf', 'UmVwb3J0')], missing: [] });
+  } finally { next.wrapper.unmount(); }
 });

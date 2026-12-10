@@ -171,11 +171,17 @@ export function useComposerLocalBackup(options: ComposerLocalBackupOptions) {
       || JSON.stringify(backup.attachments) === JSON.stringify(attachments().map(reference));
   }
 
-  /** The staged files of a copy; `missing` names the ones that are gone. */
+  /**
+   * The files of a copy, from the composer where it already has them, else the
+   * staged ones. `missing` names the ones that are gone.
+   */
   async function readAttachments(backup: ComposerBackup) {
     const missing: string[] = [];
+    const held = new Map(attachments().map((file) => [attachmentContentId(file), file.content_base64]));
     const restored = await Promise.all((backup.attachments ?? []).map(
       async ({ id, ...attachment }): Promise<BackendOutgoingAttachment | null> => {
+        const loaded = held.get(id);
+        if (loaded !== undefined) return { ...attachment, content_base64: loaded };
         try {
           const content_base64 = await backendReadRecoveryAttachment(backup.key, id);
           return { ...attachment, content_base64 };

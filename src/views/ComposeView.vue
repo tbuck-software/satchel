@@ -1060,12 +1060,13 @@ async function restoreBackup() {
   const offer = backupOffer.value;
   if (!offer) return;
   backupOffer.value = null;
-  const files = offer.attachments ? await localBackup.readAttachments(offer) : null;
   // A blank composer takes over the draft the copy belongs to, if it still exists.
   if (offer.draftId && offer.draftId !== draftId.value) {
     const draft = await draftsStore.fetchOne(offer.draftId).catch(() => null);
     if (draft) await applyDraft(draft);
   }
+  // After the draft, which may already hold some of the files.
+  const files = offer.attachments ? await localBackup.readAttachments(offer) : null;
   const { content } = offer;
   const originalAccount = accounts.value.find((account) => account.id === content.accountId);
   missingBackupSender.value = originalAccount ? null : content.fromAddress;
