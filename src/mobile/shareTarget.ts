@@ -63,13 +63,19 @@ export function rejectedShareMessage(file: BackendSharedContent['rejected'][numb
 }
 
 export interface ShareTargetDependencies {
-  composer: Pick<ReturnType<typeof useComposerStore>, 'openWithOutcome' | 'whenStored' | 'isOpen'>;
+  composer: Pick<
+    ReturnType<typeof useComposerStore>,
+    'openWithOutcome' | 'whenStored' | 'markStored' | 'retireSource' | 'isOpen'
+  >;
   /** Runs `task` once the stores are loaded: a cold start must not open the composer on an empty app. */
   afterStartup(task: () => Promise<void>): void;
   warn(message: string): void;
   /** Takes the listener down again; called once the bootstrap is disposed. */
   adoptDisposer(dispose: () => void): void;
 }
+
+/** One wait-then-ACK per share and composer store, however many bootstraps look. */
+const handOffs = new WeakMap<object, Map<string, Promise<boolean>>>();
 
 /**
  * Open a composer for every share waiting in the backend: now, when the shell
@@ -104,20 +110,53 @@ export async function installShareTarget(deps: ShareTargetDependencies): Promise
     if (shared.droppedShares > 0) deps.warn(t('mail.attachment.shareDropped', { count: shared.droppedShares }));
   }
 
-  /** Whether the head share is placed (opened or declined) and can be acknowledged. */
-  async function place(shared: BackendSharedContent): Promise<boolean> {
-    if (opened.has(shared.token)) return true;
+  /**
+   * Places the head share. Answers the request its ACK has to wait for, `null`
+   * when there is none, or `false` when the share has to stay.
+   */
+  async function place(shared: BackendSharedContent): Promise<ComposerRequest | null | false> {
+    if (opened.has(shared.token)) return null;
     announce(shared);
     const request = shareToComposerRequest(shared);
+    let awaited: ComposerRequest | null = null;
     // The test the composer guards by: whatever it would protect is opened before the ack.
     if (holdsOnlyCopy(request)) {
       const outcome = await openComposer(request);
       if (outcome === 'unsaved' || outcome === 'interrupted') return false;
-      if (outcome === 'opened') await deps.composer.whenStored(request);
+      if (outcome === 'opened') awaited = request;
     }
     opened.add(shared.token);
+    return awaited;
+  }
+
+  /** Whether native confirmed the removal; the id is forgotten with it. */
+  async function ack(token: string): Promise<boolean> {
+    try {
+      await backendAckPendingShare(token);
+    } catch (error) {
+      // The next trigger peeks the same share and retries only the ack.
+      console.warn('shared content could not be acknowledged', error);
+      return false;
+    }
+    deps.composer.retireSource(token);
     return true;
   }
+
+  const pending = handOffs.get(deps.composer) ?? new Map<string, Promise<boolean>>();
+  handOffs.set(deps.composer, pending);
+  /** ACKs once the composer holds `request`, and only once however often it is asked. */
+  function handOff(token: string, request: ComposerRequest | null): Promise<boolean> {
+    let operation = pending.get(token);
+    if (!operation) {
+      const stored = request ? deps.composer.whenStored(request) : Promise.resolve();
+      operation = stored.then(() => ack(token)).finally(() => pending.delete(token));
+      pending.set(token, operation);
+    }
+    return operation;
+  }
+
+  /** Releases a drain that waits on the composer once its bootstrap is gone. */
+  const disposed = new Promise<false>((resolve) => deps.adoptDisposer(() => resolve(false)));
 
   /** The head the composer last refused, and what was queued then. */
   let held: { token: string; queued: Set<string> } | null = null;
@@ -128,18 +167,14 @@ export async function installShareTarget(deps: ShareTargetDependencies): Promise
     for (;;) {
       const shared = await backendTakePendingShare();
       if (!shared || (!retryHeld && unchanged(shared))) return;
-      if (!(await place(shared))) {
+      const awaited = await place(shared);
+      if (awaited === false) {
         held = { token: shared.token, queued: new Set(shared.queued) };
         return;
       }
       held = null;
-      try {
-        await backendAckPendingShare(shared.token);
-      } catch (error) {
-        // The next trigger peeks the same share and retries only the ack.
-        console.warn('shared content could not be acknowledged', error);
-        return;
-      }
+      // A disposed bootstrap stops here; the ACK itself still happens once.
+      if (!(await Promise.race([handOff(shared.token, awaited), disposed]))) return;
     }
   }
 

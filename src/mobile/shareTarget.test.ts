@@ -396,10 +396,30 @@ describe('installShareTarget', () => {
     // A second bootstrap peeks the share the first one is still waiting on.
     const again = install();
     await new Promise((resolve) => setTimeout(resolve));
-    composer.markStored(composer.request!.sourceId);
+    const token = composer.request!.sourceId!;
+    composer.markStored(token);
     await again;
     expect(guard).not.toHaveBeenCalled();
     expect(composer.instance).toBe(1);
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(backend.backendAckPendingShare).toHaveBeenCalledExactlyOnceWith(token);
+    // Native dropped it, so there is nothing left to remember.
+    expect(composer.isStored(token)).toBe(false);
+  });
+
+  it('leaves the acknowledgement of a disposed bootstrap to one operation', async () => {
+    nativeQueue(share({ text: 'only copy' }));
+    const { composer, install } = setup(undefined, { stores: false });
+    const first = install();
+    await vi.waitFor(() => expect(composer.isOpen).toBe(true));
+    disposeAll();
+    // Released at once, not parked until the composer stores something.
+    await first;
+    const second = install();
+    await new Promise((resolve) => setTimeout(resolve));
+    composer.markStored(composer.request!.sourceId);
+    await second;
+    expect(backend.backendAckPendingShare).toHaveBeenCalledOnce();
   });
 
   it('warns about rejected files, omissions and dropped shares, and acknowledges a share that carried nothing else', async () => {

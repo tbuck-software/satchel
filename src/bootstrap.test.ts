@@ -1278,6 +1278,7 @@ describe('bootstrap entries', () => {
 
       composeForm.reportStored();
       await vi.waitFor(() => expect(source.acks()).toBe(1));
+      await vi.waitFor(() => expect(composer.isStored('held-item')).toBe(false));
       expect(composer.instance).toBe(1);
       expect(useConfirm().state.pending).toBeNull();
     });

@@ -193,6 +193,7 @@ export function createIosNotificationResponses(host: IosNotificationResponseHost
     }
     try {
       await backendMobileNotificationResponseHandled(responseId);
+      composer.retireSource(responseId);
       releaseNotificationResponse(responseId);
     } catch (error) {
       // Completed work stays deduplicated, so the next delivery re-ACKs.

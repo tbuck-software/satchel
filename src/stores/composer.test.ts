@@ -98,6 +98,17 @@ describe('content native still holds', () => {
     expect(stored).not.toHaveBeenCalled();
   });
 
+  it('settles every wait of a source at once and forgets it once native dropped it', async () => {
+    const composer = useComposerStore();
+    await composer.open(share);
+    const waits = Promise.all([composer.whenStored(share), composer.whenStored(share)]);
+    composer.markStored(share.sourceId);
+    await waits;
+    expect(composer.isStored(share.sourceId)).toBe(true);
+    composer.retireSource(share.sourceId);
+    expect(composer.isStored(share.sourceId)).toBe(false);
+  });
+
   it('asks for the host again when the same item comes back before one mounted', async () => {
     const composer = useComposerStore();
     await composer.open(share);

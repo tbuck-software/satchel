@@ -94,16 +94,26 @@ export const useComposerStore = defineStore('composer', () => {
   const hostWaiters = new Set<() => void>();
   /** Settles once every request so far is decided; `null` while idle. */
   let openTail: Promise<void> | null = null;
-  /** Sources whose content no longer lives only in this window's memory. */
+  /** Sources whose content no longer lives only in this window's memory, until native drops them. */
   const storedSources = new Set<string>();
-  const storedWaiters = new Map<string, Array<() => void>>();
+  /** The one pending wait of each source, however many callers share it. */
+  const pendingSources = new Map<string, { promise: Promise<void>; resolve: () => void }>();
 
   /** A copy or draft holds the source's content, or the user is done with it. */
   function markStored(sourceId: string | undefined) {
     if (!sourceId) return;
     storedSources.add(sourceId);
-    for (const resolve of storedWaiters.get(sourceId) ?? []) resolve();
-    storedWaiters.delete(sourceId);
+    pendingSources.get(sourceId)?.resolve();
+    pendingSources.delete(sourceId);
+  }
+
+  function isStored(sourceId: string): boolean {
+    return storedSources.has(sourceId);
+  }
+
+  /** Native confirmed the removal: the id will not be delivered again. */
+  function retireSource(sourceId: string) {
+    storedSources.delete(sourceId);
   }
 
   /**
@@ -112,10 +122,14 @@ export const useComposerStore = defineStore('composer', () => {
    */
   function whenStored(next: ComposerRequest): Promise<void> {
     const { sourceId } = next;
-    if (!sourceId || !holdsOnlyCopy(next) || storedSources.has(sourceId)) return Promise.resolve();
-    return new Promise((resolve) => {
-      storedWaiters.set(sourceId, [...(storedWaiters.get(sourceId) ?? []), resolve]);
-    });
+    if (!sourceId || !holdsOnlyCopy(next) || isStored(sourceId)) return Promise.resolve();
+    let pending = pendingSources.get(sourceId);
+    if (!pending) {
+      let resolve!: () => void;
+      const promise = new Promise<void>((done) => { resolve = done; });
+      pendingSources.set(sourceId, pending = { promise, resolve });
+    }
+    return pending.promise;
   }
 
   function setReplaceGuard(guard: ComposerReplaceGuard): () => void {
@@ -195,7 +209,7 @@ export const useComposerStore = defineStore('composer', () => {
       if (!replaceGuard) hostAsked.value += 1;
       return 'opened';
     }
-    if (sourceId && storedSources.has(sourceId)) return 'opened';
+    if (sourceId && isStored(sourceId)) return 'opened';
     // One window per draft: a draft open in a popout is brought forward there.
     if (normalized.draftId && backendCommandsAvailable()) {
       try {
@@ -287,6 +301,8 @@ export const useComposerStore = defineStore('composer', () => {
     openWithOutcome,
     markStored,
     whenStored,
+    isStored,
+    retireSource,
     openNew,
     openEmail,
     openDraft,
