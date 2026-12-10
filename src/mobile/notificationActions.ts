@@ -8,6 +8,7 @@ import { useToast } from '@/composables/useToast';
 import type { useThreadActions } from '@/composables/useThreadActions';
 import { t } from '@/i18n/runtime';
 import type { NotificationActionOutcome } from '@/mobile/iosNotificationResponses';
+import { nativeReceipts } from '@/mobile/nativeReceipts';
 import type { ComposerRequest, useComposerStore } from '@/stores/composer';
 import type { useThreadsStore } from '@/stores/threads';
 import {
@@ -56,10 +57,11 @@ export async function handleNotificationAction(
   notification: NotificationActionPayload,
   threadId: string,
 ): Promise<NotificationActionOutcome> {
+  const receipts = nativeReceipts(composer);
   const action = notificationAction(notification);
   const sourceId = typeof notification.responseId === 'string' ? notification.responseId : undefined;
   // A reply stored or declined before a lost ACK: only the ACK is owed.
-  if (action === MAIL_ACTIONS.reply && sourceId && composer.isStored(sourceId)) return 'done';
+  if (action === MAIL_ACTIONS.reply && sourceId && receipts.isStored(sourceId)) return 'done';
 
   if (action === MAIL_ACTIONS.archive) {
     if ((await threads.ensureThreadLoaded(threadId)) === 'missing') return settleMissingThread(threadId);
@@ -91,7 +93,7 @@ export async function handleNotificationAction(
     }
     if (target.action === 'chat') {
       // The backend keeps the line now; a replay must not hand it over again.
-      composer.markStored(sourceId);
+      receipts.markStored(sourceId);
       await openNotificationTarget(router, composer, target);
       await backendDismissMobileNotifications([threadId]).catch(() => {});
       return 'done';
@@ -118,11 +120,11 @@ export async function handleNotificationAction(
     // open draft could not be saved: the reply text exists nowhere else yet.
     if (opened === 'unsaved' || opened === 'interrupted') return opened;
     if (opened !== 'opened') {
-      composer.markStored(sourceId);
+      receipts.markStored(sourceId);
       return 'cancelled';
     }
     // 'done' ACKs the response, so the composer has to hold the text on disk first.
-    await composer.whenStored(reply);
+    await receipts.whenStored(reply);
     await backendDismissMobileNotifications([threadId]).catch(() => {});
   }
   return 'done';

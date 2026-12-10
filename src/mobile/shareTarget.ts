@@ -3,6 +3,7 @@ import { watch } from 'vue';
 import { backendAckPendingShare, backendTakePendingShare, type BackendSharedContent } from '@/services/backend';
 import { t } from '@/i18n/runtime';
 import { formatBytes } from '@/utils/formatBytes';
+import { nativeReceipts } from '@/mobile/nativeReceipts';
 import { MAX_ATTACHMENT_BYTES, MAX_TOTAL_ATTACHMENT_BYTES } from '@/utils/attachmentLimits';
 import { holdsOnlyCopy, type ComposerOpenOutcome, type ComposerRequest, type useComposerStore } from '@/stores/composer';
 
@@ -65,7 +66,7 @@ export function rejectedShareMessage(file: BackendSharedContent['rejected'][numb
 export interface ShareTargetDependencies {
   composer: Pick<
     ReturnType<typeof useComposerStore>,
-    'openWithOutcome' | 'whenStored' | 'markStored' | 'isStored' | 'retireSource' | 'keepReceipts' | 'retryHost' | 'isOpen'
+    'openWithOutcome' | 'trackSources' | 'retryHost' | 'isOpen'
   >;
   /** Runs `task` once the stores are loaded: a cold start must not open the composer on an empty app. */
   afterStartup(task: () => Promise<void>): void;
@@ -91,6 +92,7 @@ const handOffs = new WeakMap<object, Map<string, Promise<boolean>>>();
  * resume and focus ask again only when the queue holds something new.
  */
 export async function installShareTarget(deps: ShareTargetDependencies): Promise<void> {
+  const receipts = nativeReceipts(deps.composer);
   const openComposer = (request: ComposerRequest) => new Promise<ComposerOpenOutcome>((resolve) => {
     deps.afterStartup(async () => {
       let outcome: ComposerOpenOutcome = 'interrupted';
@@ -114,7 +116,7 @@ export async function installShareTarget(deps: ShareTargetDependencies): Promise
    */
   async function place(shared: BackendSharedContent): Promise<ComposerRequest | null | false> {
     // Stored or declined before a lost ACK, even in an earlier launch: only the ACK is owed.
-    if (deps.composer.isStored(shared.token)) return null;
+    if (receipts.isStored(shared.token)) return null;
     announce(shared);
     const request = shareToComposerRequest(shared);
     // The test the composer guards by: whatever it would protect is opened before the ack.
@@ -123,7 +125,7 @@ export async function installShareTarget(deps: ShareTargetDependencies): Promise
       if (outcome === 'unsaved' || outcome === 'interrupted') return false;
       if (outcome === 'opened') return request;
     }
-    deps.composer.markStored(shared.token);
+    receipts.markStored(shared.token);
     return null;
   }
 
@@ -134,10 +136,10 @@ export async function installShareTarget(deps: ShareTargetDependencies): Promise
     } catch (error) {
       // The next trigger peeks the same share and retries only the ack.
       console.warn('shared content could not be acknowledged', error);
-      deps.composer.keepReceipts();
+      receipts.keep();
       return false;
     }
-    deps.composer.retireSource(token);
+    receipts.retire(token);
     return true;
   }
 
@@ -147,7 +149,7 @@ export async function installShareTarget(deps: ShareTargetDependencies): Promise
   function handOff(token: string, request: ComposerRequest | null): Promise<boolean> {
     let operation = pending.get(token);
     if (!operation) {
-      const stored = request ? deps.composer.whenStored(request) : Promise.resolve();
+      const stored = request ? receipts.whenStored(request) : Promise.resolve();
       operation = stored.then(() => ack(token)).finally(() => pending.delete(token));
       pending.set(token, operation);
     }

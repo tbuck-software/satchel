@@ -64,6 +64,7 @@ import ComposeView from '@/views/ComposeView.vue';
 import { defineAsyncSurface } from '@/composables/useFocusReturn';
 import { shareToComposerRequest } from '@/mobile/shareTarget';
 import { useComposerStore } from '@/stores/composer';
+import { nativeReceipts } from '@/mobile/nativeReceipts';
 import { useUiStore } from '@/stores/ui';
 
 async function mountOpenComposer() {
@@ -272,7 +273,7 @@ describe('a second composer request while one is open', () => {
     const form = wrapper.findComponent(ComposeView);
     expect(form.vm.$attrs['initial-source-id']).toBe('share-1');
     const stored = vi.fn();
-    void composer.whenStored(request).then(stored);
+    void nativeReceipts(composer).whenStored(request).then(stored);
     form.vm.$emit('stored', 'share-1');
     await flushPromises();
     expect(stored).toHaveBeenCalledOnce();

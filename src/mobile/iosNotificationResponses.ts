@@ -6,6 +6,7 @@ import {
 } from '@/services/backend';
 import { useConfirm } from '@/composables/useConfirm';
 import { useToast } from '@/composables/useToast';
+import { nativeReceipts } from '@/mobile/nativeReceipts';
 import type { useComposerStore } from '@/stores/composer';
 import type { useConnectionStore } from '@/stores/connection';
 import {
@@ -108,6 +109,7 @@ export interface IosNotificationResponses {
 
 export function createIosNotificationResponses(host: IosNotificationResponseHost): IosNotificationResponses {
   const { t, composer, connection } = host;
+  const receipts = nativeReceipts(composer);
   const sharedResponses = sharedMap(notificationResponses, composer);
   const sharedAcks = sharedMap(notificationAcks, composer);
   const responseFailures = sharedMap(notificationFailures, composer);
@@ -172,7 +174,7 @@ export function createIosNotificationResponses(host: IosNotificationResponseHost
     let ack = sharedAcks.get(responseId);
     if (!ack) {
       ack = backendMobileNotificationResponseHandled(responseId)
-        .then(() => composer.retireSource(responseId))
+        .then(() => receipts.retire(responseId))
         .finally(() => sharedAcks.delete(responseId));
       sharedAcks.set(responseId, ack);
     }
@@ -210,7 +212,7 @@ export function createIosNotificationResponses(host: IosNotificationResponseHost
       releaseNotificationResponse(responseId);
     } catch (error) {
       // Completed work stays deduplicated, so the next delivery re-ACKs.
-      composer.keepReceipts();
+      receipts.keep();
       connection.reportBackendError('notifications', error);
       console.warn('mobile notification acknowledgement failed', error);
     }

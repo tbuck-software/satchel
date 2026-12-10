@@ -45,6 +45,7 @@ import { BackendError } from '@/utils/backendErrors';
 import { useThreadsStore } from '@/stores/threads';
 import * as threadActionModule from '@/composables/useThreadActions';
 import { useComposerStore, type ComposerReplaceOutcome } from '@/stores/composer';
+import { nativeReceipts } from '@/mobile/nativeReceipts';
 import { useConnectionStore } from '@/stores/connection';
 import { useConfirm } from '@/composables/useConfirm';
 import { answerConfirms } from '@/test/dialogs';
@@ -1304,7 +1305,7 @@ describe('bootstrap entries', () => {
 
       composeForm.reportStored();
       await vi.waitFor(() => expect(source.acks()).toBe(1));
-      await vi.waitFor(() => expect(composer.isStored('held-item')).toBe(false));
+      await vi.waitFor(() => expect(nativeReceipts(composer).isStored('held-item')).toBe(false));
       expect(composer.instance).toBe(1);
       expect(useConfirm().state.pending).toBeNull();
     });
@@ -1357,7 +1358,7 @@ describe('bootstrap entries', () => {
       const after = newApp();
       boot(useAppBootstrap, after.pinia);
       await vi.waitFor(() => expect(source.acks()).toBe(2));
-      await vi.waitFor(() => expect(after.composer.isStored('held-item')).toBe(false));
+      await vi.waitFor(() => expect(nativeReceipts(after.composer).isStored('held-item')).toBe(false));
       expect(after.composer.isOpen).toBe(false);
     });
 

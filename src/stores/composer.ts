@@ -2,7 +2,6 @@ import { computed, ref } from 'vue';
 import { defineStore } from 'pinia';
 import { t } from '@/i18n/runtime';
 import { backendCommandsAvailable, backendFocusDraftEditor } from '@/services/backend';
-import { nativeSourcePersistence } from '@/persistence/nativeSources';
 import { setMailtoOpener } from '@/utils/mailtoOpener';
 import type { BackendOutgoingAttachment } from '@/types/composer';
 
@@ -28,7 +27,8 @@ export interface ComposerRequest {
   unsavedContent?: boolean;
   /**
    * The native item behind the request (share token, notification response id).
-   * It is acknowledged only after `whenStored`; delivered again, it changes nothing.
+   * It is acknowledged only once stored (`@/mobile/nativeReceipts`); delivered
+   * again, it changes nothing.
    */
   sourceId?: string;
   /** Reply to this message of the thread, not to the latest external sender. */
@@ -69,6 +69,12 @@ export type ComposerReplaceGuard = (next: ComposerRequest) => Promise<ComposerRe
  */
 export type ComposerOpenOutcome = 'opened' | 'focused' | 'kept' | 'unsaved' | 'interrupted';
 
+/** What the composer tells, and asks, whoever acknowledges native content. */
+export interface SourceReceipts {
+  markStored(sourceId: string): void;
+  isStored(sourceId: string): boolean;
+}
+
 /**
  * How long a request waits for the host's guard before a body that exists
  * nowhere else. App.vue loads the host as a chunk once the first request is
@@ -96,58 +102,16 @@ export const useComposerStore = defineStore('composer', () => {
   const hostWaiters = new Set<() => void>();
   /** Settles once every request so far is decided; `null` while idle. */
   let openTail: Promise<void> | null = null;
-  /** Sources whose content no longer lives only in this window's memory, until native drops them. */
-  const storedSources = new Set(nativeSourcePersistence.read());
-  /** Dropped by native in this run; a later save or close must not bring them back. */
-  const retiredSources = new Set<string>();
-  /** The one pending wait of each source, however many callers share it. */
-  const pendingSources = new Map<string, { promise: Promise<void>; resolve: () => void }>();
+  /** Hears of stored sources; installed by the mobile code that delivers them. */
+  let receipts: SourceReceipts | null = null;
 
-  /** Storage may refuse, so a failed ACK, which needs the receipts, writes them again. */
-  function keepReceipts() {
-    if (!nativeSourcePersistence.write([...storedSources])) console.warn('native receipts could not be saved');
-  }
-
-  function settleSource(sourceId: string) {
-    pendingSources.get(sourceId)?.resolve();
-    pendingSources.delete(sourceId);
+  function trackSources(next: SourceReceipts) {
+    receipts = next;
   }
 
   /** A copy or draft holds the source's content, or the user is done with it. */
   function markStored(sourceId: string | undefined) {
-    if (!sourceId || retiredSources.has(sourceId)) return;
-    storedSources.add(sourceId);
-    // Written before anyone can ACK, so a lost ACK survives a restart.
-    keepReceipts();
-    settleSource(sourceId);
-  }
-
-  function isStored(sourceId: string): boolean {
-    return storedSources.has(sourceId);
-  }
-
-  /** Native confirmed the removal: the id will not be delivered again. */
-  function retireSource(sourceId: string) {
-    retiredSources.add(sourceId);
-    storedSources.delete(sourceId);
-    keepReceipts();
-    settleSource(sourceId);
-  }
-
-  /**
-   * Settles once the native item behind `next` may be acknowledged. `'opened'` is
-   * memory only: a failed host chunk or a quit would still lose the content.
-   */
-  function whenStored(next: ComposerRequest): Promise<void> {
-    const { sourceId } = next;
-    if (!sourceId || !holdsOnlyCopy(next) || isStored(sourceId) || retiredSources.has(sourceId)) return Promise.resolve();
-    let pending = pendingSources.get(sourceId);
-    if (!pending) {
-      let resolve!: () => void;
-      const promise = new Promise<void>((done) => { resolve = done; });
-      pendingSources.set(sourceId, pending = { promise, resolve });
-    }
-    return pending.promise;
+    if (sourceId) receipts?.markStored(sourceId);
   }
 
   function setReplaceGuard(guard: ComposerReplaceGuard): () => void {
@@ -232,7 +196,7 @@ export const useComposerStore = defineStore('composer', () => {
       retryHost();
       return 'opened';
     }
-    if (sourceId && isStored(sourceId)) return 'opened';
+    if (sourceId && receipts?.isStored(sourceId)) return 'opened';
     // One window per draft: a draft open in a popout is brought forward there.
     if (normalized.draftId && backendCommandsAvailable()) {
       try {
@@ -325,10 +289,7 @@ export const useComposerStore = defineStore('composer', () => {
     open,
     openWithOutcome,
     markStored,
-    whenStored,
-    isStored,
-    retireSource,
-    keepReceipts,
+    trackSources,
     retryHost,
     openNew,
     openEmail,

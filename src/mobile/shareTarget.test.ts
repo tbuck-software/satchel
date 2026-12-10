@@ -5,6 +5,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import { watch } from 'vue';
 import type { BackendSharedContent } from '@/services/backend';
 import { useComposerStore, type ComposerReplaceOutcome, type ComposerRequest } from '@/stores/composer';
+import { nativeReceipts } from '@/mobile/nativeReceipts';
 
 const backend = vi.hoisted(() => ({ backendTakePendingShare: vi.fn(), backendAckPendingShare: vi.fn(), backendFocusDraftEditor: vi.fn(), backendCommandsAvailable: vi.fn(() => false) }));
 const events = vi.hoisted(() => ({
@@ -457,7 +458,7 @@ describe('installShareTarget', () => {
     await new Promise((resolve) => setTimeout(resolve));
     expect(backend.backendAckPendingShare).toHaveBeenCalledExactlyOnceWith(token);
     // Native dropped it, so there is nothing left to remember.
-    expect(composer.isStored(token)).toBe(false);
+    expect(nativeReceipts(composer).isStored(token)).toBe(false);
   });
 
   it('leaves the acknowledgement of a disposed bootstrap to one operation', async () => {
