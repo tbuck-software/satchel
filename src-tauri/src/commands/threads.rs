@@ -435,8 +435,8 @@ pub async fn update_thread_organization(
 }
 
 /// Archiving has no IPC command: the frontend reaches it through
-/// `move_threads`, and the notification quick action calls this directly.
-#[cfg(any(target_os = "macos", test))]
+/// `move_threads`, and desktop quick actions call this directly.
+#[cfg(any(desktop, test))]
 pub(crate) async fn archive_threads_inner(
     pool: &SqlitePool,
     state: &AppState,
@@ -462,7 +462,7 @@ pub(crate) async fn archive_threads_inner(
 }
 
 /// The bus announcement for threads a move committed, with the state it left them in.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(desktop, test))]
 pub(crate) fn committed_changes(
     committed: &[satchel_core::mail_actions::CommittedThread],
 ) -> Vec<crate::events::bus::ThreadChange> {
