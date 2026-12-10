@@ -11,7 +11,7 @@ pub use super::keychain_gate::{
     is_keychain_access_error, KEYCHAIN_ACCESS_DENIED, KEYCHAIN_PROMPT_PENDING,
 };
 #[cfg(desktop)]
-use super::keychain_gate::{KeychainFailure, GATE};
+use super::keychain_gate::{Access, KeychainFailure, GATE};
 use super::master_key_guard;
 pub use super::master_key_guard::KeyCheck;
 
@@ -197,8 +197,8 @@ fn key_for_remembered_profile(
     load(profile_dir).map_err(key_load_failure)
 }
 
-/// Lets each keychain entry that is waiting or was refused ask once. Call only
-/// after the app has said why the system will ask.
+/// Lets the keychain request that last asked, or was refused, ask once. Call
+/// only after the app has said why the system will ask.
 pub fn consent_to_keychain_prompts() {
     #[cfg(desktop)]
     GATE.consent();
@@ -1349,7 +1349,7 @@ fn migrate_into_keychain(
 
 #[cfg(desktop)]
 fn store_keychain_account(account: &str, key: &[u8; 32]) -> Result<(), String> {
-    GATE.change(account, || {
+    GATE.change(account, Access::Write, || {
         keyring::Entry::new(KEYRING_SERVICE, account)
             .and_then(|entry| entry.set_password(&STANDARD.encode(key)))
             .map_err(|err| KeychainFailure::keyring(&err))
@@ -1358,7 +1358,7 @@ fn store_keychain_account(account: &str, key: &[u8; 32]) -> Result<(), String> {
 
 #[cfg(desktop)]
 fn delete_keychain_account(account: &str) -> Result<(), String> {
-    GATE.change(account, || {
+    GATE.change(account, Access::Delete, || {
         let entry =
             keyring::Entry::new(KEYRING_SERVICE, account).map_err(KeychainFailure::other)?;
         match entry.delete_credential() {
@@ -2807,6 +2807,61 @@ mod desktop_migration_tests {
                 assert!(!master_key_file_path(profile.path()).exists());
             }
         }
+    }
+
+    /// A new profile on a system that asks before it stores: explain, Continue,
+    /// and the key is written once, with no file beside it.
+    #[test]
+    fn a_new_key_is_written_after_the_user_agrees_to_the_question() {
+        use crate::utils::keychain_gate::{InteractionSwitch, PromptGate};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Mutex;
+
+        struct Switch(AtomicBool);
+        impl InteractionSwitch for Switch {
+            fn allowed(&self) -> Result<bool, i32> {
+                Ok(self.0.load(Ordering::SeqCst))
+            }
+            fn set_allowed(&self, allowed: bool) -> Result<(), i32> {
+                self.0.store(allowed, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+        let switch: &'static Switch = Box::leak(Box::new(Switch(AtomicBool::new(true))));
+        let gate = PromptGate::new(switch);
+        let stored = Mutex::new(None);
+        let profile = tempfile::tempdir().unwrap();
+        let load_or_create = || {
+            load_desktop_master_key(
+                profile.path(),
+                || gate.read_key("own", || Ok(*stored.lock().unwrap())),
+                |key| {
+                    gate.change("own", Access::Write, || {
+                        if !switch.allowed().unwrap() {
+                            return Err(KeychainFailure {
+                                status: Some(-25308),
+                                message: "interaction not allowed".into(),
+                            });
+                        }
+                        *stored.lock().unwrap() = Some(*key);
+                        Ok(())
+                    })
+                },
+                || Ok(None),
+                || Ok(None),
+                true,
+                real_guard(profile.path()),
+            )
+        };
+
+        assert_eq!(load_or_create().unwrap_err(), KEYCHAIN_PROMPT_PENDING);
+        assert_eq!(*stored.lock().unwrap(), None);
+        gate.consent();
+        let key = load_or_create().unwrap();
+
+        assert_eq!(*stored.lock().unwrap(), Some(key));
+        assert_eq!(load_or_create(), Ok(key));
+        assert!(!master_key_file_path(profile.path()).exists());
     }
 
     #[test]

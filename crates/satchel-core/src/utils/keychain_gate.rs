@@ -126,14 +126,24 @@ mod gate {
         }
     }
 
-    /// Entries by what the user has been told about them.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Access {
+        Read,
+        Write,
+        Delete,
+    }
+
+    /// One operation on one entry: what a question is about.
+    type Request = (String, Access);
+
+    /// Requests by what the user has been told about them.
     #[derive(Default)]
     struct Entries {
-        /// The system would have asked; nobody has explained why yet.
-        pending: Vec<String>,
-        /// Explained: the next call may ask.
-        consented: Vec<String>,
-        denied: Vec<String>,
+        /// The last request told to ask first, or refused: the one being explained.
+        asking: Option<Request>,
+        /// Explained: this one call may ask.
+        consented: Option<Request>,
+        denied: Vec<Request>,
         /// Keys read after the user was asked.
         answered: Vec<(String, [u8; 32])>,
     }
@@ -162,18 +172,12 @@ mod gate {
         }
     }
 
-    fn remember(list: &mut Vec<String>, account: &str) {
-        if !list.iter().any(|entry| entry == account) {
-            list.push(account.to_string());
-        }
-    }
-
     impl PromptGate {
         pub(crate) const fn new(switch: &'static dyn InteractionSwitch) -> Self {
             Self {
                 entries: Mutex::new(Entries {
-                    pending: Vec::new(),
-                    consented: Vec::new(),
+                    asking: None,
+                    consented: None,
                     denied: Vec::new(),
                     answered: Vec::new(),
                 }),
@@ -187,13 +191,12 @@ mod gate {
         }
 
         /// The user has read why the system will ask, or wants to try again:
-        /// each entry waiting or refused may ask once.
+        /// the request that last asked may do so once.
         pub(crate) fn consent(&self) {
             let mut entries = self.entries();
-            let mut asked = std::mem::take(&mut entries.pending);
-            asked.append(&mut entries.denied);
-            for account in asked {
-                remember(&mut entries.consented, &account);
+            if let Some(request) = entries.asking.take() {
+                entries.denied.retain(|denied| *denied != request);
+                entries.consented = Some(request);
             }
         }
 
@@ -209,9 +212,12 @@ mod gate {
                 if let Some((_, key)) = entries.answered.iter().find(|(name, _)| name == account) {
                     return Ok(Some(*key));
                 }
-                entries.consented.iter().any(|entry| entry == account)
+                entries
+                    .consented
+                    .as_ref()
+                    .is_some_and(|(name, access)| name == account && *access == Access::Read)
             };
-            let key = self.run(account, read)?;
+            let key = self.run(account, Access::Read, read)?;
             if let (true, Some(key)) = (asking, key) {
                 self.entries().answered.push((account.to_string(), key));
             }
@@ -222,10 +228,11 @@ mod gate {
         pub(crate) fn change<T>(
             &self,
             account: &str,
+            access: Access,
             call: impl FnOnce() -> Result<T, KeychainFailure>,
         ) -> Result<T, String> {
             self.entries().answered.retain(|(name, _)| name != account);
-            self.run(account, call)
+            self.run(account, access, call)
         }
 
         /// The kept keys turned out wrong: read the keychain again.
@@ -233,39 +240,46 @@ mod gate {
             self.entries().answered.clear();
         }
 
-        /// Runs one keychain call on `account`, asking the user only with consent.
-        pub(crate) fn run<T>(
+        /// Runs one keychain call, asking the user only with consent.
+        fn run<T>(
             &self,
             account: &str,
+            access: Access,
             call: impl FnOnce() -> Result<T, KeychainFailure>,
         ) -> Result<T, String> {
             let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+            let request = (account.to_string(), access);
             let interactive = {
                 let mut entries = self.entries();
-                if entries.denied.iter().any(|entry| entry == account) {
+                if entries.denied.contains(&request) {
+                    entries.asking = Some(request);
                     return Err(KEYCHAIN_ACCESS_DENIED.to_string());
                 }
-                let before = entries.consented.len();
-                entries.consented.retain(|entry| entry != account);
-                entries.consented.len() < before
+                let granted = entries.consented.as_ref() == Some(&request);
+                if granted {
+                    entries.consented = None;
+                }
+                granted
             };
             let result = if interactive {
                 call()
             } else {
                 // No call at all unless the question is certainly switched off.
                 let Some(_restore) = self.silence() else {
-                    remember(&mut self.entries().pending, account);
+                    self.entries().asking = Some(request);
                     return Err(KEYCHAIN_PROMPT_PENDING.to_string());
                 };
                 call()
             };
             result.map_err(|failure| match failure.status {
                 Some(USER_CANCELED | AUTH_FAILED | INTERACTION_NOT_ALLOWED) if !interactive => {
-                    remember(&mut self.entries().pending, account);
+                    self.entries().asking = Some(request);
                     KEYCHAIN_PROMPT_PENDING.to_string()
                 }
                 Some(USER_CANCELED | AUTH_FAILED) => {
-                    remember(&mut self.entries().denied, account);
+                    let mut entries = self.entries();
+                    entries.denied.push(request.clone());
+                    entries.asking = Some(request);
                     KEYCHAIN_ACCESS_DENIED.to_string()
                 }
                 _ => failure.message,
@@ -328,8 +342,10 @@ mod gate {
 
         /// What the system would see: whether it may ask during the call.
         fn may_ask(gate: &PromptGate, switch: &Switch, account: &str) -> bool {
-            gate.run(account, || Ok(switch.allowed.load(Ordering::SeqCst)))
-                .unwrap()
+            gate.change(account, Access::Read, || {
+                Ok(switch.allowed.load(Ordering::SeqCst))
+            })
+            .unwrap()
         }
 
         #[test]
@@ -338,7 +354,7 @@ mod gate {
             let gate = PromptGate::new(switch);
             for code in [USER_CANCELED, AUTH_FAILED, INTERACTION_NOT_ALLOWED] {
                 assert_eq!(
-                    gate.run("a", || status(code)).unwrap_err(),
+                    gate.change("a", Access::Read, || status(code)).unwrap_err(),
                     KEYCHAIN_PROMPT_PENDING
                 );
             }
@@ -347,6 +363,31 @@ mod gate {
             assert!(may_ask(&gate, switch, "a"));
             assert!(!may_ask(&gate, switch, "a"), "spent");
             assert!(switch.allowed.load(Ordering::SeqCst), "restored");
+        }
+
+        #[test]
+        fn consent_goes_to_the_one_request_that_asked() {
+            let switch = switch(true, false);
+            let gate = PromptGate::new(switch);
+            for account in ["a", "b"] {
+                gate.change(account, Access::Read, || status(INTERACTION_NOT_ALLOWED))
+                    .unwrap_err();
+            }
+            gate.consent();
+            assert!(!may_ask(&gate, switch, "a"), "waits for its own question");
+            assert_eq!(
+                gate.change("b", Access::Write, || Ok(switch
+                    .allowed
+                    .load(Ordering::SeqCst))),
+                Ok(false),
+                "the question was about reading"
+            );
+            assert!(may_ask(&gate, switch, "b"));
+
+            gate.change("a", Access::Delete, || status(INTERACTION_NOT_ALLOWED))
+                .unwrap_err();
+            gate.consent();
+            assert!(!may_ask(&gate, switch, "a"), "not what asked");
         }
 
         #[test]
@@ -360,7 +401,9 @@ mod gate {
         #[test]
         fn nothing_is_read_when_the_question_cannot_be_switched_off() {
             let gate = PromptGate::new(switch(true, true));
-            let result: Result<(), _> = gate.run("a", || panic!("the entry must not be touched"));
+            let result: Result<(), _> = gate.change("a", Access::Read, || {
+                panic!("the entry must not be touched")
+            });
             assert_eq!(result.unwrap_err(), KEYCHAIN_PROMPT_PENDING);
         }
 
@@ -369,18 +412,19 @@ mod gate {
             for code in [USER_CANCELED, AUTH_FAILED] {
                 let switch = switch(true, false);
                 let gate = PromptGate::new(switch);
-                gate.run("a", || status(INTERACTION_NOT_ALLOWED))
+                gate.change("a", Access::Read, || status(INTERACTION_NOT_ALLOWED))
                     .unwrap_err();
                 gate.consent();
                 assert_eq!(
-                    gate.run("a", || status(code)).unwrap_err(),
+                    gate.change("a", Access::Read, || status(code)).unwrap_err(),
                     KEYCHAIN_ACCESS_DENIED
                 );
-                let again: Result<(), _> =
-                    gate.run("a", || panic!("a refused entry must not be touched again"));
+                let again: Result<(), _> = gate.change("a", Access::Read, || {
+                    panic!("a refused entry must not be touched again")
+                });
                 assert_eq!(again.unwrap_err(), KEYCHAIN_ACCESS_DENIED);
                 // Another entry was not refused.
-                assert!(gate.run("b", || Ok(())).is_ok());
+                assert!(gate.change("b", Access::Read, || Ok(())).is_ok());
                 gate.consent();
                 assert!(may_ask(&gate, switch, "a"));
             }
@@ -390,15 +434,15 @@ mod gate {
         fn a_locked_or_broken_store_is_not_a_refusal() {
             let gate = PromptGate::new(switch(true, false));
             for code in [INTERACTION_NOT_ALLOWED, -25291] {
-                gate.run("a", || status(INTERACTION_NOT_ALLOWED))
+                gate.change("a", Access::Read, || status(INTERACTION_NOT_ALLOWED))
                     .unwrap_err();
                 gate.consent();
                 assert_eq!(
-                    gate.run("a", || status(code)).unwrap_err(),
+                    gate.change("a", Access::Read, || status(code)).unwrap_err(),
                     format!("status {code}")
                 );
             }
-            assert!(gate.run("a", || Ok(())).is_ok());
+            assert!(gate.change("a", Access::Read, || Ok(())).is_ok());
         }
 
         #[test]
@@ -412,7 +456,7 @@ mod gate {
             assert_eq!(gate.read_key("a", || Ok(Some([1; 32]))), Ok(Some([1; 32])));
             assert_eq!(gate.read_key("a", || panic!("kept")), Ok(Some([1; 32])));
             // A write replaces what was kept.
-            gate.change("a", || Ok(())).unwrap();
+            gate.change("a", Access::Write, || Ok(())).unwrap();
             assert_eq!(gate.read_key("a", || Ok(None)), Ok(None));
             // A silent read is not kept: the entry may change under us.
             assert_eq!(gate.read_key("b", || Ok(Some([2; 32]))), Ok(Some([2; 32])));
@@ -423,14 +467,14 @@ mod gate {
         fn keychain_calls_take_turns() {
             let switch = switch(true, false);
             let gate: &'static PromptGate = Box::leak(Box::new(PromptGate::new(switch)));
-            gate.run("a", || status(INTERACTION_NOT_ALLOWED))
+            gate.change("a", Access::Read, || status(INTERACTION_NOT_ALLOWED))
                 .unwrap_err();
             gate.consent();
             let (inside, entered) = std::sync::mpsc::channel();
             let (release, wait) = std::sync::mpsc::channel::<()>();
             // A question is on screen: the user has not answered yet.
             let asking = std::thread::spawn(move || {
-                gate.run("a", || {
+                gate.change("a", Access::Read, || {
                     inside.send(()).unwrap();
                     wait.recv().unwrap();
                     Ok(switch.allowed.load(Ordering::SeqCst))
@@ -438,7 +482,9 @@ mod gate {
             });
             entered.recv().unwrap();
             let silent = std::thread::spawn(move || {
-                gate.run("b", || Ok(switch.allowed.load(Ordering::SeqCst)))
+                gate.change("b", Access::Read, || {
+                    Ok(switch.allowed.load(Ordering::SeqCst))
+                })
             });
             std::thread::sleep(std::time::Duration::from_millis(50));
             assert!(!silent.is_finished(), "waits for the question to close");

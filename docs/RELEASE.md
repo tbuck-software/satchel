@@ -114,11 +114,12 @@ read only when the profile's database holds secrets that its own key does not
 open. Moving between builds signed by different identities asks once.
 
 Every keychain call is silent first, and all of them take turns. If macOS would
-have to ask, a banner says why; **Continue** lets that one entry ask once. A
-refusal leaves the sign-ins locked and is not repeated until **Try again**. If
-the system's question cannot be switched off, the entry is not touched. A staged
-restore is applied before any window exists, so it explains in a native dialog;
-**Cancel** keeps the staged backup and its key.
+have to ask, a banner says why; **Continue** lets the request that asked (that
+entry, to read, write or delete it) ask once. A refusal leaves the sign-ins
+locked and is not repeated until **Try again**. If the system's question cannot
+be switched off, the entry is not touched. A staged restore is applied before
+any window exists, so it explains in a native dialog; **Cancel** keeps the staged
+backup and its key.
 
 ### Acceptance test for the keychain questions
 
