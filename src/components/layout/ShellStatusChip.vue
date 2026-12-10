@@ -66,7 +66,7 @@ function review() {
 </script>
 
 <template>
-  <span v-if="status.kind.value || sheetOpen || failuresOpen || progressOpen" ref="root" class="shell-status">
+  <span v-if="status.kind.value" ref="root" class="shell-status">
     <CardButton
       v-if="actionable"
       class="shell-status__chip"
@@ -89,10 +89,11 @@ function review() {
       <span class="shell-status__dot" aria-hidden="true" />
       <span class="shell-status__label">{{ status.label.value }}</span>
     </span>
-    <SyncProgressDetails v-if="progressUsed" :open="progressOpen" @close="close" />
-    <ShellStatusSheet v-if="sheetUsed" :open="sheetOpen" @close="close" @review="review" />
-    <SyncFailures v-if="failuresUsed" :open="failuresOpen" @close="close" />
   </span>
+  <!-- Outside the chip: a status that clears must not take an open sheet with it. -->
+  <SyncProgressDetails v-if="progressUsed" :open="progressOpen" @close="close" />
+  <ShellStatusSheet v-if="sheetUsed" :open="sheetOpen" @close="close" @review="review" />
+  <SyncFailures v-if="failuresUsed" :open="failuresOpen" @close="close" />
 </template>
 
 <style scoped>

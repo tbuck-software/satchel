@@ -90,7 +90,7 @@ const label = computed(() => {
 </script>
 
 <template>
-  <div v-if="failureCount > 0 || visible || progressOpen" ref="root">
+  <div v-if="failureCount > 0 || visible" ref="root">
   <AppBanner
     v-if="failureCount > 0 && props.bannerFailures"
     class="sync-failure-banner"
@@ -119,9 +119,10 @@ const label = computed(() => {
     <span class="sync-status__dot" aria-hidden="true" />
     <span class="sync-status__text">{{ label }}</span>
   </p>
+  </div>
+  <!-- Outside the line: a status that clears must not take an open sheet with it. -->
   <SyncProgressDetails v-if="progressUsed" :open="progressOpen" @close="closeProgress" />
   <SyncFailures v-if="failureCount > 0 || failuresUsed" :open="failuresOpen" @close="closeFailures" />
-  </div>
 </template>
 
 <style scoped>

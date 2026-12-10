@@ -668,6 +668,28 @@ test.describe('on a phone shell', () => {
     await expect(failures.getByRole('button').first()).toBeFocused();
   });
 
+  test('the failure sheet slides down after the status that opened it cleared', async ({ page }) => {
+    const slides = await countSlides(page);
+    await page.goto('/');
+    const chip = page.getByRole('button', { name: '2 to review', exact: true }).filter({ visible: true });
+    const failures = dialog(page, 'Needs attention');
+    await chip.click();
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.slides)).toBe('1');
+    await slides();
+    await page.evaluate(async () => {
+      const outbox = '/src/stores/outbox.ts';
+      const connection = '/src/stores/connection.ts';
+      const { useOutboxStore } = await import(outbox);
+      const { useConnectionStore } = await import(connection);
+      useOutboxStore().items = [];
+      Object.assign(useConnectionStore(), { failedSends: 0, failedRemoteMutations: 0 });
+    });
+    await expect(chip).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.slides)).toBe('1');
+    await expect(failures).toHaveCount(0);
+  });
+
   test('closing the folder picker returns to All folders in the mailbox sheet', async ({ page }) => {
     await page.goto('/');
     const mailbox = page.locator('.list-pane').getByRole('button', { name: /switch mailbox/i });
