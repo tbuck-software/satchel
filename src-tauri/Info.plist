@@ -11,6 +11,9 @@
   </array>
   <key>NSContactsUsageDescription</key>
   <string>Satchel nutzt deine Kontakte, um Profilbilder bekannter Absender anzuzeigen.</string>
+  <!-- Tells the installers that the binary answers `pre-install-backup`. -->
+  <key>SatchelPreInstallBackup</key>
+  <true/>
   <key>LSFileQuarantineEnabled</key>
   <true/>
 </dict>

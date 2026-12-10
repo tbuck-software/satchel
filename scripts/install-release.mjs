@@ -5,6 +5,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import config from '../src-tauri/tauri.conf.json' with { type: 'json' };
+import { appCanBackUp, backupThroughApp, SECURITY_PROMPT_NOTE } from './app-backup.mjs';
 import { copyProfileMasterKey, removeBackupMasterKey } from './profile-master-key.mjs';
 import { processListContainsApp } from './install-mac-helpers.mjs';
 import { compareReleaseVersions, PLATFORMS, RELEASE_REPOSITORY, verifyUpdate } from './release-model.mjs';
@@ -63,16 +64,17 @@ function refuseDowngrade(version) {
 function backup() {
   const db = join(profile, 'satchel.db');
   if (!existsSync(db)) return;
+  if (appCanBackUp(installed)) {
+    console.log(`Backed up the data to ${backupThroughApp(installed)}`);
+    return;
+  }
   const backups = join(profile, 'backups');
   const destination = join(backups, 'pre-install-' + new Date().toISOString().replace(/[:.]/g, '-'));
   mkdirSync(destination, { recursive: true, mode: 0o700 });
   const snapshot = join(destination, 'satchel.db');
   execFileSync('sqlite3', [db, `.backup '${snapshot.replace(/'/g, "''")}'`], { stdio: 'inherit' });
-  if (process.platform === 'darwin') {
-    console.log('Backing up the master key. If macOS asks for your login keychain password for "security", '
-      + 'it is for this backup; "Always Allow" avoids the next question.');
-  }
-  copyProfileMasterKey(profile, destination, { backup: true });
+  console.log(SECURITY_PROMPT_NOTE);
+  copyProfileMasterKey(profile, destination, { backup: true, database: snapshot });
   const previous = readdirSync(backups).filter(value => /^pre-(install|import)-/.test(value))
     .sort((a, b) => b.replace(/^pre-(install|import)-/, '').localeCompare(a.replace(/^pre-(install|import)-/, '')));
   for (const old of previous.slice(3)) {

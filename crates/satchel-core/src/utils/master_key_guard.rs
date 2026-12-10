@@ -129,7 +129,7 @@ impl Evidence {
     }
 
     /// Nothing is sealed, so a new key cannot orphan anything.
-    fn is_unsealed(&self) -> bool {
+    pub(crate) fn is_unsealed(&self) -> bool {
         self.check.is_none() && self.samples.is_empty()
     }
 }

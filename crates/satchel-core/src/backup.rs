@@ -26,6 +26,8 @@ use crate::{
     },
 };
 
+#[cfg(desktop)]
+pub mod pre_install;
 pub mod publication;
 
 const READY: &str = "satchel.restore-ready.json";

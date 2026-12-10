@@ -22,6 +22,8 @@ mod connection_state;
 #[cfg(target_os = "android")]
 pub mod notification_actions;
 pub mod plugins;
+#[cfg(target_os = "macos")]
+mod pre_install;
 pub mod sync;
 pub mod utils;
 
@@ -116,6 +118,12 @@ impl AppState {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context = tauri::generate_context!();
+    // The installers' backup: no window, no second instance, just the answer.
+    #[cfg(target_os = "macos")]
+    if std::env::args().nth(1).as_deref() == Some(pre_install::ARGUMENT) {
+        std::process::exit(pre_install::run(&context.config().identifier));
+    }
     commands::notifications::notification_session_started_at();
     #[cfg(debug_assertions)]
     let _ = dotenvy::dotenv();
@@ -1086,7 +1094,7 @@ pub fn run() {
             commands::share_target::take_pending_share,
             commands::share_target::ack_pending_share,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("failed to build satchel tauri app")
         .run(|app, event| {
             #[cfg(target_os = "macos")]

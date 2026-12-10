@@ -97,9 +97,13 @@ read only when the profile's database holds secrets that its own key does not
 open. Moving between builds signed by different identities asks once.
 
 The command-line installers (`install:mac`, `install:daily:mac`,
-`install-satchel.mjs`) copy the key into the pre-install backup with
-`/usr/bin/security`, which is not the app: macOS can ask once on its behalf, and
-they say so before it does. In-app updates do not.
+`install-satchel.mjs`) ask the installed app for the pre-install backup
+(`satchel --pre-install-backup`), so no key leaves the app's own keychain access
+and macOS does not ask. An installed version from before that flag is not
+started for it: the installer reads the key with `/usr/bin/security` itself,
+macOS asks on its behalf, and the installer says to choose **Allow**, never
+**Always Allow**, because any script can run that tool. Either way the key is
+checked against the snapshot first.
 
 Every keychain call is silent first, and all of them take turns. If macOS would
 have to ask, a banner says why; **Continue** lets that one entry ask once. A

@@ -2,11 +2,24 @@ import { describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { copyProfileMasterKey, LOCAL_KEY_MARKER, profileKeyringAccount, removeBackupMasterKey } from './profile-master-key.mjs';
+import { createCipheriv, createHash } from 'node:crypto';
+import {
+  copyProfileMasterKey as copy,
+  inspectDatabase,
+  LOCAL_KEY_MARKER,
+  profileKeyringAccount,
+  PROTECTED_COLUMNS,
+  removeBackupMasterKey,
+} from './profile-master-key.mjs';
 
 const vectors = JSON.parse(readFileSync(new URL('../tests/fixtures/profile-keyring-accounts.json', import.meta.url), 'utf8'));
 const key = Buffer.alloc(32, 7).toString('base64');
 const oldKey = Buffer.alloc(32, 9).toString('base64');
+
+/** A sealed database that any well-formed key opens, unless a test says otherwise. */
+const anyKey = () => ({ sealed: true, opens: () => true });
+/** @param {string} source @param {string} destination @param {Parameters<typeof copy>[2]} [options] */
+const copyProfileMasterKey = (source, destination, options) => copy(source, destination, { inspect: anyKey, ...options });
 
 /** @param {number} status @returns {import('node:child_process').SpawnSyncReturns<string>} */
 function commandResult(status, stdout = '', stderr = '') {
@@ -147,4 +160,53 @@ describe('profile master keys', () => {
     expect(() => copyProfileMasterKey(source, destination, { run })).toThrow('Invalid backup');
     expect(run).not.toHaveBeenCalled();
   }));
+
+  it('reads no entry at all for a database that seals nothing', () => fixture(({ source, destination, store, run }) => {
+    store.set('pgp-master-key-v1', key);
+    const empty = () => ({ sealed: false, opens: () => true });
+    expect(copyProfileMasterKey(source, destination, { run, inspect: empty, backup: true })).toBe(false);
+    expect(run).not.toHaveBeenCalled();
+    expect(existsSync(join(destination, LOCAL_KEY_MARKER))).toBe(false);
+  }));
+
+  it('accepts only a key that opens the snapshot', () => fixture(({ source, destination, store, run }) => {
+    store.set('pgp-master-key-v1', oldKey);
+    const opensOld = () => ({ sealed: true, opens: (/** @type {string} */ candidate) => candidate === oldKey });
+    copyProfileMasterKey(source, destination, { run, inspect: opensOld });
+    expect(store.get(profileKeyringAccount(destination))).toBe(oldKey);
+
+    store.delete('pgp-master-key-v1');
+    expect(() => copyProfileMasterKey(source, destination, { run, inspect: opensOld })).toThrow('No master key found');
+  }));
+
+  it('judges a key by the fingerprint, or else by opening a stored secret', () => {
+    const nonce = Buffer.alloc(12, 1);
+    const cipher = createCipheriv('aes-256-gcm', Buffer.from(key, 'base64'), nonce);
+    cipher.setAAD(Buffer.from('accounts.config|a'));
+    const sealed = Buffer.concat([cipher.update('{}'), cipher.final(), cipher.getAuthTag()]);
+    const value = `enc:v2:${nonce.toString('base64')}:${sealed.toString('base64')}`;
+    const check = createHash('sha256').update('satchel-master-key-check-v1').update(Buffer.from(key, 'base64')).digest('hex');
+    /** @param {Record<string, unknown[]>} rows @returns {SecurityRunner} */
+    const database = (rows) => (_command, args) => {
+      const table = /FROM (\w+)/.exec(String(args.at(-1)))?.[1] ?? '';
+      if (!(table in rows)) return commandResult(1, '', `Error: no such table: ${table}`);
+      return commandResult(0, JSON.stringify(rows[table]));
+    };
+
+    const bySecret = inspectDatabase('db', database({ accounts: [{ row: 'a', value }] }));
+    expect([bySecret.sealed, bySecret.opens(key), bySecret.opens(oldKey)]).toEqual([true, true, false]);
+    // The same ciphertext on another row is not this database's secret.
+    expect(inspectDatabase('db', database({ accounts: [{ row: 'b', value }] })).opens(key)).toBe(false);
+    const byCheck = inspectDatabase('db', database({ app_settings: [{ value: check }] }));
+    expect([byCheck.sealed, byCheck.opens(key), byCheck.opens(oldKey)]).toEqual([true, true, false]);
+    expect(inspectDatabase('db', database({})).sealed).toBe(false);
+    expect(() => inspectDatabase('db', () => commandResult(1, '', 'database is locked'))).toThrow('Could not inspect');
+  });
+
+  it('inspects the same columns as the Rust key guard', () => {
+    const guard = readFileSync(new URL('../crates/satchel-core/src/utils/master_key_guard.rs', import.meta.url), 'utf8');
+    const rust = [...guard.matchAll(/table: "(\w+)",\s+id_column: "(\w+)",\s+column: "(\w+)"/g)]
+      .map(([, table, id, column]) => ({ table, id, column }));
+    expect(PROTECTED_COLUMNS.map(({ table, id, column }) => ({ table, id, column }))).toEqual(rust);
+  });
 });

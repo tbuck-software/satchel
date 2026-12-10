@@ -21,6 +21,7 @@ import {
   stableInstallProblem,
   versionTagProblem,
 } from './install-mac-helpers.mjs';
+import { appCanBackUp, backupThroughApp, SECURITY_PROMPT_NOTE } from './app-backup.mjs';
 import { copyProfileMasterKey, removeBackupMasterKey } from './profile-master-key.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -270,6 +271,11 @@ function backupAppData() {
     return;
   }
 
+  if (appCanBackUp(channel.targetApp)) {
+    console.log(`Backed up ${channel.appName} data to ${backupThroughApp(channel.targetApp)}`);
+    return;
+  }
+
   const backupDir = join(appSupportRoot, 'backups', `pre-install-${timestamp()}`);
   mkdirSync(backupDir, { recursive: true });
 
@@ -288,11 +294,8 @@ function backupAppData() {
     process.exit(result.status ?? 1);
   }
 
-  console.log(
-    'Backing up the master key. If macOS asks for your login keychain password for "security", '
-      + 'it is for this backup; "Always Allow" avoids the next question.',
-  );
-  copyProfileMasterKey(appSupportRoot, backupDir, { backup: true });
+  console.log(SECURITY_PROMPT_NOTE);
+  copyProfileMasterKey(appSupportRoot, backupDir, { backup: true, database: target });
 
   console.log(`Backed up ${channel.appName} data to ${backupDir}`);
   pruneOldBackups();
