@@ -8,7 +8,7 @@ Notes per published stable release. Changes that have not shipped yet are listed
 - Escape and Back cancel a dialog, menu or sheet that is still loading. A window that fails to load offers a retry and keeps its content.
 - Bottom sheets slide up on their first opening and slide down when closed.
 - macOS: a new profile no longer asks for another installation's keychain entry. When macOS has to ask for the keychain password, Satchel says why first and offers a retry after a refusal. Local installs are signed with your code signing identity when there is one, so the question does not return after every build.
-- Mail you send while the credential key is locked waits and goes out after you unlock, instead of failing. A restore that is still waiting for the key asks at the next start and keeps everything if you cancel.
+- Mail you send while the credential key is locked waits and goes out after you unlock, instead of failing. A restore that is still waiting for the key asks at the next start and keeps everything if you cancel. The command-line installers back up the database without copying any key.
 - iOS: share text, links, images and files from other apps into a new message.
 - Android: Satchel now uses exact alarms for calendar reminders on Android 13 and later. On Android 12, calendar settings say when exact alarms are switched off.
 - DeepL translation, mail merge and tags are removed. Data you already saved stays on your device, unused, and old backups still restore. Rules that added a tag keep their other actions.

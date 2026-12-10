@@ -392,6 +392,10 @@ Thread-Liste 320–760 px). Grenzen im UI-Store, nicht in Komponenten ändern.
   portable Exporte schreiben `pgp-master-key-v1`. Der Schlüssel geht mit einer
   Nutzer-Passphrase umschlossen mit (Argon2id, `wrapped:v1:`); wer ihn blank
   exportieren will, muss pro Sicherung ausdrücklich zustimmen.
+- Ausnahme sind die Sicherungen der Installer (`scripts/pre-install-backup.mjs`):
+  Sie tragen bewusst **keinen** Schlüssel, weil sie nur in dasselbe Profil
+  zurückgehen, dessen Schlüsselbund-Eintrag ein Update nicht anfasst. Skripte
+  lesen, schreiben und löschen keinen Schlüsselbund-Eintrag.
 - Sicherung und Wiederherstellung sind App-Einstellungen (Backup & Export →
   `commands/backup.rs`: `create_backup`, `list_backups`, `restore_backup`,
   `credentials_status`). Restore ersetzt die laufende DB **nicht** sofort:
