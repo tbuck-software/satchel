@@ -160,10 +160,12 @@
             android:name=".background.CalendarReminderReceiver"
             android:exported="false" />
 
+        <!-- System broadcasts reach it unexported; before Android 12 any app may
+             send the alarm permission action. -->
         <receiver
             android:name=".background.BootRescheduleReceiver"
             android:enabled="true"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
