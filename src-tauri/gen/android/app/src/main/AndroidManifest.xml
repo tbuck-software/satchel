@@ -5,9 +5,12 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- On-time calendar reminders. Off by default from Android 14, where
-         reminders fall back to inexact alarms. -->
-    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <!-- On-time calendar reminders. Android 13+ grants USE_EXACT_ALARM at install
+         (Play allows it for calendar apps); 12/12L have the user-toggled one. -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission
+        android:name="android.permission.SCHEDULE_EXACT_ALARM"
+        android:maxSdkVersion="32" />
     <!--
       SPECIAL_USE rather than DATA_SYNC: since Android 15 a dataSync service may
       run six hours in any 24, after which the system stops it and refuses to
@@ -164,6 +167,8 @@
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <!-- Granted on Android 12: turn the inexact reminders into exact ones. -->
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
             </intent-filter>
         </receiver>
 

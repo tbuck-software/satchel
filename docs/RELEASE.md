@@ -383,6 +383,21 @@ callback, use `SATCHEL_ANDROID_GMAIL_REDIRECT_URI` or
 provide its public installed-app credential in
 `SATCHEL_ANDROID_GMAIL_DESKTOP_CLIENT_SECRET`.
 
+### Exact alarms (Android)
+
+The manifest declares `USE_EXACT_ALARM` (Android 13+, granted at install) and
+`SCHEDULE_EXACT_ALARM` up to API 32. Google Play restricts `USE_EXACT_ALARM` and
+asks for a declaration in the Play Console. Use this text:
+
+> Satchel includes a calendar that shows notifications for upcoming events.
+> People set a reminder time on an event (for example 10 minutes before it
+> starts), and Satchel must post that notification at exactly the chosen time,
+> also while the device is idle. Exact alarms are used only for these calendar
+> event reminders. An inexact alarm can arrive several minutes late, after the
+> appointment it announces.
+
+A new use of exact alarms for anything else would need this declaration revisited.
+
 Generated dependency notices, font notices, and the project license are
 included as app resources. Each release includes its
 updater manifest, signatures, standalone installers, and SHA-256 checksums.
