@@ -258,13 +258,16 @@ test('the desktop signature menu returns to the signature switch', async ({ page
   await dismiss(page, signatures, toggle);
 });
 
-test('the sync progress sheet returns to the status line on its first open', async ({ page }) => {
+test('the sync progress sheet takes focus and returns it on every opening', async ({ page }) => {
   await page.goto('/?mockImportPhase=folder&mockOutbox=0');
   const status = page.locator('aside .sync-progress').getByRole('button');
-  await status.click();
   const details = dialog(page, 'Mail sync');
-  await expect(details).toBeVisible();
-  await dismiss(page, details, status);
+  // The sheet stays mounted after the first time.
+  for (let opening = 0; opening < 2; opening += 1) {
+    await status.click();
+    await expect(details.getByRole('button', { name: 'Close', exact: true })).toBeFocused();
+    await dismiss(page, details, status);
+  }
 });
 
 /** Holds a lazy chunk back until the returned function is called. */
