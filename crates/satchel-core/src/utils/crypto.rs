@@ -748,7 +748,7 @@ pub fn load_master_key_locked(profile_dir: &Path) -> Result<[u8; 32], String> {
                 })
             },
             plaintext_fallback_allowed(),
-            &guard,
+            guard,
         )?;
         // Only an authenticated key reaches this point; best effort for a
         // changed path spelling.
