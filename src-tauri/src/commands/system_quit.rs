@@ -17,13 +17,10 @@ pub const BUDGET: Duration = Duration::from_secs(4);
 /// Kept for the second look, whatever the first save and the logout take.
 const RECHECK_BUDGET: Duration = Duration::from_secs(1);
 
-/// The `kAEQuitReason` codes of a session ending; anything else is interactive.
+/// The reasons AERegistry.h lists for `kAEQuitReason`; anything else is interactive.
 pub fn is_system_quit_reason(code: u32) -> bool {
-    matches!(
-        &code.to_be_bytes(),
-        // Quit all, shut down, restart, log out (confirmed and not), and both dialogs.
-        b"quia" | b"shut" | b"rest" | b"rlgo" | b"logo" | b"rrst" | b"rsdn"
-    )
+    // Quit all, shut down, restart, really log out.
+    matches!(&code.to_be_bytes(), b"quia" | b"shut" | b"rest" | b"rlgo")
 }
 
 /// A system shutdown is final: one preparation, one reply.
@@ -249,12 +246,11 @@ mod tests {
     #[test]
     fn only_documented_reasons_make_a_quit_the_systems() {
         let code = |s: &[u8; 4]| u32::from_be_bytes(*s);
-        for reason in [
-            b"quia", b"shut", b"rest", b"rlgo", b"logo", b"rrst", b"rsdn",
-        ] {
+        for reason in [b"quia", b"shut", b"rest", b"rlgo"] {
             assert!(is_system_quit_reason(code(reason)));
         }
-        for other in [b"quit", b"why?", b"LOGO", b"abcd"] {
+        // `logo`, `rrst` and `rsdn` name events that only open a dialog.
+        for other in [b"logo", b"rrst", b"rsdn", b"quit", b"why?", b"abcd"] {
             assert!(!is_system_quit_reason(code(other)));
         }
         assert!(!is_system_quit_reason(0));
