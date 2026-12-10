@@ -281,12 +281,13 @@ pub fn spawn_idle_supervisors(
     let (tx, mut rx) = mpsc::unbounded_channel::<IdleCommand>();
     let active: ActiveAccounts = Arc::new(Mutex::new(HashMap::new()));
     let connections = IdleGauge::default();
+    let logged_out: Arc<std::sync::atomic::AtomicBool> = Default::default();
     let control = IdleControl {
         sender: tx.clone(),
         active: active.clone(),
         connections: connections.clone(),
         quit: Default::default(),
-        logged_out: Default::default(),
+        logged_out: logged_out.clone(),
     };
 
     let pool_root = pool.clone();
@@ -300,6 +301,7 @@ pub fn spawn_idle_supervisors(
         let spawn = |account| {
             spawn_account_task(
                 &active_root,
+                &logged_out,
                 pool_root.clone(),
                 app_root.clone(),
                 events_root.clone(),
@@ -402,8 +404,27 @@ async fn load_account(pool: &SqlitePool, account_id: &str) -> Result<Option<Acco
     .map_err(|err| err.to_string())
 }
 
+/// Registers a supervisor unless a quit has logged out meanwhile: a start queued
+/// by an earlier refused quit must not follow that logout.
+async fn register_supervisor(
+    active: &ActiveAccounts,
+    logged_out: &std::sync::atomic::AtomicBool,
+    id: String,
+    start: impl FnOnce(watch::Receiver<bool>) -> JoinHandle<()>,
+) {
+    // `signal_logout` marks under this lock: either it is seen here or it sees the entry.
+    let mut map = active.lock().await;
+    if logged_out.load(Ordering::SeqCst) {
+        return;
+    }
+    let (shutdown, stop) = watch::channel(false);
+    let handle = start(stop);
+    map.insert(id, ActiveAccount { handle, shutdown });
+}
+
 async fn spawn_account_task(
     active: &ActiveAccounts,
+    logged_out: &std::sync::atomic::AtomicBool,
     pool: SqlitePool,
     app: AppHandle,
     events: Arc<EventBus>,
@@ -413,20 +434,20 @@ async fn spawn_account_task(
     let id = account.id.clone();
     let id_for_handle = id.clone();
     let map_handle = active.clone();
-    let (shutdown, stop) = watch::channel(false);
-    let handle = tauri::async_runtime::spawn(async move {
-        supervise_account(pool, app, events, account, connections, stop).await;
-        // Only remove our own entry: a replacement may already hold the slot.
-        let mut map = map_handle.lock().await;
-        if map
-            .get(&id_for_handle)
-            .is_some_and(|entry| entry.shutdown.is_closed())
-        {
-            map.remove(&id_for_handle);
-        }
-    });
-    let mut map = active.lock().await;
-    map.insert(id, ActiveAccount { handle, shutdown });
+    register_supervisor(active, logged_out, id, |stop| {
+        tauri::async_runtime::spawn(async move {
+            supervise_account(pool, app, events, account, connections, stop).await;
+            // Only remove our own entry: a replacement may already hold the slot.
+            let mut map = map_handle.lock().await;
+            if map
+                .get(&id_for_handle)
+                .is_some_and(|entry| entry.shutdown.is_closed())
+            {
+                map.remove(&id_for_handle);
+            }
+        })
+    })
+    .await;
 }
 
 async fn reload_supervisor_account(
@@ -1060,6 +1081,38 @@ mod tests {
         assert!(commands.try_recv().is_err());
     }
 
+    fn row(id: &str) -> AccountRow {
+        AccountRow {
+            id: id.into(),
+            email: String::new(),
+            provider: "imap".into(),
+            config: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_quit_during_a_resume_gets_no_fresh_supervisors() {
+        let (control, _commands) = IdleControl::test_channel();
+        let started = std::sync::Mutex::new(Vec::new());
+        restart_accounts(&control.active, vec![row("one"), row("two")], |row| {
+            let (control, started) = (control.clone(), &started);
+            async move {
+                let id = row.id.clone();
+                register_supervisor(&control.active, &control.logged_out, id, |mut stop| {
+                    started.lock().unwrap().push(row.id);
+                    tauri::async_runtime::spawn(async move {
+                        let _ = stop.wait_for(|stop| *stop).await;
+                    })
+                })
+                .await;
+                // The next quit logs out while replacements are still coming.
+                assert!(control.signal_logout());
+            }
+        })
+        .await;
+        assert_eq!(*started.lock().unwrap(), ["one"]);
+    }
+
     #[tokio::test]
     async fn resuming_starts_a_supervisor_per_account_after_the_old_ones() {
         let (shutdown, mut stop) = watch::channel(false);
@@ -1076,15 +1129,8 @@ mod tests {
             .lock()
             .await
             .insert("old".into(), ActiveAccount { handle, shutdown });
-        let account = |id: &str| AccountRow {
-            id: id.into(),
-            email: String::new(),
-            provider: "imap".into(),
-            config: String::new(),
-        };
-
         let mut started = Vec::new();
-        restart_accounts(&active, vec![account("old"), account("other")], |row| {
+        restart_accounts(&active, vec![row("old"), row("other")], |row| {
             assert!(stopped.load(Ordering::SeqCst), "the old one still runs");
             started.push(row.id);
             std::future::ready(())
