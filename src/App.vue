@@ -65,11 +65,7 @@ const loadComposerHost = () => import('@/components/mail/ComposerHost.vue');
 const ComposerHost = defineAsyncSurface(loadComposerHost, {
   // A new request retries a failed load.
   request: 'data-request',
-  // Text or files that may exist nowhere else are not dropped by cancelling.
-  dismiss: () => {
-    if (composer.request?.unsavedBody || composer.request?.attachments?.length) return false;
-    composer.close();
-  },
+  dismiss: () => composer.cancelPending(),
 });
 const ToastStack = defineAsyncComponent(() => import('@/components/ui/ToastStack.vue'));
 const UndoFab = defineAsyncComponent(() => import('@/components/ui/UndoFab.vue'));

@@ -503,7 +503,7 @@ export function useAppBootstrap(): void {
         threadId,
         replyToMessageId,
         body: notificationReplyText(notification),
-        unsavedBody: true,
+        unsavedContent: true,
       });
       // Nobody answered the replacement question, or the user agreed but the
       // open draft could not be saved: the reply text exists nowhere else yet.
@@ -1064,7 +1064,8 @@ export function useAppBootstrap(): void {
             // From a browser or another app; running or cold start alike.
             name: 'mailto:open',
             register: () => installMailtoOpenHandler((target) => {
-              composer.openEmail(target.recipients, { subject: target.subject, body: target.body });
+              const { recipients, subject, body } = target;
+              composer.openEmail(recipients, { subject, body, unsavedContent: true });
             }),
           },
           {

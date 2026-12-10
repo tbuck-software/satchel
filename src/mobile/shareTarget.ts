@@ -42,8 +42,8 @@ export function shareToComposerRequest(shared: BackendSharedContent): ComposerRe
     body,
     bodyHtml: linkHtml(body),
     attachments,
-    // Nothing else holds this content; the composer must not drop it silently.
-    unsavedBody: body.length > 0 || attachments.length > 0,
+    // Acknowledged natively once opened, so nothing else holds it.
+    unsavedContent: true,
   };
 }
 

@@ -76,12 +76,12 @@ store decides open requests one at a time, in arrival order: a second reply
 waits for the answer to the first instead of taking its question away, then
 meets the composer that answer left open. `App.vue` loads `ComposerHost` as an
 async chunk once the first request is open, and the host registers its guard
-when it mounts. A request that would replace an `unsavedBody` composer before
+when it mounts. A request that would replace an `unsavedContent` composer before
 that waits for the guard, up to `REPLACE_GUARD_WAIT_MS` (10 s), instead of
 replacing it unasked; a cold start's first lease can replay two replies in one
 burst. If no guard comes, the request ends `interrupted`. A refusal (`kept`) cancels that reply
 without dismissing notifications. An accepted reply carries the notification
-text into the composer before ACK. The request is marked `unsavedBody`: the form
+text into the composer before ACK. The request is marked `unsavedContent`: the form
 measures edits from what it opened with, so it calls the reply untouched, but
 until its first save the text exists nowhere else. The host therefore asks and
 saves it before any replacement, as it does for an edited draft.

@@ -74,7 +74,7 @@ function setup(guard?: (next: ComposerRequest) => Promise<ComposerReplaceOutcome
 describe('share to composer draft', () => {
   it('turns a shared link and title into body, anchor and subject', () => {
     const request = shareToComposerRequest(share({ subject: 'Page', text: 'https://example.org/a?x=1&y=2\r\n' }));
-    expect(request).toMatchObject({ mode: 'new', subject: 'Page', body: 'https://example.org/a?x=1&y=2', unsavedBody: true });
+    expect(request).toMatchObject({ mode: 'new', subject: 'Page', body: 'https://example.org/a?x=1&y=2', unsavedContent: true });
     expect(request.bodyHtml).toBe('<p><a href="https://example.org/a?x=1&#38;y=2">https://example.org/a?x=1&#38;y=2</a></p>');
   });
 
@@ -91,7 +91,7 @@ describe('share to composer draft', () => {
     const request = shareToComposerRequest(share({ attachments: [file], to: ['a@example.org'] }));
     expect(request.attachments).toEqual([file]);
     expect(request.to).toEqual(['a@example.org']);
-    expect(request.unsavedBody).toBe(true);
+    expect(request.unsavedContent).toBe(true);
   });
 
   it('names the composer limits in rejection messages', () => {

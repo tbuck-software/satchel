@@ -303,11 +303,11 @@ test('closing an untouched notification reply preserves the typed response', asy
     const storePath = '/src/stores/composer.ts';
     const composer = await import(storePath) as {
       useComposerStore(): {
-        open(input: { mode: 'new'; body: string; unsavedBody: boolean }): Promise<boolean>;
+        open(input: { mode: 'new'; body: string; unsavedContent: boolean }): Promise<boolean>;
       };
     };
     await composer.useComposerStore().open({
-      mode: 'new', body, unsavedBody: true,
+      mode: 'new', body, unsavedContent: true,
     });
   }, response);
 

@@ -588,7 +588,7 @@ describe('bootstrap entries', () => {
       expect(read).toHaveBeenCalledTimes(actionId === 'satchel.read' ? 1 : 0);
       expect(archive).toHaveBeenCalledTimes(actionId === 'satchel.archive' ? 1 : 0);
       if (actionId === 'satchel.reply') {
-        expect(open).toHaveBeenCalledExactlyOnceWith({ mode: 'reply', threadId: 'ios-thread', body: 'reply text', unsavedBody: true });
+        expect(open).toHaveBeenCalledExactlyOnceWith({ mode: 'reply', threadId: 'ios-thread', body: 'reply text', unsavedContent: true });
       } else expect(open).not.toHaveBeenCalled();
       expect(ensure).toHaveBeenCalledTimes(actionId === 'tap' ? 0 : 1);
       expect(backendMobileNotificationResponseHandled).toHaveBeenCalledExactlyOnceWith('ios-response');
