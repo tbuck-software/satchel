@@ -74,6 +74,30 @@ private final class SatchelMobileIntegration: NSObject, UNUserNotificationCenter
             completionHandler()
             return
         }
+        if !(request.trigger is UNPushNotificationTrigger),
+           SatchelManagedMailNotification.isMailCategory(request.content.categoryIdentifier),
+           actionId == SatchelManagedMailNotification.copyOtpAction {
+            if let otp = SatchelManagedMailNotification.otpCode(userInfo: request.content.userInfo) {
+                UIPasteboard.general.setItems(
+                    [[UIPasteboard.typeAutomatic: otp]],
+                    options: [
+                        .localOnly: true,
+                        .expirationDate: Date().addingTimeInterval(120),
+                    ]
+                )
+            }
+            if SatchelManagedMailNotification.otpArchiveOnCopy(userInfo: request.content.userInfo),
+               case .route(let archiveRoute) = SatchelNotificationResponse.decode(
+                   category: request.content.categoryIdentifier,
+                   userInfo: request.content.userInfo,
+                   actionId: "satchel.archive"
+               ) {
+                routeGate.queue(archiveRoute, completion: completionHandler)
+            } else {
+                completionHandler()
+            }
+            return
+        }
         let result = request.trigger is UNPushNotificationTrigger
             ? SatchelNotificationResponse.unrelated
             : SatchelNotificationResponse.decode(
@@ -130,6 +154,8 @@ private struct ShowMailNotificationArgs: Decodable {
     let subject: String
     let preview: String?
     let sound: Bool?
+    let otpCode: String?
+    let otpArchiveOnCopy: Bool?
 }
 
 private struct MailNotificationOutcome: Encodable {
@@ -221,7 +247,10 @@ private final class SatchelMailNotificationsPlugin: Plugin {
                 let content = UNMutableNotificationContent()
                 content.title = args.sender
                 content.body = [args.subject, args.preview ?? ""].filter { !$0.isEmpty }.joined(separator: "\n")
-                content.categoryIdentifier = SatchelManagedMailNotification.category
+                let hasOtp = SatchelManagedMailNotification.bounded(args.otpCode) != nil
+                content.categoryIdentifier = hasOtp
+                    ? SatchelManagedMailNotification.otpCategory
+                    : SatchelManagedMailNotification.category
                 content.threadIdentifier = "satchel-mail-account:" + args.accountId
                 content.summaryArgument = args.accountLabel
                 content.sound = sound ? .default : nil
@@ -229,7 +258,9 @@ private final class SatchelMailNotificationsPlugin: Plugin {
                     eventId: args.eventId,
                     threadId: args.threadId,
                     accountId: args.accountId,
-                    sound: sound
+                    sound: sound,
+                    otpCode: args.otpCode,
+                    otpArchiveOnCopy: args.otpArchiveOnCopy ?? true
                 )
                 let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
                 center.add(request) { error in

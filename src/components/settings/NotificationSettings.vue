@@ -15,12 +15,14 @@ import ToggleSwitch from '@/components/ui/ToggleSwitch.vue';
 import NotificationAccountSettings from './NotificationAccountSettings.vue';
 import VipSendersEditor from './VipSendersEditor.vue';
 import { useSettingsStore } from '@/stores/settings';
+import { useUiStore } from '@/stores/ui';
 
 const props = withDefaults(defineProps<{ section?: 'notifications' | 'sending' | 'data' }>(), {
   section: 'notifications',
 });
 const { t } = useI18n();
 const appSettings = useSettingsStore();
+const ui = useUiStore();
 
 const prefs = ref<BackendNotificationPreferences>({
   enabled: true,
@@ -30,6 +32,8 @@ const prefs = ref<BackendNotificationPreferences>({
   trash_auto_delete_days: 30,
   send_read_receipts: false,
   body_window_days: 0,
+  otp_auto_copy: false,
+  otp_archive_on_copy: true,
 });
 const status = ref('');
 const saveFailed = ref(false);
@@ -199,6 +203,34 @@ async function save() {
           />
         </div>
       </div>
+      <section class="otp-block">
+        <header>
+          <h4>{{ $t('settings.notifications.otpTitle') }}</h4>
+        </header>
+        <div class="setting-group" data-testid="otp-settings">
+          <div v-if="!ui.isMobile" class="setting-row">
+            <div class="setting-info">
+              <strong>{{ $t('settings.notifications.otpAutoCopyLabel') }}</strong>
+              <span>{{ $t('settings.notifications.otpAutoCopyHint') }}</span>
+            </div>
+            <ToggleSwitch
+              v-model="prefs.otp_auto_copy"
+              :disabled="!prefs.enabled"
+              :label="$t('settings.notifications.otpAutoCopyLabel')"
+            />
+          </div>
+          <div class="setting-row">
+            <div class="setting-info">
+              <strong>{{ $t('settings.notifications.otpArchiveOnCopyLabel') }}</strong>
+              <span>{{ $t('settings.notifications.otpArchiveOnCopyHint') }}</span>
+            </div>
+            <ToggleSwitch
+              v-model="prefs.otp_archive_on_copy"
+              :label="$t('settings.notifications.otpArchiveOnCopyLabel')"
+            />
+          </div>
+        </div>
+      </section>
       <NotificationAccountSettings :disabled="!prefs.enabled || prefs.scope === 'off'" />
       <VipSendersEditor />
     </template>
@@ -269,6 +301,8 @@ async function save() {
 
 <style scoped>
 .settings-section { display:grid; gap:20px; }
+.otp-block { display: grid; gap: var(--space-md); }
+.otp-block h4 { margin: 0; font-size: var(--font-size-md); font-weight: var(--weight-strong); color: var(--text-primary); }
 .status { margin:0; font-size: var(--font-size-sm); }
 .status.error { color:var(--accent-red); }
 

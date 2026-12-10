@@ -32,6 +32,8 @@ pub struct UiStrings {
     pub dock_settings: String,
     pub dock_close_other_windows: String,
     pub notification_archive: String,
+    pub notification_copy_code: String,
+    pub notification_code_copied: String,
     pub notification_read: String,
     pub notification_trash: String,
     pub notification_send_failed: String,

@@ -36,4 +36,8 @@ export type MessageBodyDto = {
      * the body rather than the preview: it is only rendered beside a body.
      */
     source_payload: string | null;
+    /**
+     * One-time passcode extracted locally from the loaded message body.
+     */
+    otp_code?: string | null;
 };

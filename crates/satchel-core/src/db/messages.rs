@@ -1364,6 +1364,44 @@ pub async fn store_raw_metadata(
     Ok(())
 }
 
+/// Extract a one-time passcode from a stored message, if it is an incoming
+/// (non-draft, non-sent) message that carries one.
+pub async fn message_otp<'e, E>(
+    executor: E,
+    message_id: &str,
+) -> Result<Option<crate::email::otp::OtpCode>, sqlx::Error>
+where
+    E: sqlx::Executor<'e, Database = Sqlite>,
+{
+    let row: Option<(
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+        Option<i64>,
+    )> = sqlx::query_as(
+        "SELECT subject, body_text, body_html, is_draft, is_sent
+             FROM messages
+             WHERE id = ?
+             LIMIT 1",
+    )
+    .bind(message_id)
+    .fetch_optional(executor)
+    .await?;
+
+    let Some((subject, body_text, body_html, is_draft, is_sent)) = row else {
+        return Ok(None);
+    };
+    if is_draft.unwrap_or(0) != 0 || is_sent.unwrap_or(0) != 0 {
+        return Ok(None);
+    }
+    Ok(crate::email::otp::extract_otp(
+        subject.as_deref().unwrap_or(""),
+        body_text.as_deref(),
+        body_html.as_deref(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::search_pred::{like_pattern, parse_search_date, parse_search_size};

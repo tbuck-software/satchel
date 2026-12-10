@@ -6,8 +6,12 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.os.PersistableBundle
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -30,6 +34,7 @@ import org.json.JSONObject
  */
 object NativeUiStrings {
   const val ARCHIVE = "notification_archive"
+  const val COPY_CODE = "notification_copy_code"
   const val READ = "notification_read"
   const val CHANNEL_NAME = "notification_channel_name"
   const val CHANNEL_DESCRIPTION = "notification_channel_description"
@@ -92,8 +97,11 @@ object SatchelNotifications {
   const val EXTRA_SENDER = "satchel.sender"
   const val EXTRA_SUBJECT = "satchel.subject"
   const val ACTION_ARCHIVE = "satchel.archive"
+  const val ACTION_COPY_OTP = "satchel.copy_otp"
   const val ACTION_READ = "satchel.read"
   const val ACTION_REPLY = "satchel.reply"
+  const val EXTRA_OTP_CODE = "satchel.otpCode"
+  const val EXTRA_OTP_ARCHIVE_ON_COPY = "satchel.otpArchiveOnCopy"
   const val EXTRA_REPLY_TARGET = "satchel.replyTarget"
   const val EXTRA_REPLY_CHAT = "satchel.replyChat"
   const val EXTRA_REPLY_ENCRYPTED = "satchel.replyEncrypted"
@@ -148,6 +156,8 @@ object SatchelNotifications {
     sound: Boolean,
     reply: String = REPLY_COMPOSER,
     replyTarget: String? = null,
+    otpCode: String? = null,
+    otpArchiveOnCopy: Boolean = true,
   ): String? {
     ensureChannel(context)
     if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return REASON_PERMISSION_DENIED
@@ -200,20 +210,30 @@ object SatchelNotifications {
         putString(EXTRA_SENDER, safeSender)
         putString(EXTRA_SUBJECT, safeSubject)
       })
+    val cleanOtp = otpCode?.trim()?.takeIf { it.isNotEmpty() && it.length <= 32 }
+    if (cleanOtp != null && threadId != null) {
+      notification.addAction(
+        R.drawable.ic_notification,
+        NativeUiStrings.get(context, NativeUiStrings.COPY_CODE),
+        copyOtpActionIntent(context, eventId, threadId, cleanOtp, otpArchiveOnCopy),
+      )
+    }
     if (threadId != null) {
       notification
         .addAction(R.drawable.ic_notification, NativeUiStrings.get(context, NativeUiStrings.ARCHIVE), backgroundActionIntent(context, eventId, threadId, ACTION_ARCHIVE))
         .addAction(R.drawable.ic_notification, NativeUiStrings.get(context, NativeUiStrings.READ), backgroundActionIntent(context, eventId, threadId, ACTION_READ))
-      val encrypted = reply == REPLY_CHAT_ENCRYPTED
-      val chat = encrypted || reply == REPLY_CHAT || reply == REPLY_CHAT_COMPOSER
-      val inline = (reply == REPLY_DIRECT || reply == REPLY_CHAT || encrypted) &&
-        NotificationReplyScheduler.supported
-      if (inline && !replyTarget.isNullOrBlank()) {
-        notification.addAction(
-          inlineReplyAction(context, eventId, threadId, safeAccountId, replyTarget, chat, encrypted),
-        )
-      } else if (reply != REPLY_NONE) {
-        notification.addAction(R.drawable.ic_notification, NativeUiStrings.get(context, NativeUiStrings.REPLY), replyActionIntent(context, eventId, threadId, chat))
+      if (cleanOtp == null) {
+        val encrypted = reply == REPLY_CHAT_ENCRYPTED
+        val chat = encrypted || reply == REPLY_CHAT || reply == REPLY_CHAT_COMPOSER
+        val inline = (reply == REPLY_DIRECT || reply == REPLY_CHAT || encrypted) &&
+          NotificationReplyScheduler.supported
+        if (inline && !replyTarget.isNullOrBlank()) {
+          notification.addAction(
+            inlineReplyAction(context, eventId, threadId, safeAccountId, replyTarget, chat, encrypted),
+          )
+        } else if (reply != REPLY_NONE) {
+          notification.addAction(R.drawable.ic_notification, NativeUiStrings.get(context, NativeUiStrings.REPLY), replyActionIntent(context, eventId, threadId, chat))
+        }
       }
     }
     // The message id is the notification tag. Unlike a 32-bit hash, this
@@ -393,6 +413,30 @@ object SatchelNotifications {
 
   private fun summaryId(groupKey: String): Int = "summary:$groupKey".hashCode() and Int.MAX_VALUE
 
+  private fun copyOtpActionIntent(
+    context: Context,
+    eventId: String,
+    threadId: String,
+    otpCode: String,
+    archiveOnCopy: Boolean,
+  ): PendingIntent {
+    val intent = Intent(context, NotificationActionReceiver::class.java).apply {
+      action = NotificationActionReceiver.ACTION_NOTIFICATION_ACTION
+      data = notificationUri(ACTION_COPY_OTP, eventId)
+      putExtra(EXTRA_EVENT_ID, eventId)
+      putExtra(EXTRA_THREAD_ID, threadId)
+      putExtra(EXTRA_ACTION_ID, ACTION_COPY_OTP)
+      putExtra(EXTRA_OTP_CODE, otpCode)
+      putExtra(EXTRA_OTP_ARCHIVE_ON_COPY, archiveOnCopy)
+    }
+    return PendingIntent.getBroadcast(
+      context,
+      "$eventId:$ACTION_COPY_OTP".hashCode() and Int.MAX_VALUE,
+      intent,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+  }
+
   private fun backgroundActionIntent(context: Context, eventId: String, threadId: String, actionId: String): PendingIntent {
     require(actionId == ACTION_ARCHIVE || actionId == ACTION_READ)
     val intent = Intent(context, NotificationActionReceiver::class.java).apply {
@@ -499,6 +543,34 @@ class NotificationActionReceiver : BroadcastReceiver() {
     }
     if (intent.action != ACTION_NOTIFICATION_ACTION) return
     val actionId = intent.getStringExtra(SatchelNotifications.EXTRA_ACTION_ID)
+    if (actionId == SatchelNotifications.ACTION_COPY_OTP) {
+      val otpCode = intent.getStringExtra(SatchelNotifications.EXTRA_OTP_CODE)
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() && it.length <= 32 }
+        ?: return
+      val clipboard = context.getSystemService(ClipboardManager::class.java)
+      val clip = ClipData.newPlainText("Satchel OTP", otpCode).apply {
+        if (Build.VERSION.SDK_INT >= 33) {
+          description.extras = PersistableBundle().apply {
+            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+          }
+        }
+      }
+      clipboard?.setPrimaryClip(clip)
+      val threadId = intent.getStringExtra(SatchelNotifications.EXTRA_THREAD_ID)
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() && it.length <= 512 }
+      val eventId = intent.getStringExtra(SatchelNotifications.EXTRA_EVENT_ID)
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() && it.length <= 512 }
+      if (threadId != null) {
+        SatchelNotifications.dismissThreads(context, listOf(threadId))
+        if (eventId != null && intent.getBooleanExtra(SatchelNotifications.EXTRA_OTP_ARCHIVE_ON_COPY, true)) {
+          NotificationActionWorkScheduler.enqueue(context, eventId, threadId, SatchelNotifications.ACTION_ARCHIVE)
+        }
+      }
+      return
+    }
     if (actionId != SatchelNotifications.ACTION_ARCHIVE && actionId != SatchelNotifications.ACTION_READ) return
     val threadId = intent.getStringExtra(SatchelNotifications.EXTRA_THREAD_ID)
       ?.trim()

@@ -273,6 +273,8 @@ struct BackgroundMailNotification {
     /// `BannerReply::as_android`.
     reply: &'static str,
     reply_target: Option<String>,
+    otp_code: Option<String>,
+    otp_archive_on_copy: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -472,6 +474,9 @@ async fn execute_background_mail_sync_inner(
     let profile = database_path
         .parent()
         .ok_or_else(|| "Satchel database path has no profile directory".to_string())?;
+    let otp_archive_on_copy = crate::commands::notifications::load_preferences(&pool)
+        .await
+        .otp_archive_on_copy;
     let mut notifications = Vec::with_capacity(rows.len());
     // Provider lookups are bounded, so a backlog cannot stall the worker.
     let mut lookups = HEADER_LOOKUPS_PER_RUN;
@@ -483,20 +488,31 @@ async fn execute_background_mail_sync_inner(
             &mut lookups,
         )
         .await;
+        let otp = satchel_core::db::messages::message_otp(&pool, &notification.event_id)
+            .await
+            .ok()
+            .flatten();
+        let base_sender = notification
+            .from_name
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or(notification.from_address);
+        let sender = match &otp {
+            Some(otp) => format!("{} · {}", otp.display, base_sender),
+            None => base_sender,
+        };
         notifications.push(BackgroundMailNotification {
             event_id: notification.event_id,
             thread_id: Some(notification.thread_id),
             account_id: notification.account_id,
             account_label: notification.account_label,
-            sender: notification
-                .from_name
-                .filter(|value| !value.trim().is_empty())
-                .unwrap_or(notification.from_address),
+            sender,
             subject: notification.subject,
             preview: notification.preview,
             sound: notification.sound,
             reply: reply.as_android(),
             reply_target,
+            otp_code: otp.map(|code| code.code),
+            otp_archive_on_copy,
         });
     }
     let (retry, error) = match sync_result {

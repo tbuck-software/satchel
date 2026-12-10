@@ -13,6 +13,10 @@ pub struct TrayThreadRow {
     pub subject: String,
     pub received_at: String,
     pub is_unread: bool,
+    pub body_text: Option<String>,
+    pub body_html: Option<String>,
+    pub is_draft: Option<i64>,
+    pub is_sent: Option<i64>,
 }
 
 /// Count actionable unread conversations in the real primary inbox.
@@ -100,7 +104,11 @@ where
                 COALESCE(latest.from_address, '') AS sender_address,
                 COALESCE(NULLIF(TRIM(threads.subject), ''), '') AS subject,
                 threads.last_message_date AS received_at,
-                threads.unread_count > 0 AS is_unread
+                threads.unread_count > 0 AS is_unread,
+                latest.body_text,
+                latest.body_html,
+                latest.is_draft,
+                latest.is_sent
              FROM threads
              LEFT JOIN messages latest ON latest.id = (
                  SELECT messages.id
@@ -129,4 +137,42 @@ where
         .bind(thread_id)
         .fetch_optional(executor)
         .await
+}
+
+/// Extract a one-time passcode from the latest incoming message in `thread_id`.
+pub async fn latest_thread_otp<'e, E>(
+    executor: E,
+    thread_id: &str,
+) -> Result<Option<crate::email::otp::OtpCode>, sqlx::Error>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
+    let row: Option<(
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+        Option<i64>,
+    )> = sqlx::query_as(
+        "SELECT subject, body_text, body_html, is_draft, is_sent
+             FROM messages
+             WHERE thread_id = ?
+             ORDER BY date DESC, id DESC
+             LIMIT 1",
+    )
+    .bind(thread_id)
+    .fetch_optional(executor)
+    .await?;
+
+    let Some((subject, body_text, body_html, is_draft, is_sent)) = row else {
+        return Ok(None);
+    };
+    if is_draft.unwrap_or(0) != 0 || is_sent.unwrap_or(0) != 0 {
+        return Ok(None);
+    }
+    Ok(crate::email::otp::extract_otp(
+        subject.as_deref().unwrap_or(""),
+        body_text.as_deref(),
+        body_html.as_deref(),
+    ))
 }

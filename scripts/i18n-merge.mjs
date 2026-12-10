@@ -35,6 +35,8 @@ const NATIVE_UI_FIELDS = {
   dock_settings: 'nativeUi.dock.settings',
   dock_close_other_windows: 'nativeUi.dock.closeOtherWindows',
   notification_archive: 'nativeUi.notifications.archive',
+  notification_copy_code: 'nativeUi.notifications.copyCode',
+  notification_code_copied: 'nativeUi.notifications.codeCopied',
   notification_read: 'nativeUi.notifications.read',
   notification_trash: 'nativeUi.notifications.trash',
   notification_send_failed: 'nativeUi.notifications.sendFailed',

@@ -14,6 +14,7 @@ import type { useThreadsStore } from '@/stores/threads';
 import {
   MAIL_ACTION_TYPE,
   MAIL_ACTIONS,
+  MAIL_OTP_ACTION_TYPE,
   notificationAction,
   notificationReplyText,
   notificationThreadId,
@@ -150,6 +151,14 @@ export async function listenForPluginActions(
           inputButtonTitle: t('ui.send'),
           inputPlaceholder: t('app.notifications.replyPlaceholder'),
         },
+      ],
+    },
+    {
+      id: MAIL_OTP_ACTION_TYPE,
+      actions: [
+        { id: MAIL_ACTIONS.copyOtp, title: t('nativeUi.notifications.copyCode') },
+        { id: MAIL_ACTIONS.archive, title: t('common.done') },
+        { id: MAIL_ACTIONS.read, title: t('app.notifications.read') },
       ],
     },
   ]);

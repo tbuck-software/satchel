@@ -74,6 +74,7 @@ describe('tray briefing', () => {
           location: null,
         },
       ],
+      otp_archive_on_copy: true,
     });
   });
 
@@ -81,7 +82,7 @@ describe('tray briefing', () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 2, 28, 12).getTime());
     traySnapshot.mockResolvedValueOnce({ new_threads: [], upcoming_events: [{
       title: 'All-day holiday', starts_at: '2026-03-29', ends_at: '2026-03-30', all_day: true, location: null,
-    }] });
+    }], otp_archive_on_copy: true });
     const wrapper = mountPopover();
     await flushPromises();
     expect(wrapper.text()).toContain('Tomorrow');
@@ -170,7 +171,7 @@ describe('tray briefing', () => {
   });
 
   it('renders a calm empty state without inventing an unread count', async () => {
-    traySnapshot.mockResolvedValueOnce({ new_threads: [], upcoming_events: [] });
+    traySnapshot.mockResolvedValueOnce({ new_threads: [], upcoming_events: [], otp_archive_on_copy: true });
     const wrapper = mountPopover();
     await flushPromises();
 
@@ -203,5 +204,36 @@ describe('tray briefing', () => {
       supportsNative.mockReturnValue(true);
       wrapper.unmount();
     }
+  });
+
+  it('shows a copyable OTP code pill and removes the card when archive-on-copy is enabled', async () => {
+    traySnapshot.mockResolvedValueOnce({
+      new_threads: [
+        {
+          id: 'thread-otp',
+          sender_name: 'GitHub',
+          sender_address: 'noreply@github.com',
+          subject: 'Your verification code',
+          received_at: new Date().toISOString(),
+          is_unread: true,
+          otp_code: '482910',
+        },
+      ],
+      upcoming_events: [],
+      otp_archive_on_copy: true,
+    });
+    actOnThread.mockResolvedValueOnce(undefined);
+
+    const wrapper = mountPopover();
+    await flushPromises();
+
+    const otpButton = wrapper.get('.mail-card__otp button');
+    expect(otpButton.text()).toContain('482 910');
+
+    await otpButton.trigger('click');
+    await flushPromises();
+
+    expect(actOnThread).toHaveBeenCalledWith('thread-otp', 'copy_otp');
+    expect(wrapper.findAll('.mail-card')).toHaveLength(0);
   });
 });

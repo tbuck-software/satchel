@@ -1924,6 +1924,8 @@ let notificationPreferences = {
   trash_auto_delete_days: 30,
   send_read_receipts: false,
   body_window_days: 0,
+  otp_auto_copy: false,
+  otp_archive_on_copy: true,
 };
 
 const notificationOverrides = new Map<string, { subject_id: string; enabled: boolean | null; scope: string | null; sound: boolean | null }>();
@@ -1974,6 +1976,7 @@ function mockTraySnapshot(): BackendTraySnapshot {
         location: 'Google Meet',
       },
     ],
+    otp_archive_on_copy: notificationPreferences.otp_archive_on_copy,
   };
 }
 
@@ -2173,8 +2176,10 @@ const handlers: Record<string, Handler> = {
   open_tray_thread: () => null,
   open_tray_destination: () => null,
   act_on_tray_thread: ({ input }) => {
-    const { thread_id: threadId } = input as { thread_id: string };
-    dismissedTrayThreads.add(threadId);
+    const { thread_id: threadId, action } = input as { thread_id: string; action: string };
+    if (action !== 'copy_otp' || notificationPreferences.otp_archive_on_copy) {
+      dismissedTrayThreads.add(threadId);
+    }
   },
   // The shell answers for itself; the mock answers for the device it runs on,
   // so a phone-sized run hides the tray and keyboard settings as a phone does.

@@ -48,6 +48,8 @@ const CATEGORY_MAIL_COMPOSER: &str = "satchel.mail.composer";
 /// The same actions without Reply, for alerts from sources nobody can answer
 /// (feeds, webhooks): their senders are synthetic.
 const CATEGORY_MAIL_NO_REPLY: &str = "satchel.mail.noreply";
+/// One-time passcode mail: replaces Reply with a background "Copy code" action.
+const CATEGORY_MAIL_OTP: &str = "satchel.mail.otp";
 /// Calendar reminders: no quick actions, but their own category so a click
 /// can tell them from mail.
 const CATEGORY_CALENDAR: &str = "satchel.calendar";
@@ -55,6 +57,7 @@ const CATEGORY_CALENDAR: &str = "satchel.calendar";
 const ACTION_ARCHIVE: &str = "satchel.archive";
 const ACTION_TRASH: &str = "satchel.trash";
 const ACTION_READ: &str = "satchel.read";
+const ACTION_COPY_OTP: &str = "satchel.copy_otp";
 /// Text-input action: the reply typed into the banner.
 const ACTION_REPLY: &str = "satchel.reply";
 /// Plain action: bring the app forward on the reply composer.
@@ -72,6 +75,8 @@ const USER_INFO_REPLY_TARGET: &str = "reply_target";
 const USER_INFO_REPLY_CHAT: &str = "reply_chat";
 /// Present when the chat line was promised encrypted.
 const USER_INFO_REPLY_ENCRYPTED: &str = "reply_encrypted";
+/// Extracted one-time passcode carried by an OTP mail banner.
+const USER_INFO_OTP_CODE: &str = "otp_code";
 /// Prefix of the request identifier, which names the message on banners
 /// delivered before `message_id` travelled in `userInfo`.
 const REQUEST_ID_PREFIX: &str = "satchel-mail:";
@@ -205,15 +210,15 @@ fn categories() -> Retained<NSSet<UNNotificationCategory>> {
         &NSArray::from_retained_slice(&[]),
         UNNotificationCategoryOptions::empty(),
     );
-    let [with_reply, with_composer, without_reply] = mail_categories();
-    NSSet::from_retained_slice(&[with_reply, with_composer, without_reply, calendar])
+    let [with_reply, with_composer, without_reply, with_otp] = mail_categories();
+    NSSet::from_retained_slice(&[with_reply, with_composer, without_reply, with_otp, calendar])
 }
 
 /// The quick actions shown on a mail notification.
 ///
 /// `Destructive` paints the delete action red; none carry `Foreground`, so
 /// acting on a mail never yanks the app in front of whatever the user is doing.
-fn mail_categories() -> [Retained<UNNotificationCategory>; 3] {
+fn mail_categories() -> [Retained<UNNotificationCategory>; 4] {
     let strings = crate::commands::ui_strings::current();
     let action = |id: &str, title: &str, options: UNNotificationActionOptions| {
         UNNotificationAction::actionWithIdentifier_title_options(
@@ -269,7 +274,14 @@ fn mail_categories() -> [Retained<UNNotificationCategory>; 3] {
     let with_composer = category(CATEGORY_MAIL_COMPOSER, &[reply_open, done, read, trash]);
     let [done, read, trash] = quick();
     let without_reply = category(CATEGORY_MAIL_NO_REPLY, &[done, read, trash]);
-    [with_reply, with_composer, without_reply]
+    let copy_otp = action(
+        ACTION_COPY_OTP,
+        &strings.notification_copy_code,
+        UNNotificationActionOptions::empty(),
+    );
+    let [done, read, trash] = quick();
+    let with_otp = category(CATEGORY_MAIL_OTP, &[copy_otp, done, read, trash]);
+    [with_reply, with_composer, without_reply, with_otp]
 }
 
 /// Outcome of one native delivery attempt.
@@ -471,6 +483,7 @@ pub async fn deliver(
     sound: bool,
     reply: BannerReply,
     reply_target: Option<&str>,
+    otp_code: Option<&str>,
 ) -> Result<NativeDelivery, String> {
     if let Some(unavailable) = native_unavailable() {
         return Ok(unavailable);
@@ -480,12 +493,16 @@ pub async fn deliver(
         let content = UNMutableNotificationContent::new();
         content.setTitle(&NSString::from_str(title));
         content.setBody(&NSString::from_str(body));
-        content.setCategoryIdentifier(&NSString::from_str(match reply {
-            BannerReply::Direct | BannerReply::DirectChat | BannerReply::DirectEncryptedChat => {
-                CATEGORY_MAIL
+        content.setCategoryIdentifier(&NSString::from_str(if otp_code.is_some() {
+            CATEGORY_MAIL_OTP
+        } else {
+            match reply {
+                BannerReply::Direct
+                | BannerReply::DirectChat
+                | BannerReply::DirectEncryptedChat => CATEGORY_MAIL,
+                BannerReply::Composer | BannerReply::ChatComposer => CATEGORY_MAIL_COMPOSER,
+                BannerReply::Unavailable => CATEGORY_MAIL_NO_REPLY,
             }
-            BannerReply::Composer | BannerReply::ChatComposer => CATEGORY_MAIL_COMPOSER,
-            BannerReply::Unavailable => CATEGORY_MAIL_NO_REPLY,
         }));
         // One stack per account, as on Android; per-thread stacks flood the notification centre.
         content.setThreadIdentifier(&NSString::from_str(&format!("account:{account_id}")));
@@ -517,6 +534,10 @@ pub async fn deliver(
         if reply == BannerReply::DirectEncryptedChat {
             keys.push(NSString::from_str(USER_INFO_REPLY_ENCRYPTED));
             values.push(NSString::from_str("1"));
+        }
+        if let Some(code) = otp_code {
+            keys.push(NSString::from_str(USER_INFO_OTP_CODE));
+            values.push(NSString::from_str(code));
         }
         let keys: Vec<&NSString> = keys.iter().map(|key| &**key).collect();
         let values: Vec<&NSString> = values.iter().map(|value| &**value).collect();
@@ -732,6 +753,11 @@ fn handle_response(response: &UNNotificationResponse) {
     let action = response.actionIdentifier().to_string();
 
     match action.as_str() {
+        ACTION_COPY_OTP => {
+            if let Some(code) = text_of(USER_INFO_OTP_CODE) {
+                run_copy_otp(app.clone(), thread_id, code);
+            }
+        }
         ACTION_ARCHIVE => run_thread_action(app.clone(), thread_id, ThreadAction::Archive),
         ACTION_TRASH => run_thread_action(app.clone(), thread_id, ThreadAction::Trash),
         ACTION_READ => run_thread_action(app.clone(), thread_id, ThreadAction::MarkRead),
@@ -780,6 +806,32 @@ enum ThreadAction {
     Archive,
     Trash,
     MarkRead,
+}
+
+/// Copy the one-time code to the clipboard without stealing focus, and archive
+/// the thread when `otp_archive_on_copy` is enabled.
+fn run_copy_otp(app: AppHandle, thread_id: String, code: String) {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+    if let Err(err) = app.clipboard().write_text(code) {
+        tracing::error!(target: "notify", "copy OTP quick action failed: {err}");
+        let strings = crate::commands::ui_strings::current();
+        crate::commands::notifications::show_notification(
+            &app,
+            &strings.notification_action_failed_title,
+            &strings
+                .notification_action_not_applied_message
+                .replace("{action}", &strings.notification_copy_code),
+        );
+        return;
+    }
+    dismiss_threads(vec![thread_id.clone()]);
+    tauri::async_runtime::spawn(async move {
+        let pool = app.state::<sqlx::SqlitePool>();
+        let prefs = crate::commands::notifications::load_preferences(pool.inner()).await;
+        if prefs.otp_archive_on_copy {
+            run_thread_action(app, thread_id, ThreadAction::Archive);
+        }
+    });
 }
 
 /// Apply a quick action without bringing the window forward.

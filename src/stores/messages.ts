@@ -198,6 +198,7 @@ function mapBackendMessage(row: BackendMessage, threadId: string): Message {
     authDmarc: row.auth_dmarc ?? null,
     sourcePayload,
     sourceKind,
+    otpCode: row.otp_code ?? null,
   });
 }
 
@@ -258,6 +259,7 @@ function applyMessageBody(message: Message, body: BackendMessageBody): Message {
     authSpf: body.auth_spf ?? null,
     authDkim: body.auth_dkim ?? null,
     authDmarc: body.auth_dmarc ?? null,
+    otpCode: body.otp_code ?? null,
   });
 }
 

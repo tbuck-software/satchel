@@ -46,4 +46,8 @@ export type MessageDto = {
      * cannot read off the payload it leaves out.
      */
     source_kind: string | null;
+    /**
+     * One-time passcode extracted locally from the message, when present.
+     */
+    otp_code?: string | null;
 };

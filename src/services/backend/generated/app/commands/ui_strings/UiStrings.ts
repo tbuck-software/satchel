@@ -17,6 +17,8 @@ export type UiStrings = {
     dock_settings: string;
     dock_close_other_windows: string;
     notification_archive: string;
+    notification_copy_code: string;
+    notification_code_copied: string;
     notification_read: string;
     notification_trash: string;
     notification_send_failed: string;

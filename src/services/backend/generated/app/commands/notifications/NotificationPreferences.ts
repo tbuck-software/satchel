@@ -35,4 +35,12 @@ export type NotificationPreferences = {
      * on.
      */
     body_window_days: number;
+    /**
+     * Desktop opt-in: copy recognized one-time codes to the clipboard on arrival.
+     */
+    otp_auto_copy: boolean;
+    /**
+     * Archive (mark as done) the email automatically after copying its one-time code.
+     */
+    otp_archive_on_copy: boolean;
 };
