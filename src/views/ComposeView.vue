@@ -1110,7 +1110,9 @@ async function restoreBackup() {
   if (asNewDraft) {
     resumeDraftPersistence();
     savedAsNew = await saveAsNewDraft();
-    status.value = { tone: 'info', text: t('compose.backup.restoredAsNew') };
+    status.value = savedAsNew
+      ? { tone: 'info', text: t('compose.backup.restoredAsNew') }
+      : { tone: 'warning', text: t('compose.backup.restoreNotSaved') };
   }
   if (files?.missing.length) {
     status.value = {
@@ -1120,7 +1122,8 @@ async function restoreBackup() {
   }
   // The account existing does not make the recovered text durable. Retain the
   // old record unless a complete replacement was actually stored.
-  if ((savedAsNew || await localBackup.keep()) && !files?.missing.length) {
+  const replaced = asNewDraft ? Boolean(savedAsNew) : await localBackup.keep();
+  if (replaced && !files?.missing.length) {
     localBackup.discardOrphan(offer);
   }
 }

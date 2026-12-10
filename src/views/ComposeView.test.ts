@@ -411,7 +411,7 @@ describe('composer fields and actions', () => {
   async function restoreOverDraft(
     initialDraftId: string | undefined,
     base: { baseRevision?: number | null; conflict?: boolean },
-    options: { attachments?: boolean } = {},
+    options: { attachments?: boolean; saveFails?: boolean; wait?: number } = {},
   ) {
     const rows = new Map<string, Record<string, unknown> & { revision: number }>([['draft-1', {
       id: 'draft-1', revision: 2, account_id: 'account-1', subject: 'Theirs', body: 'Their text',
@@ -419,6 +419,7 @@ describe('composer fields and actions', () => {
     }]]);
     harness.fetchDraft.mockImplementation(async (id: string) => rows.get(id) ?? null);
     harness.saveDraft.mockImplementation(async (input: { id: string; expectedRevision: number | null }) => {
+      if (options.saveFails) throw { key: 'backend.errors.databaseBusy' };
       const current = rows.get(input.id);
       if ((current?.revision ?? null) !== input.expectedRevision) {
         throw { key: 'backend.errors.draftChangedElsewhere' };
@@ -446,7 +447,7 @@ describe('composer fields and actions', () => {
     const wrapper = render([], false, { initialBody: '', initialDraftId });
     await vi.advanceTimersByTimeAsync(100);
     await wrapper.findAll('button').find((button) => button.text() === 'Restore')!.trigger('click');
-    await vi.advanceTimersByTimeAsync(25_000);
+    await vi.advanceTimersByTimeAsync(options.wait ?? 25_000);
     const done = () => {
       wrapper.unmount();
       vi.useRealTimers();
@@ -479,6 +480,15 @@ describe('composer fields and actions', () => {
       expect([...rows.keys()]).toEqual(['draft-1']);
       expect(rows.get('draft-1')).toMatchObject({ subject: 'Mine', attachments: [pdf('report.pdf', 'UmVwb3J0')] });
       expect(wrapper.text()).not.toContain('restored as a new draft');
+    } finally { done(); }
+  });
+
+  it.each(openings)('keeps the copy while its new draft is not saved, from $opened', async ({ initialDraftId }) => {
+    const { wrapper, done } = await restoreOverDraft(initialDraftId, { baseRevision: 1 }, { saveFails: true, wait: 100 });
+    try {
+      expect(wrapper.text()).toContain('not saved yet');
+      expect(wrapper.text()).not.toContain('restored as a new draft');
+      expect(composerBackupPersistence.keys()).toContain('copy-of-draft');
     } finally { done(); }
   });
 

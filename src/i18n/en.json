@@ -1252,6 +1252,7 @@
       "missingSender": "The original sender account ({address}) is unavailable.",
       "missingSenderUnknown": "The original sender account is unavailable.",
       "restore": "Restore",
+      "restoreNotSaved": "Your copy is in a new draft that is not saved yet. The local copy is kept.",
       "restoredAsNew": "The draft changed elsewhere, so your copy was restored as a new draft.",
       "selectSender": "Choose a sender",
       "title": "Unsaved text from {time} was kept on this device."
