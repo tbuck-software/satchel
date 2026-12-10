@@ -21,7 +21,8 @@ function files(folder) {
 }
 const artifacts = files(root);
 const extension = target.includes('windows') ? '.exe' : platform.updater;
-const updater = artifacts.filter(file => file.endsWith(extension));
+// Only the updater carries a .sig; tauri-cli >= 2.13 also leaves linuxdeploy AppImages in bundle/appimage/tools.
+const updater = artifacts.filter(file => file.endsWith(extension) && artifacts.includes(file + '.sig'));
 if (updater.length !== 1) throw new Error(`Expected one ${extension} updater for ${target}`);
 const prefix = `Satchel-${platform.name}`;
 const updaterName = prefix + platform.updater;
