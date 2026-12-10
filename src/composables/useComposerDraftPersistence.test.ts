@@ -44,7 +44,7 @@ interface HarnessOptions {
   intervalMs?: number;
   onCaughtUp?: () => void;
   onSaved?: (input: Omit<BackendDraftInput, 'id' | 'expectedRevision'>) => void;
-  keepLocalCopy?: () => boolean;
+  keepLocalCopy?: () => boolean | Promise<boolean>;
 }
 
 function createHarness(options: HarnessOptions = {}) {
@@ -714,6 +714,24 @@ describe('flushing before the app exits', () => {
     // The copy does not count as saved: an interactive quit still stays.
     await expect(flushOpenComposerDrafts()).resolves.toBe(false);
     expect(keepLocalCopy).toHaveBeenCalledOnce();
+  });
+
+  it('waits for the device copy, whose files are written apart from it', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    let stored!: (complete: boolean) => void;
+    const keepLocalCopy = vi.fn(() => new Promise<boolean>((resolve) => { stored = resolve; }));
+    const composer = open({ keepLocalCopy });
+    composer.save.mockRejectedValue(new Error('disk full'));
+    composer.subject.value = 'Halbfertig';
+    await nextTick();
+
+    const done = vi.fn();
+    void flushOpenComposerDrafts().then(done);
+    await vi.waitFor(() => expect(keepLocalCopy).toHaveBeenCalled());
+    await Promise.resolve();
+    expect(done).not.toHaveBeenCalled();
+    stored(true);
+    await vi.waitFor(() => expect(done).toHaveBeenCalledWith(false));
   });
 
   /**

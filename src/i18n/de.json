@@ -1245,6 +1245,8 @@
       "undoHint": "Dieses Fenster schließt sich, sobald die Nachricht rausgeht."
     },
     "backup": {
+      "attachments": "Sie enthält {count} Anhang. | Sie enthält {count} Anhänge.",
+      "attachmentsMissing": "Diese Anhänge ließen sich nicht wiederherstellen: {names}",
       "chooseSender": "Wähle ein Absenderkonto aus, bevor du diesen Entwurf sendest.",
       "detail": "Anhänge sind in dieser Kopie nicht enthalten.",
       "missingSender": "Das ursprüngliche Absenderkonto ({address}) ist nicht verfügbar.",

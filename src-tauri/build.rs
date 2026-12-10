@@ -54,6 +54,10 @@ const COMMANDS: &[&str] = &[
     "transition_threads",
     "take_pending_open_with",
     "acknowledge_draft_flush", // Each reply carries its quit round ID.
+    "stage_recovery_attachment",
+    "read_recovery_attachment",
+    "release_recovery_attachments",
+    "sweep_recovery_attachments",
     "abort_oauth_flow",
     "pending_permission_step",
     "finish_permission_step",

@@ -3,18 +3,53 @@ import {
   BACKUP_HEARTBEAT_MS,
   MAX_BACKUP_HTML_CHARS,
   composerBackupPersistence,
+  type BackupAttachment,
   type ComposerBackup,
   type ComposerBackupContent,
 } from '@/persistence/composerBackup';
-import { hasMeaningfulComposerContent } from '@/utils/composerDraftState';
+import {
+  backendReadRecoveryAttachment,
+  backendReleaseRecoveryAttachments,
+  backendStageRecoveryAttachment,
+  backendSweepRecoveryAttachments,
+} from '@/services/backend/composer';
+import type { BackendOutgoingAttachment } from '@/types/composer';
+import {
+  attachmentContentId,
+  attachmentSignature,
+  hasMeaningfulComposerContent,
+} from '@/utils/composerDraftState';
 import { deferredChangeTracker } from '@/utils/deferredChangeTracker';
 
 export interface ComposerLocalBackupOptions {
   enabled: Ref<boolean>;
   draftId: Ref<string | null>;
   content: () => ComposerBackupContent;
+  attachments?: () => readonly BackendOutgoingAttachment[];
+  /** `attachmentSignature` of what the draft row holds; `null` when unsure. */
+  savedAttachments?: () => string | null;
   hasMeaningfulContent?: () => boolean;
   debounceMs?: number;
+}
+
+/** Once per window: files whose copy expired or was dropped go. */
+let swept = false;
+
+function sweepStagedFiles() {
+  if (swept) return;
+  swept = true;
+  void backendSweepRecoveryAttachments(composerBackupPersistence.keys())
+    .catch((error) => console.warn('recovery file sweep failed', error));
+}
+
+function reference(attachment: BackendOutgoingAttachment): BackupAttachment {
+  return {
+    id: attachmentContentId(attachment),
+    filename: attachment.filename,
+    mime_type: attachment.mime_type,
+    content_id: attachment.content_id ?? null,
+    inline: Boolean(attachment.inline),
+  };
 }
 
 /**
@@ -25,6 +60,36 @@ export function useComposerLocalBackup(options: ComposerLocalBackupOptions) {
   const key = `composer-${crypto.randomUUID()}`;
   let heartbeat: ReturnType<typeof setInterval> | null = null;
   let stored = false;
+  const staged = new Set<string>();
+  /** Stage and release calls in order; resolves to whether the last one worked. */
+  let files = Promise.resolve(true);
+  const attachments = () => options.attachments?.() ?? [];
+  sweepStagedFiles();
+
+  function queue(task: () => Promise<void>) {
+    files = files.then(task).then(() => true, (error) => {
+      console.warn('recovery files not updated', error);
+      return false;
+    });
+  }
+
+  /** Makes the staged files match the copy just written; none without `current`. */
+  function stage(current: readonly BackendOutgoingAttachment[] | null) {
+    queue(async () => {
+      if (!current) {
+        if (staged.size === 0) return;
+        await backendReleaseRecoveryAttachments(key);
+        staged.clear();
+        return;
+      }
+      for (const attachment of current) {
+        const id = attachmentContentId(attachment);
+        if (staged.has(id)) continue;
+        await backendStageRecoveryAttachment(key, id, attachment.content_base64);
+        staged.add(id);
+      }
+    });
+  }
 
   function stopHeartbeat() {
     if (heartbeat === null) return;
@@ -32,18 +97,26 @@ export function useComposerLocalBackup(options: ComposerLocalBackupOptions) {
     heartbeat = null;
   }
 
-  function writeNow(content = options.content()) {
-    if (!(options.hasMeaningfulContent?.() ?? hasMeaningfulComposerContent(content))) {
+  /** `everyFile` names the attachments even if the draft row should have them. */
+  function writeNow(content = options.content(), everyFile = false) {
+    const current = attachments();
+    if (!(options.hasMeaningfulContent?.()
+      ?? hasMeaningfulComposerContent({ ...content, attachments: current }))) {
       clear();
       return;
     }
+    const saved = options.savedAttachments ? options.savedAttachments() : attachmentSignature([]);
+    const unsaved = everyFile || attachmentSignature(current) !== saved ? current : null;
     stored = composerBackupPersistence.write({
       key,
       draftId: options.draftId.value,
       savedAt: new Date().toISOString(),
       aliveAt: Date.now(),
       content,
+      ...(unsaved ? { attachments: unsaved.map(reference) } : {}),
     });
+    // The copy is stored first, so no sweep sees files nothing names.
+    if (stored) stage(unsaved);
     if (stored && heartbeat === null) {
       heartbeat = setInterval(() => composerBackupPersistence.touch(key), BACKUP_HEARTBEAT_MS);
     }
@@ -51,7 +124,7 @@ export function useComposerLocalBackup(options: ComposerLocalBackupOptions) {
 
   // Serialising the content happens once typing pauses, not per keystroke.
   const changes = deferredChangeTracker(
-    () => JSON.stringify(options.content()),
+    () => JSON.stringify([options.content(), attachmentSignature(attachments())]),
     () => {
       if (options.enabled.value) writeNow();
     },
@@ -67,13 +140,15 @@ export function useComposerLocalBackup(options: ComposerLocalBackupOptions) {
   }
 
   /**
-   * Writes the editor's content now. A quit requires a complete, stored copy.
+   * Writes the editor's content now, with every attachment. A quit requires a
+   * complete, stored copy.
    */
-  function keep(): boolean {
+  async function keep(): Promise<boolean> {
     changes.settle();
     const content = options.content();
-    writeNow(content);
-    return stored && (content.bodyHtml?.length ?? 0) <= MAX_BACKUP_HTML_CHARS;
+    writeNow(content, true);
+    const complete = stored && (content.bodyHtml?.length ?? 0) <= MAX_BACKUP_HTML_CHARS;
+    return (await files) && complete;
   }
 
   /** The draft on disk has caught up with the editor. */
@@ -82,6 +157,7 @@ export function useComposerLocalBackup(options: ComposerLocalBackupOptions) {
     stopHeartbeat();
     if (stored) composerBackupPersistence.remove(key);
     stored = false;
+    stage(null);
   }
 
   /** A copy a closed composer left behind, for this draft or, without one, any. */
@@ -89,8 +165,36 @@ export function useComposerLocalBackup(options: ComposerLocalBackupOptions) {
     return composerBackupPersistence.findOrphan({ draftId });
   }
 
+  /** Whether restoring `backup` would leave the attachments as they are. */
+  function sameAttachments(backup: ComposerBackup): boolean {
+    return !backup.attachments
+      || JSON.stringify(backup.attachments) === JSON.stringify(attachments().map(reference));
+  }
+
+  /** The staged files of a copy; `missing` names the ones that are gone. */
+  async function readAttachments(backup: ComposerBackup) {
+    const missing: string[] = [];
+    const restored = await Promise.all((backup.attachments ?? []).map(
+      async ({ id, ...attachment }): Promise<BackendOutgoingAttachment | null> => {
+        try {
+          const content_base64 = await backendReadRecoveryAttachment(backup.key, id);
+          return { ...attachment, content_base64 };
+        } catch (error) {
+          console.warn('recovery file not readable', error);
+          missing.push(attachment.filename);
+          return null;
+        }
+      },
+    ));
+    return {
+      restored: restored.filter((file): file is BackendOutgoingAttachment => file !== null),
+      missing,
+    };
+  }
+
   function discardOrphan(backup: ComposerBackup) {
     composerBackupPersistence.remove(backup.key);
+    if (backup.attachments) queue(() => backendReleaseRecoveryAttachments(backup.key));
   }
 
   const onPageHide = () => flush();
@@ -103,5 +207,5 @@ export function useComposerLocalBackup(options: ComposerLocalBackupOptions) {
     stopHeartbeat();
   });
 
-  return { flush, keep, clear, findOrphan, discardOrphan };
+  return { flush, keep, clear, findOrphan, sameAttachments, readAttachments, discardOrphan };
 }

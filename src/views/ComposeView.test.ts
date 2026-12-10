@@ -47,6 +47,20 @@ const harness = vi.hoisted(() => ({
   signatures: [] as Array<{ id: string; name: string }>,
 }));
 
+const recovery = vi.hoisted(() => ({
+  read: vi.fn(async (_key: string, id: string) => {
+    if (id === 'gone') throw new Error('missing');
+    return 'UmVwb3J0';
+  }),
+}));
+vi.mock('@/services/backend/composer', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/services/backend/composer')>(),
+  backendStageRecoveryAttachment: vi.fn(async () => {}),
+  backendReadRecoveryAttachment: recovery.read,
+  backendReleaseRecoveryAttachments: vi.fn(async () => {}),
+  backendSweepRecoveryAttachments: vi.fn(async () => {}),
+}));
+
 vi.mock('vue-router', () => ({
   useRoute: () => ({ query: {} }),
   useRouter: () => ({ push: harness.push }),
@@ -330,6 +344,45 @@ describe('composer fields and actions', () => {
       expect(write).toHaveBeenCalled();
     } finally {
       write.mockRestore();
+      wrapper.unmount();
+      localStorage.clear();
+    }
+  });
+
+  it.each([
+    { ids: ['report'], keeps: false },
+    { ids: ['report', 'gone'], keeps: true },
+  ])('re-attaches the files of a recovery copy ($ids)', async ({ ids, keeps }) => {
+    composerBackupPersistence.write({
+      key: 'copy-with-files', draftId: null, savedAt: new Date().toISOString(), aliveAt: 0,
+      content: {
+        accountId: 'account-1', fromAddress: 'me@example.com', fromName: null,
+        threadId: null, replyTo: null, sendOptions: {}, to: ['someone@example.com'], cc: [], bcc: [],
+        subject: 'With files', body: 'See attached', bodyHtml: null,
+        plainText: true, scheduledFor: null, signatureId: null,
+        signatureVariant: 'none' as const, signatureOverrideText: null, signatureOverrideHtml: null,
+      },
+      attachments: ids.map((id) => ({
+        id, filename: `${id}.pdf`, mime_type: 'application/pdf', content_id: null, inline: false,
+      })),
+    });
+    harness.initialDraftIdentity = null;
+    const wrapper = render([], false, { initialBody: '' });
+    try {
+      await flushPromises();
+      expect(wrapper.text()).toContain(ids.length === 1 ? 'It includes 1 attachment.' : 'It includes 2 attachments.');
+      await wrapper.findAll('button').find((button) => button.text() === 'Restore')!.trigger('click');
+      await flushPromises();
+
+      const input = harness.draftSetup.mock.calls[0]![0].buildInput()!;
+      expect(input.attachments).toEqual([{
+        filename: 'report.pdf', mime_type: 'application/pdf', content_base64: 'UmVwb3J0',
+        content_id: null, inline: false,
+      }]);
+      // A copy with a file that did not come back stays on offer.
+      expect(composerBackupPersistence.keys().includes('copy-with-files')).toBe(keeps);
+      expect(wrapper.text().includes('could not be restored: gone.pdf')).toBe(keeps);
+    } finally {
       wrapper.unmount();
       localStorage.clear();
     }

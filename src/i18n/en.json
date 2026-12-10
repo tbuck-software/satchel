@@ -1245,6 +1245,8 @@
       "undoHint": "This window closes when the message goes out."
     },
     "backup": {
+      "attachments": "It includes {count} attachment. | It includes {count} attachments.",
+      "attachmentsMissing": "These attachments could not be restored: {names}",
       "chooseSender": "Choose a sender account before sending this draft.",
       "detail": "Attachments are not part of this copy.",
       "missingSender": "The original sender account ({address}) is unavailable.",

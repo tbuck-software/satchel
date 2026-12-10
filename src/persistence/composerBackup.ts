@@ -7,8 +7,8 @@ import type { BackendDraftSendOptions } from '@/types/composer';
  *
  * The autosave writes every ten seconds and can fail for minutes; this copy is
  * written shortly after typing pauses and survives a crash or a forced quit.
- * Attachments stay out: they would blow the storage quota, and the draft row
- * keeps the ones that were saved.
+ * Attachment bytes stay out: they would blow the storage quota. A copy only
+ * names the files the backend staged for it.
  */
 /**
  * One storage key per composer: windows share `localStorage`, and a list that
@@ -29,6 +29,15 @@ const ALIVE_WINDOW_MS = BACKUP_HEARTBEAT_MS * 3;
 
 export type ComposerBackupContent = Omit<ComposerDraftState, 'attachments'>;
 
+/** A file the draft row does not hold yet; the backend keeps its bytes. */
+export interface BackupAttachment {
+  id: string;
+  filename: string;
+  mime_type: string;
+  content_id: string | null;
+  inline: boolean;
+}
+
 export interface ComposerBackup {
   /** One per composer instance. */
   key: string;
@@ -36,6 +45,8 @@ export interface ComposerBackup {
   savedAt: string;
   aliveAt: number;
   content: ComposerBackupContent;
+  /** The composer's whole set. Absent when the draft row already holds it. */
+  attachments?: BackupAttachment[];
 }
 
 function isStringArray(value: unknown): value is string[] {
@@ -111,6 +122,14 @@ function decodeSendOptions(value: unknown): BackendDraftSendOptions | undefined 
   return result;
 }
 
+function decodeAttachments(value: unknown): BackupAttachment[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((entry): entry is BackupAttachment => typeof entry?.id === 'string'
+    && typeof entry.filename === 'string' && typeof entry.mime_type === 'string'
+    && (entry.content_id === null || typeof entry.content_id === 'string')
+    && typeof entry.inline === 'boolean');
+}
+
 function decodeBackup(value: unknown): ComposerBackup | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
   const raw = value as Record<string, unknown>;
@@ -124,7 +143,11 @@ function decodeBackup(value: unknown): ComposerBackup | undefined {
   ) {
     return undefined;
   }
-  return { key: raw.key, draftId: raw.draftId, savedAt: raw.savedAt, aliveAt: raw.aliveAt, content };
+  const attachments = decodeAttachments(raw.attachments);
+  return {
+    key: raw.key, draftId: raw.draftId, savedAt: raw.savedAt, aliveAt: raw.aliveAt, content,
+    ...(attachments ? { attachments } : {}),
+  };
 }
 
 const legacySlot = createPersistedSlot<ComposerBackup[]>(LEGACY_COMPOSER_BACKUPS_KEY, {
@@ -215,6 +238,11 @@ export const composerBackupPersistence = {
 
   remove(key: string): void {
     removeStored(key);
+  },
+
+  /** Every copy still on offer; their staged files have to stay. */
+  keys(): string[] {
+    return readAll().map((backup) => backup.key);
   },
 
   /**

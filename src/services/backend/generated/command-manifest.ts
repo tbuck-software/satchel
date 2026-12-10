@@ -2377,6 +2377,23 @@ export default {
                 }
             }
         },
+        "read_recovery_attachment": {
+            "kind": "object",
+            "fields": {
+                "id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "key": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "record_frontend_diagnostic": {
             "kind": "object",
             "fields": {
@@ -2424,6 +2441,17 @@ export default {
             "kind": "object",
             "fields": {
                 "draftId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
+        "release_recovery_attachments": {
+            "kind": "object",
+            "fields": {
+                "key": {
                     "required": true,
                     "shape": {
                         "kind": "value"
@@ -3362,6 +3390,29 @@ export default {
                 }
             }
         },
+        "stage_recovery_attachment": {
+            "kind": "object",
+            "fields": {
+                "contentBase64": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "key": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "start_inline_image_backfill": {
             "kind": "object",
             "fields": {}
@@ -3392,6 +3443,20 @@ export default {
         "stop_inline_image_backfill": {
             "kind": "object",
             "fields": {}
+        },
+        "sweep_recovery_attachments": {
+            "kind": "object",
+            "fields": {
+                "keys": {
+                    "required": true,
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                }
+            }
         },
         "sync_api_server_rules": {
             "kind": "object",

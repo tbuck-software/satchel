@@ -46,6 +46,22 @@ function attachmentDigest(attachment: BackendOutgoingAttachment): string {
   return digest;
 }
 
+/** Whether two attachment lists are the same files, shown the same way. */
+export function attachmentSignature(attachments: readonly BackendOutgoingAttachment[]): string {
+  return JSON.stringify(attachments.map((attachment) => [
+    attachmentContentId(attachment),
+    attachment.filename,
+    attachment.mime_type,
+    Boolean(attachment.inline),
+    attachment.content_id ?? null,
+  ]));
+}
+
+/** Names an attachment's bytes, for the recovery copy's staged files. */
+export function attachmentContentId(attachment: BackendOutgoingAttachment): string {
+  return `${attachmentDigest(attachment)}-${attachment.content_base64.length}`;
+}
+
 /** Stable representation used by the composer close guard. */
 export function composerDraftSnapshot(state: ComposerDraftState): string {
   return JSON.stringify({
@@ -136,7 +152,7 @@ export function composerSavedSnapshot(input: Omit<BackendDraftInput, 'id' | 'exp
   });
 }
 
-/** Recovery retains delivery policy; attachment bytes remain in the draft row. */
+/** Recovery retains delivery policy; attachment bytes are staged apart from it. */
 export function composerRecoveryContent({ attachments: _attachments, ...content }: ComposerDraftState) {
   return content;
 }

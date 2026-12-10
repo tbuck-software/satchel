@@ -60,7 +60,7 @@ export interface ComposerDraftPersistenceOptions {
    * Stores the editor's content on this device; `true` once nothing would be
    * lost. A quit relies on it when the draft can no longer be saved.
    */
-  keepLocalCopy?: () => boolean;
+  keepLocalCopy?: () => boolean | Promise<boolean>;
 }
 
 /**
@@ -343,7 +343,7 @@ export function useComposerDraftPersistence(options: ComposerDraftPersistenceOpt
   async function flushBeforeExit(): Promise<boolean> {
     const saved = await saveBeforeExit();
     // A macOS shutdown leaves either way, so the local copy has to be current.
-    if (!saved) options.keepLocalCopy?.();
+    if (!saved) await options.keepLocalCopy?.();
     return saved;
   }
 
@@ -361,8 +361,8 @@ export function useComposerDraftPersistence(options: ComposerDraftPersistenceOpt
       if (!await persist({ silent: true })) break;
     }
     if (saveError.value?.kind === 'conflict' || options.canSave?.() === false) {
-      // Recovery omits attachments and can load the conflicting draft's old
-      // files back. Save as new is the only way to retain this editor's set.
+      // A local copy expires, so a conflict with files stays open: only
+      // Save as new keeps them.
       if (savedWithAttachments || options.buildInput()?.attachments?.length) return false;
       return options.keepLocalCopy?.() ?? false;
     }

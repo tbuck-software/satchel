@@ -12,6 +12,7 @@ pub mod calendar;
 pub mod calendar_reminders;
 pub mod categories;
 pub mod chats;
+pub mod composer_recovery;
 pub mod connection;
 pub mod contact_cards;
 pub mod contacts;

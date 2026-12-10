@@ -121,6 +121,17 @@ const sentCopySlot = createPersistedSlot<Record<string, 'auto' | 'append' | 'ski
   encode: value => JSON.stringify(value),
 });
 const sentCopyModes = persistence.read(sentCopySlot);
+/** The recovery files the backend keeps on disk, so a reload finds them. */
+const recoveryFilesSlot = createPersistedSlot<Record<string, Record<string, string>>>('satchel.mock.recoveryFiles', {
+  fallback: () => ({}),
+  decode: raw => JSON.parse(raw),
+  encode: value => JSON.stringify(value),
+});
+function updateRecoveryFiles(update: (files: Record<string, Record<string, string>>) => void) {
+  const files = persistence.read(recoveryFilesSlot);
+  update(files);
+  persistence.write(recoveryFilesSlot, files);
+}
 function defaultVisibilityPolicy(): BackendAccountVisibilityPolicy {
   return { mode: 'always', weekdays: [1, 2, 3, 4, 5], from: null, to: null, override_date: null, override_visible: null };
 }
@@ -2981,6 +2992,24 @@ const handlers: Record<string, Handler> = {
     removeDraftMessage(payload.id as string);
     return false;
   },
+
+  stage_recovery_attachment: ({ key, id, contentBase64 }) => updateRecoveryFiles((files) => {
+    (files[key as string] ??= {})[id as string] = contentBase64 as string;
+  }),
+  read_recovery_attachment: ({ key, id }) => {
+    const content = persistence.read(recoveryFilesSlot)[key as string]?.[id as string];
+    if (content === undefined) throw new Error('recovery file not found');
+    return content;
+  },
+  release_recovery_attachments: ({ key }) => updateRecoveryFiles((files) => {
+    delete files[key as string];
+  }),
+  // No grace period: one window, so nothing is staged behind a sweep's back.
+  sweep_recovery_attachments: ({ keys }) => updateRecoveryFiles((files) => {
+    for (const key of Object.keys(files)) {
+      if (!(keys as string[]).includes(key)) delete files[key];
+    }
+  }),
 
   /* --- topics --------------------------------------------------------- */
   list_topics: () => topics.map((topic) => {

@@ -80,7 +80,7 @@ import {
   normalizeOwnedAddresses,
   replyThreadPrefill,
 } from '@/utils/composerThreadPrefill';
-import { composerDraftInput, composerDraftSnapshot, composerRecoveryContent, hasMeaningfulComposerContent, type ComposerDraftState } from '@/utils/composerDraftState';
+import { composerDraftInput, composerDraftSnapshot, composerRecoveryContent, hasMeaningfulComposerContent, type ComposerDraftState, attachmentSignature } from '@/utils/composerDraftState';
 import type { ComposerBackup, ComposerBackupContent } from '@/persistence/composerBackup';
 import { defineAsyncSurface } from '@/composables/useFocusReturn';
 
@@ -172,6 +172,8 @@ const attachments = ref<BackendOutgoingAttachment[]>([...props.initialAttachment
 function startsWithUnsavedContent() {
   return props.initialBodyUnsaved && (Boolean(props.initialBody.trim()) || props.initialAttachments.length > 0);
 }
+/** What the draft row holds, so a local copy only stages what it lacks. */
+const savedAttachments = ref(attachmentSignature([]));
 const sending = ref(false);
 const discarding = ref(false);
 const status = ref<ComposerStatus | null>(null);
@@ -602,7 +604,10 @@ const {
   drafts: draftsStore,
   t,
   onCaughtUp: () => localBackup.clear(),
-  onSaved: (input) => markCloseBaselineSaved(input),
+  onSaved: (input) => {
+    savedAttachments.value = attachmentSignature(input.attachments ?? []);
+    markCloseBaselineSaved(input);
+  },
   keepLocalCopy: () => localBackup.keep(),
 });
 const {
@@ -632,6 +637,9 @@ const localBackup = useComposerLocalBackup({
   enabled: initialized,
   draftId,
   content: backupContent,
+  attachments: () => attachments.value,
+  // After a conflict the draft row holds someone else's files.
+  savedAttachments: () => (draftConflict() ? null : savedAttachments.value),
   hasMeaningfulContent: () => draftRevision.value !== null || hasDraftContent(),
 });
 const editorClaim = useDraftEditorClaim(draftId, {
@@ -797,6 +805,7 @@ async function applyDraft(draft: BackendDraft) {
   body.value = draft.body ?? '';
   plainTextCompose.value = !draft.body_html;
   attachments.value = draft.attachments ?? [];
+  savedAttachments.value = attachmentSignature(attachments.value);
   noteLoadedDraft(draft.attachments);
   bodyHtml.value = composerInlineAttachments.hydrateInlineImages(
     draft.body_html ?? null,
@@ -1010,7 +1019,7 @@ onMounted(async () => {
     }
     captureCloseBaseline();
     initialized.value = true;
-    if (startsWithUnsavedContent()) localBackup.keep();
+    if (startsWithUnsavedContent()) void localBackup.keep();
     emit('update:title', subject.value || defaultComposerTitle());
     startAutosave();
   }
@@ -1040,7 +1049,7 @@ function offerLocalBackup() {
   if (!draftId.value && !blankNew) return;
   const orphan = localBackup.findOrphan(draftId.value);
   if (!orphan) return;
-  if (sameBackupText(orphan.content, backupContent())) {
+  if (sameBackupText(orphan.content, backupContent()) && localBackup.sameAttachments(orphan)) {
     localBackup.discardOrphan(orphan);
     return;
   }
@@ -1051,6 +1060,7 @@ async function restoreBackup() {
   const offer = backupOffer.value;
   if (!offer) return;
   backupOffer.value = null;
+  const files = offer.attachments ? await localBackup.readAttachments(offer) : null;
   // A blank composer takes over the draft the copy belongs to, if it still exists.
   if (offer.draftId && offer.draftId !== draftId.value) {
     const draft = await draftsStore.fetchOne(offer.draftId).catch(() => null);
@@ -1071,6 +1081,7 @@ async function restoreBackup() {
   subject.value = content.subject;
   plainTextCompose.value = content.plainText;
   body.value = content.body;
+  if (files) attachments.value = files.restored;
   bodyHtml.value = composerInlineAttachments.hydrateInlineImages(content.bodyHtml, attachments.value);
   contextThreadId.value = content.threadId;
   draftReplyTo.value = content.replyTo;
@@ -1089,9 +1100,15 @@ async function restoreBackup() {
   signatureVariant.value = content.signatureVariant;
   signatureOverrideText.value = content.signatureOverrideText;
   signatureOverrideHtml.value = content.signatureOverrideHtml;
+  if (files?.missing.length) {
+    status.value = {
+      tone: 'warning',
+      text: t('compose.backup.attachmentsMissing', { names: files.missing.join(', ') }),
+    };
+  }
   // The account existing does not make the recovered text durable. Retain the
   // old record unless a complete replacement was actually stored.
-  if (localBackup.keep()) localBackup.discardOrphan(offer);
+  if (await localBackup.keep() && !files?.missing.length) localBackup.discardOrphan(offer);
 }
 
 function dismissBackup() {
@@ -1104,6 +1121,11 @@ const backupOfferTitle = computed(() =>
     ? t('compose.backup.title', { time: formatTimestamp(backupOffer.value.savedAt) })
     : '',
 );
+
+const backupOfferDetail = computed(() => {
+  const count = backupOffer.value?.attachments?.length ?? 0;
+  return count > 0 ? t('compose.backup.attachments', { count }, count) : t('compose.backup.detail');
+});
 
 const retryingSave = ref(false);
 
@@ -1578,6 +1600,7 @@ defineExpose({
       :retrying-setup="retryingSetup"
       :backup-offer="Boolean(backupOffer)"
       :backup-offer-title="backupOfferTitle"
+      :backup-offer-detail="backupOfferDetail"
       @save-as-new="saveConflictAsNewDraft"
       @discard-mine="leaveComposer"
       @retry-save="retrySave"
