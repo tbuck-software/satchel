@@ -65,7 +65,7 @@ test('a hit of the inline list search drags onto the composer as an .eml', async
 test('one message of an open thread drags onto the reply as an .eml', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('option').filter({ hasText: 'Staging login 500 after deployment' }).first().click();
-  await page.getByRole('region', { name: 'Unsent drafts' }).getByRole('button', { name: 'Discard', exact: true }).click();
+  await page.locator('.reply-bar').getByRole('button', { name: 'Discard this draft', exact: true }).click();
   const header = page.locator('.message-surface .message-drag-handle').first();
   await expect(header).toBeVisible();
   // Only the sender's line is the handle; the date stays selectable text.

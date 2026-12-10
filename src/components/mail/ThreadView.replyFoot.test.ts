@@ -187,28 +187,23 @@ describe('thread reply foot', () => {
   });
 
   /*
-   * One draft object: the card at the end of the thread. The foot under it
-   * used to repeat the draft as a placeholder and a Resume button.
+   * One draft object: the foot. It stays in sight however far up the thread
+   * is read, so the draft is never a scroll to the end away.
    */
-  it('gives way to the draft card, which is the one way back into the draft', async () => {
-    harness.messages = [message('first'), draft];
+  it('turns into the draft, which it resumes, and takes the card out of the thread', async () => {
+    harness.messages = [message('first'), { ...draft, bodyText: 'Hi Sarah,\nthe fix is live.' }];
     const wrapper = render();
     await flushPromises();
 
-    expect(wrapper.find('.reply-bar').exists()).toBe(false);
-    expect(wrapper.find('.thread-reply-foot').exists()).toBe(false);
-    // Nor does the toolbar bring Reply back as a second way in.
+    expect(wrapper.find('.draft-card').exists()).toBe(false);
+    expect(wrapper.find('.reply-bar__frame--draft').exists()).toBe(true);
+    const field = wrapper.get('.reply-bar__field');
+    // One line of what is written, and who it goes to for a screen reader.
+    expect(field.text()).toContain('Hi Sarah, the fix is live.');
+    expect(field.attributes('aria-label')).toBe('Continue your draft to Sarah Kim');
     expect(wrapper.findComponent({ name: 'ThreadToolbar' }).props('replyInReader')).toBe(true);
 
-    const card = wrapper.get('.draft-card');
-    // The thread knows the addressee by name even when the draft does not.
-    expect(card.text()).toContain('To Sarah Kim');
-    expect(card.text()).toContain('Draft · not sent');
-
-    await card.get('.draft-card__body').trigger('click');
-    const continueButton = card.findAll('button').find((button) => button.text() === 'Continue editing')!;
-    await continueButton.trigger('click');
-    expect(harness.openDraft).toHaveBeenCalledTimes(2);
+    await field.trigger('click');
     expect(harness.openDraft).toHaveBeenCalledWith('draft-1');
     expect(harness.openReply).not.toHaveBeenCalled();
     wrapper.unmount();
@@ -219,9 +214,34 @@ describe('thread reply foot', () => {
     const wrapper = render();
     await flushPromises();
 
-    const discard = wrapper.get('.draft-card').findAll('button').find((button) => button.text() === 'Discard')!;
-    await discard.trigger('click');
+    await wrapper.get('.reply-bar button[aria-label="Discard this draft"]').trigger('click');
     expect(harness.discard).toHaveBeenCalledWith('draft-1');
+    wrapper.unmount();
+  });
+
+  it('leaves an older draft its card', async () => {
+    harness.messages = [message('first'), { ...draft, id: 'draft-0' }, draft];
+    const wrapper = render();
+    await flushPromises();
+
+    const cards = wrapper.findAll('.draft-card');
+    expect(cards).toHaveLength(1);
+    expect(cards[0]!.attributes('data-thread-message-id')).toBe('draft-0');
+    wrapper.unmount();
+  });
+
+  it('keeps the draft card on the phone, which has no foot', async () => {
+    harness.isMobile = true;
+    harness.messages = [message('first'), draft];
+    const wrapper = render();
+    await flushPromises();
+
+    expect(wrapper.find('.reply-bar').exists()).toBe(false);
+    const card = wrapper.get('.draft-card');
+    // The thread knows the addressee by name even when the draft does not.
+    expect(card.text()).toContain('To Sarah Kim');
+    await card.get('.draft-card__body').trigger('click');
+    expect(harness.openDraft).toHaveBeenCalledWith('draft-1');
     wrapper.unmount();
   });
 
@@ -265,6 +285,7 @@ describe('thread reply foot', () => {
    * kept to where the card first was and lay on Continue editing.
    */
   it('tells the toast stack when the thread above the draft card changes height', async () => {
+    harness.isMobile = true;
     harness.messages = [message('first'), draft];
     const observers: Array<{ callback: ResizeObserverCallback; targets: Element[] }> = [];
     vi.stubGlobal('ResizeObserver', class {
@@ -282,7 +303,8 @@ describe('thread reply foot', () => {
       await flushPromises();
 
       expect(wrapper.find('.thread-reply-foot').exists()).toBe(false);
-      const column = wrapper.get('.thread-reading-column').element;
+      // The phone's column carries no class; it is the card's parent's parent.
+      const column = wrapper.get('.draft-card').element.parentElement!.parentElement!;
       const columnObserver = observers.find((entry) => entry.targets.includes(column));
       expect(columnObserver).toBeDefined();
 

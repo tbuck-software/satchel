@@ -46,7 +46,8 @@ import PluginSlotHost from '@/components/plugins/PluginSlotHost.vue';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { isOwnEmail } from '@/utils/mailIdentity';
 import { threadMessageVisibility } from '@/utils/threadMessageVisibility';
-import { formatMessageTimestamp } from '@/utils/listTime';
+import { formatListTime, formatMessageTimestamp } from '@/utils/listTime';
+import { draftPreviewText } from '@/utils/draftPreview';
 import {
   buildThreadExportDescriptor,
   renderThreadMarkdown,
@@ -146,6 +147,35 @@ const draftMessageCount = computed(() => messages.value.length - sentMessageCoun
 const visibleMessages = computed(() => messageVisibility.value.visibleMessages);
 const draftMessages = computed(() => messageVisibility.value.draftMessages);
 
+const threadAccount = computed(() =>
+  accountsStore.accounts.find((account) => account.id === thread.value?.accountId),
+);
+const canReply = computed(() => accountsStore.capabilitiesFor(threadAccount.value).can_reply);
+/**
+ * The newest unsent draft. While it exists it is the reply: the foot shows
+ * it, and Reply (`r`) opens it — see useThreadReply.
+ */
+const resumableDraft = computed(() => messages.value.filter((message) => message.isDraft && !message.contentError).at(-1));
+// While the composer answers this thread it is the reply; a launcher under it
+// would offer the same answer a second time.
+const composingHere = computed(() => {
+  const request = composer.request;
+  if (!props.threadId || !request || request.threadId !== props.threadId) return false;
+  return request.mode === 'reply' || request.mode === 'reply-all';
+});
+const showReplyFoot = computed(() => canReply.value && !ui.isMobile && !composingHere.value);
+const footDraft = computed(() => (showReplyFoot.value ? resumableDraft.value ?? null : null));
+const footDraftView = computed(() => {
+  const draft = footDraft.value;
+  if (!draft) return null;
+  return {
+    preview: draftPreviewText(draft).replace(/\s+/g, ' '),
+    savedAt: formatListTime(draft.timestamp),
+    busy: draftActions.isBusy(draft.id),
+  };
+});
+const listedDrafts = computed(() => draftMessages.value.filter((message) => message.id !== footDraft.value?.id));
+
 /*
  * The phone's one overflow menu opens from More in the bottom bar: the thread's actions
  * and the newest message's, which that message reports here. Which other
@@ -182,9 +212,10 @@ const renderedMessageIds = computed(() => [
   ...visibleMessages.value,
   ...draftMessages.value,
 ].map((message) => message.id));
+// The draft the reply foot stands for has no card to move to.
 const messageTargets = computed(() => [
   ...messages.value.filter((message) => !message.isDraft),
-  ...messages.value.filter((message) => message.isDraft),
+  ...messages.value.filter((message) => message.isDraft && message.id !== footDraft.value?.id),
 ]);
 const focusedMessageId = ref('');
 const messageKeyboardActive = ref(false);
@@ -277,19 +308,11 @@ onBeforeUnmount(() => viewportObserver?.disconnect());
  * underneath it. In a short thread it moves whenever the content above it
  * changes height, and the toast stack has to hear about that to stay off it.
  *
- * An unsent draft takes its place. The draft card already ends the thread
- * with the way back into that reply; a bar under it would be the same draft
- * a second time, and a fresh reply from it a second answer beside the first.
- * Reply all and Forward stay in the toolbar menu and on their keys.
+ * With an unsent draft the bar is that draft, tinted, with its first line:
+ * the way back in stays in sight however far up you read, and the thread
+ * loses its card for it. Reply all and Forward stay in the toolbar menu and
+ * on their keys.
  */
-// While the composer answers this thread it is the reply; a launcher under it
-// would offer the same answer a second time.
-const composingHere = computed(() => {
-  const request = composer.request;
-  if (!props.threadId || !request || request.threadId !== props.threadId) return false;
-  return request.mode === 'reply' || request.mode === 'reply-all';
-});
-const showReplyFoot = computed(() => canReply.value && !ui.isMobile && !resumableDraft.value && !composingHere.value);
 /** The reader offers the reply itself — the foot, a draft card, or the open composer. */
 const replyInReader = computed(() =>
   showReplyFoot.value || (canReply.value && (Boolean(resumableDraft.value) || composingHere.value)));
@@ -498,6 +521,8 @@ function toggleMessageFromPointer(messageId: string) {
   toggleFocusedMessage(false);
 }
 
+watch(messageTargets, () => { ensureFocusedMessage(); }, { immediate: true });
+
 function dismissMessageKeyboardFocus() {
   if (!messageKeyboardActive.value) return;
   messageKeyboardActive.value = false;
@@ -554,7 +579,6 @@ onBeforeUnmount(registerThreadMessageKeyboardNavigation({
   toggleAll: toggleAllMessages,
 }));
 
-watch(messageTargets, () => { ensureFocusedMessage(); }, { immediate: true });
 
 // Open messages near the viewport need their body and inline images. A
 // refresh keeps loaded bodies, so this only fires for what is actually new.
@@ -564,7 +588,7 @@ watch(
     messagesLoading,
     awaitingMessages,
     () => [...visibleMessages.value, ...draftMessages.value]
-      .filter((message) => bodyMountedIds.value.has(message.id))
+      .filter((message) => bodyMountedIds.value.has(message.id) || message.id === footDraft.value?.id)
       .filter((message) => (
         (message.bodyLoaded === false && !messagesStore.isBodyLoading(message.id))
         || (message.bodyLoaded !== false && messagesStore.needsDetails(message.id))
@@ -578,10 +602,6 @@ watch(
   },
   { flush: 'post' },
 );
-const threadAccount = computed(() =>
-  accountsStore.accounts.find((account) => account.id === thread.value?.accountId),
-);
-const canReply = computed(() => accountsStore.capabilitiesFor(threadAccount.value).can_reply);
 /**
  * The sender a block applies to: the latest incoming message. Our own reply
  * or a draft at the end of the thread would otherwise block ourselves.
@@ -596,11 +616,6 @@ const ownDomains = computed(() => new Set(accountsStore.accounts
   .map((account) => account.email.split('@').at(-1)?.trim().toLowerCase() ?? '')
   .filter(Boolean)));
 
-/**
- * The newest unsent draft. While it exists it is the reply: the foot gives
- * way to its card, and Reply (`r`) opens it — see useThreadReply.
- */
-const resumableDraft = computed(() => messages.value.filter((message) => message.isDraft && !message.contentError).at(-1));
 
 // The draft card ends the column itself, so the column's height moves it the
 // same way it moves the foot: messages loading above it push it down.
@@ -1390,7 +1405,7 @@ function showEntireThread() {
         <ThreadMessageList
           v-else
           :messages="visibleMessages"
-          :draft-messages="draftMessages"
+          :draft-messages="listedDrafts"
           :loading="messagesLoading"
           :can-reply="canReply"
           :draft-busy="draftActions.isBusy"
@@ -1422,7 +1437,10 @@ function showEntireThread() {
             :identity="threadAccount?.displayName ?? ''"
             :identity-color="threadAccount?.color ?? null"
             :identity-avatar="threadAccount?.avatar ?? null"
+            :draft="footDraftView"
             @reply="replyThread"
+            @resume="footDraft && openThreadDraft(footDraft.id)"
+            @discard="footDraft && void discardDraft(footDraft.id)"
           />
         </div>
       </div>

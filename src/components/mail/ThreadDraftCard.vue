@@ -16,9 +16,10 @@ import { formatMessageTimestamp } from '@/utils/listTime';
  * An unsent draft at the end of a conversation: one object, and the only way
  * back into it. It is not a message — nothing was sent — so it does not take
  * the message layout (avatar, address line, rendered body) but reads as a
- * note lying on the thread: a dashed petrol frame, the label, who it is for,
- * when it was last saved and the first lines of what is written so far.
- * The whole card resumes it; the button says so for those who look for one.
+ * note lying on the thread, tinted like the reader's draft bar: the label,
+ * who it is for, when it was last saved and the first lines so far. On the
+ * desktop the bar carries the newest draft; a card is left for the phone,
+ * older drafts and one that failed to load.
  */
 const props = withDefaults(defineProps<{
   message: Message;
@@ -127,14 +128,13 @@ useToastClearance(cardRef);
 </template>
 
 <style scoped>
-/* The frame is dashed, not drawn: the outline of something not yet there.
-   It spans the reading column, the same edges the messages above keep. */
+/* The reading column's edges, in the draft bar's tint. */
 .draft-card {
   container: draft-card / inline-size;
   margin-top: var(--space-5);
-  border: 1px dashed color-mix(in srgb, var(--accent-primary) 60%, var(--border-color));
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--accent-primary) 5%, var(--bg-surface));
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 40%, var(--border-color));
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--accent-primary) 8%, var(--bg-raised));
   transition:
     background var(--duration-fast) var(--ease-out),
     border-color var(--duration-fast) var(--ease-out);
@@ -146,7 +146,7 @@ useToastClearance(cardRef);
 
 .draft-card:hover {
   border-color: var(--accent-primary);
-  background: color-mix(in srgb, var(--accent-primary) 8%, var(--bg-surface));
+  background: color-mix(in srgb, var(--accent-primary) 13%, var(--bg-raised));
 }
 
 .draft-card:focus-visible,
@@ -160,7 +160,7 @@ useToastClearance(cardRef);
   gap: var(--space-sm);
   width: 100%;
   padding: var(--space-lg) var(--space-lg) var(--space-md);
-  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
 }
 
 .draft-card__head {

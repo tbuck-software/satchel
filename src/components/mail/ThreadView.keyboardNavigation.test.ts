@@ -207,13 +207,15 @@ describe('thread message keyboard navigation', () => {
     const wrapper = render();
     await flushPromises();
 
-    // Two earlier messages sit in the column folded, not behind a button.
-    expect(wrapper.findAll('[data-thread-message-id]')).toHaveLength(4);
+    // Two earlier messages sit in the column folded, not behind a button. The
+    // draft is the reply foot, not a card in the column.
+    expect(wrapper.findAll('[data-thread-message-id]')).toHaveLength(3);
+    expect(wrapper.find('[data-draft="true"]').exists()).toBe(false);
     expect(wrapper.findAll('[data-collapsed="true"]')).toHaveLength(2);
     expect(moveThreadMessageFocus(-1)).toBe(true);
     await nextTick();
 
-    expect(wrapper.findAll('[data-thread-message-id]')).toHaveLength(4);
+    expect(wrapper.findAll('[data-thread-message-id]')).toHaveLength(3);
     expect(wrapper.get('[data-thread-message-id="first"]').attributes('data-keyboard-focused')).toBe('true');
     // Moving does not open: the earlier messages arrive folded.
     expect(wrapper.get('[data-thread-message-id="first"]').attributes('data-collapsed')).toBe('true');
@@ -224,11 +226,9 @@ describe('thread message keyboard navigation', () => {
     await nextTick();
     expect(wrapper.get('[data-thread-message-id="first"]').attributes('data-collapsed')).toBe('false');
 
-    // Every message folds; the draft card has no folded form.
     expect(toggleAllThreadMessages()).toBe(true);
     await nextTick();
     expect(wrapper.findAll('[data-collapsed="true"]')).toHaveLength(3);
-    expect(wrapper.find('[data-draft="true"]').exists()).toBe(true);
 
     expect(toggleAllThreadMessages()).toBe(true);
     await nextTick();
@@ -240,7 +240,9 @@ describe('thread message keyboard navigation', () => {
     wrapper.unmount();
   });
 
-  it('treats the draft as the final focus target and opens it with Enter semantics', async () => {
+  it('treats a draft card as the final focus target and opens it with Enter semantics', async () => {
+    // The newest draft is the reply foot; an older one keeps its card.
+    harness.messages.push(message('newer-draft', { draft: true }));
     const wrapper = render();
     await flushPromises();
 

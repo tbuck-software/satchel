@@ -15,7 +15,7 @@ for (const theme of ['dark', 'light'] as const) {
         else {
           // The fixture thread carries an unsent draft, and Reply resumes it.
           // Discard it first so this checks a fresh reply's layout.
-          await page.getByRole('region', { name: 'Unsent drafts' }).getByRole('button', { name: 'Discard', exact: true }).click();
+          await page.locator('.reply-bar').getByRole('button', { name: 'Discard this draft', exact: true }).click();
           await page.getByRole('button', { name: 'Reply', exact: true }).first().click();
         }
         const composer = page.getByRole('dialog', { name: 'Compose email' });
@@ -122,9 +122,8 @@ for (const variant of ['untouched', 'blank editor change', 'changed subject', 'w
   test(`fresh reply: ${variant} closes with the right draft state`, async ({ page }) => {
     if (variant === 'untouched' || variant === 'blank editor change') await page.clock.install();
     await page.goto('/?mockSignatures=1');
-    const drafts = page.getByRole('region', { name: 'Unsent drafts' });
-    await drafts.getByRole('button', { name: 'Discard', exact: true }).click();
-    await expect(drafts).toHaveCount(0);
+    await page.locator('.reply-bar').getByRole('button', { name: 'Discard this draft', exact: true }).click();
+    await expect(page.locator('.reply-bar__frame--draft')).toHaveCount(0);
     await page.getByRole('button', { name: 'Reply', exact: true }).first().click();
     const composer = page.getByRole('dialog', { name: 'Compose email' });
     const writer = composer.locator('.ProseMirror').first();
@@ -160,7 +159,7 @@ for (const variant of ['untouched', 'blank editor change', 'changed subject', 'w
     await composer.getByRole('button', { name: 'Close composer' }).click();
     await expect(composer).toHaveCount(0);
     if (variant === 'untouched' || variant === 'blank editor change') {
-      await expect(drafts).toHaveCount(0);
+      await expect(page.locator('.reply-bar__frame--draft')).toHaveCount(0);
       await expect(page.getByText('Saved as draft.', { exact: true })).toHaveCount(0);
       expect(await listDrafts()).toEqual(before);
     } else {
@@ -183,7 +182,7 @@ for (const variant of ['untouched', 'blank editor change', 'changed subject', 'w
 test('signature switches in place and survives saving and reopening a reply draft', async ({ page }) => {
   await page.goto('/?mockSignatures=1');
   // Reply resumes the fixture thread's unsent draft; start from a fresh reply.
-  await page.getByRole('region', { name: 'Unsent drafts' }).getByRole('button', { name: 'Discard', exact: true }).click();
+  await page.locator('.reply-bar').getByRole('button', { name: 'Discard this draft', exact: true }).click();
   await page.getByRole('button', { name: 'Reply', exact: true }).first().click();
   let composer = page.getByRole('dialog', { name: 'Compose email' });
   await composer.locator('.ProseMirror').first().fill('My answer for the saved draft.');
@@ -208,7 +207,7 @@ test('editable composer lines stay close to the text height', async ({ page }) =
   // at 1.68 it stood half a line taller than the letters. Linux WebKit and
   // Chromium draw it at font height, so the line box is the part to check.
   await page.goto('/');
-  await page.getByRole('region', { name: 'Unsent drafts' }).getByRole('button', { name: 'Discard', exact: true }).click();
+  await page.locator('.reply-bar').getByRole('button', { name: 'Discard this draft', exact: true }).click();
   await page.getByRole('button', { name: 'Reply', exact: true }).first().click();
   const composer = page.getByRole('dialog', { name: 'Compose email' });
   const writer = composer.locator('.ProseMirror').first();
@@ -277,8 +276,7 @@ test('a draft sent or discarded elsewhere still lets the composer close', async 
 
 test('sending a stale draft asks the editor to resolve the conflict', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('region', { name: 'Unsent drafts' })
-    .getByRole('button', { name: 'Continue editing', exact: true }).click();
+  await page.locator('.reply-bar').getByRole('button', { name: /^Continue your draft to / }).click();
   const composer = page.getByRole('dialog', { name: 'Compose email' });
   const send = composer.getByRole('button', { name: 'Send', exact: true });
   await expect(send).toBeEnabled({ timeout: 20_000 });
@@ -295,9 +293,8 @@ test('sending a stale draft asks the editor to resolve the conflict', async ({ p
 
 test('closing an untouched notification reply preserves the typed response', async ({ page }) => {
   await page.goto('/');
-  const draftCard = page.getByRole('region', { name: 'Unsent drafts' });
-  await draftCard.getByRole('button', { name: 'Discard', exact: true }).click();
-  await expect(draftCard).toHaveCount(0);
+  await page.locator('.reply-bar').getByRole('button', { name: 'Discard this draft', exact: true }).click();
+  await expect(page.locator('.reply-bar__frame--draft')).toHaveCount(0);
   const response = 'A reply already typed in a notification.';
   await page.evaluate(async (body) => {
     const storePath = '/src/stores/composer.ts';
