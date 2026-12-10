@@ -1124,6 +1124,9 @@ pub fn run() {
             // A system logout ends here without `ExitRequested`, already
             // prepared by `mac_terminate`: signal only, never wait.
             if matches!(&event, tauri::RunEvent::Exit) {
+                // Whoever asked with a quit event hears that it worked.
+                #[cfg(target_os = "macos")]
+                utils::mac_terminate::answer_quit_events(true);
                 app.state::<AppState>().delivery_reconciler.shutdown();
                 if let Some(idle) = app.try_state::<sync::idle::IdleControl>() {
                     idle.signal_logout();
@@ -1180,6 +1183,8 @@ pub(crate) fn system_shutting_down() -> bool {
 /// An interactive quit was refused: bring back what its logout stopped.
 #[cfg(desktop)]
 pub(crate) fn resume_after_refused_quit(app: &tauri::AppHandle) {
+    #[cfg(target_os = "macos")]
+    utils::mac_terminate::answer_quit_events(false);
     if let Some(idle) = app.try_state::<sync::idle::IdleControl>() {
         idle.resume_after_quit();
     }

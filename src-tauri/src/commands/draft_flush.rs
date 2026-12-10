@@ -128,12 +128,12 @@ mod desktop {
     }
 
     impl Decision {
-        /// The dialog's buttons in order. AppKit presses the first one when it
-        /// ends the sheet to terminate, so that one must stay harmless.
+        /// The dialog's buttons in order. A sheet AppKit ends itself reports a
+        /// negative index, which decides nothing.
         #[cfg(any(target_os = "macos", test))]
         fn from_button(index: isize) -> Self {
             match index {
-                0 => Self::KeepWaiting,
+                ..=0 => Self::KeepWaiting,
                 1 => Self::QuitAnyway,
                 _ => Self::Cancel,
             }
@@ -490,7 +490,8 @@ mod desktop {
         }
 
         #[test]
-        fn the_button_appkit_presses_keeps_the_app_waiting() {
+        fn a_sheet_appkit_ends_keeps_the_app_waiting() {
+            assert_eq!(Decision::from_button(-2001), Decision::KeepWaiting);
             assert_eq!(Decision::from_button(0), Decision::KeepWaiting);
             assert_eq!(Decision::from_button(1), Decision::QuitAnyway);
             assert_eq!(Decision::from_button(2), Decision::Cancel);
