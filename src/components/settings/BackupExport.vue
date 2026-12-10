@@ -179,6 +179,14 @@ async function loadCredentialsStatus() {
   }
 }
 
+/** Only a lost key is missing; the others are there and out of reach. */
+const masterKeyLabel = computed(() => {
+  if (credentials.value?.master_key_present) return t('settings.backup.masterKeyPresent');
+  if (credentials.value?.master_key_lost) return t('settings.backup.masterKeyMissing');
+  if (credentials.value?.keychain_prompt_pending) return t('settings.backup.masterKeyAwaitingPermission');
+  return t('settings.backup.masterKeyLocked');
+});
+
 async function pickBackupDir(): Promise<string | null> {
   const selected = await backendChooseDirectory(backupDir.value);
   if (!selected) return null;
@@ -225,6 +233,8 @@ async function createBackupNow(document = false) {
     backupStatus.value = backendErrorLabel(err);
   } finally {
     busy.value = false;
+    // The keychain question may just have been answered.
+    await loadCredentialsStatus();
   }
 }
 
@@ -276,11 +286,11 @@ async function restoreBackup(path: string, name: string, document = false) {
       messages: staged.message_count,
       accounts: staged.account_count,
     });
-    await loadCredentialsStatus();
   } catch (err) {
     backupStatus.value = backendErrorLabel(err);
   } finally {
     busy.value = false;
+    await loadCredentialsStatus();
   }
 }
 
@@ -575,9 +585,7 @@ async function importPlatformNow() {
           $t('settings.backup.credentialsSummary', {
             total: credentials.total_accounts,
             encrypted: credentials.encrypted_accounts,
-            masterKey: credentials.master_key_present
-              ? $t('settings.backup.masterKeyPresent')
-              : $t('settings.backup.masterKeyMissing'),
+            masterKey: masterKeyLabel,
             database: formatBytes(credentials.database_bytes),
           })
         }}

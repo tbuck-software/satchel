@@ -3192,6 +3192,8 @@
       "keyPassphraseHint": "Der Sicherungsordner enthält den Schlüssel zu allen gespeicherten Passwörtern, OAuth-Tokens und privaten PGP- und S/MIME-Schlüsseln. Mit einer Passphrase wird der Schlüssel umschlossen und der Ordner ohne sie wertlos.",
       "keyPassphrasePlaceholder": "Leer lassen, um den Schlüssel ungeschützt zu exportieren",
       "mailboxLabel": "Postfach",
+      "masterKeyAwaitingPermission": "wartet auf Freigabe",
+      "masterKeyLocked": "gesperrt",
       "masterKeyMissing": "fehlt",
       "masterKeyPresent": "vorhanden",
       "mboxExtension": ".mbox",

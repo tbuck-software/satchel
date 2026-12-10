@@ -3192,6 +3192,8 @@
       "keyPassphraseHint": "The backup folder carries the key to every stored password, OAuth token and private PGP or S/MIME key. With a passphrase the key is wrapped and the folder is useless without it.",
       "keyPassphrasePlaceholder": "Leave empty to export the key unprotected",
       "mailboxLabel": "Mailbox",
+      "masterKeyAwaitingPermission": "awaiting permission",
+      "masterKeyLocked": "locked",
       "masterKeyMissing": "missing",
       "masterKeyPresent": "present",
       "mboxExtension": ".mbox",
