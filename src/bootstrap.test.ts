@@ -1361,6 +1361,24 @@ describe('bootstrap entries', () => {
       expect(after.composer.isOpen).toBe(false);
     });
 
+    it('acknowledges once when a second lease is handed a response still waiting for storage', async () => {
+      composeForm.storesAtOnce = false;
+      const gate = nativeRouteGate();
+      const { pinia, composer } = newApp();
+      mounted.push(mount(ComposerHost, { global: { plugins: [pinia, router] } }));
+      boot(useAppBootstrap, pinia);
+      gate.respond('held-item', notificationReply('held', 'typed elsewhere'));
+      await vi.waitFor(() => expect(composer.request?.body).toBe('typed elsewhere'));
+      boot(useAppBootstrap, pinia);
+      await vi.waitFor(() => expect(gate.activations()).toBe(2));
+      await flushPromises();
+
+      composer.markStored('held-item');
+      await gate.settled();
+      expect(backendMobileNotificationResponseHandled).toHaveBeenCalledOnce();
+      expect(gate.retained()).toEqual([]);
+    });
+
     it('only acknowledges a chat reply the backend kept, after a lost ACK and a restart', async () => {
       const source = sources.reply('chat line');
       vi.mocked(backendNotificationReplyTarget).mockResolvedValueOnce({
