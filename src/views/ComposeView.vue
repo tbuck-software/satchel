@@ -1122,7 +1122,8 @@ async function restoreBackup() {
   }
   // The account existing does not make the recovered text durable. Retain the
   // old record unless a complete replacement was actually stored.
-  const replaced = asNewDraft ? Boolean(savedAsNew) : await localBackup.keep();
+  // An unsaved new draft has no draft id, so this editor's own copy can replace the offer.
+  const replaced = savedAsNew !== null || await localBackup.keep();
   if (replaced && !files?.missing.length) {
     localBackup.discardOrphan(offer);
   }

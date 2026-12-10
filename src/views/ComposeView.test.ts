@@ -10,6 +10,7 @@ import type { Message } from '@/types/mail';
 import type { ComposerDraftPersistenceOptions } from '@/composables/useComposerDraftPersistence';
 import { normalizeInvokeError } from '@/services/backend/core';
 import { composerBackupPersistence } from '@/persistence/composerBackup';
+import { attachmentContentId } from '@/utils/composerDraftState';
 
 const harness = vi.hoisted(() => ({
   sendMessage: vi.fn(),
@@ -225,6 +226,11 @@ vi.mock('@/composables/useToast', () => ({
 }));
 
 import ComposeView from './ComposeView.vue';
+
+/** The staged id of the file `recovery.read` returns. */
+const reportId = () => attachmentContentId({
+  filename: 'report.pdf', mime_type: 'application/pdf', content_base64: 'UmVwb3J0', content_id: null, inline: false,
+});
 import InsertAvailabilityDialog from '@/components/mail/InsertAvailabilityDialog.vue';
 import { useUiStore } from '@/stores/ui';
 
@@ -370,8 +376,9 @@ describe('composer fields and actions', () => {
         plainText: true, scheduledFor: null, signatureId: null,
         signatureVariant: 'none' as const, signatureOverrideText: null, signatureOverrideHtml: null,
       },
-      attachments: ids.map((id) => ({
-        id, filename: `${id}.pdf`, mime_type: 'application/pdf', content_id: null, inline: false,
+      attachments: ids.map((name) => ({
+        id: name === 'report' ? reportId() : name,
+        filename: `${name}.pdf`, mime_type: 'application/pdf', content_id: null, inline: false,
       })),
     });
     harness.initialDraftIdentity = null;
@@ -440,7 +447,7 @@ describe('composer fields and actions', () => {
         signatureOverrideText: null, signatureOverrideHtml: null,
       },
       ...(options.attachments === false ? {} : {
-        attachments: [{ id: 'report', filename: 'report.pdf', mime_type: 'application/pdf', content_id: null, inline: false }],
+        attachments: [{ id: reportId(), filename: 'report.pdf', mime_type: 'application/pdf', content_id: null, inline: false }],
       }),
     });
     vi.useFakeTimers();
@@ -483,12 +490,20 @@ describe('composer fields and actions', () => {
     } finally { done(); }
   });
 
-  it.each(openings)('keeps the copy while its new draft is not saved, from $opened', async ({ initialDraftId }) => {
-    const { wrapper, done } = await restoreOverDraft(initialDraftId, { baseRevision: 1 }, { saveFails: true, wait: 100 });
+  it.each(openings)('keeps the text in this editor\'s copy while its new draft is not saved, from $opened', async ({ initialDraftId }) => {
+    const { wrapper, rows, done } = await restoreOverDraft(initialDraftId, { baseRevision: 1 }, { saveFails: true, wait: 100 });
     try {
       expect(wrapper.text()).toContain('not saved yet');
       expect(wrapper.text()).not.toContain('restored as a new draft');
-      expect(composerBackupPersistence.keys()).toContain('copy-of-draft');
+      expect(rows.get('draft-1')).toMatchObject({ revision: 2, subject: 'Theirs' });
+      // The editor's own copy, without the old draft id, replaces the offer so
+      // it is not offered again once a later autosave succeeds.
+      const keys = composerBackupPersistence.keys() ?? [];
+      expect(keys).not.toContain('copy-of-draft');
+      expect(keys).toHaveLength(1);
+      const stored = JSON.stringify({ ...localStorage });
+      expect(stored).toContain('My text');
+      expect(stored).not.toContain('draft-1');
     } finally { done(); }
   });
 
