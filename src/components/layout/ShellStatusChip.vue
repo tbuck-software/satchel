@@ -19,6 +19,7 @@ import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import CardButton from '@/components/ui/CardButton.vue';
 import { useShellStatus } from '@/composables/useShellStatus';
+import { useLastTruthy } from '@/composables/useLastTruthy';
 
 const ShellStatusSheet = defineAsyncSurface(() => import('./ShellStatusSheet.vue'));
 const SyncProgressDetails = defineAsyncSurface(() => import('./SyncProgressDetails.vue'));
@@ -29,6 +30,10 @@ const { t } = useI18n();
 const status = useShellStatus();
 const sheetOpen = ref(false);
 const failuresOpen = ref(false);
+// Mounted from the first opening, so closing still slides the sheet down.
+const progressUsed = useLastTruthy(() => progressOpen.value);
+const sheetUsed = useLastTruthy(() => sheetOpen.value);
+const failuresUsed = useLastTruthy(() => failuresOpen.value);
 const showProgress = computed(() => status.progress.history.value
   && (status.kind.value === 'syncing' || status.kind.value === 'offline'));
 const actionable = computed(() => status.kind.value !== null
@@ -84,9 +89,9 @@ function review() {
       <span class="shell-status__dot" aria-hidden="true" />
       <span class="shell-status__label">{{ status.label.value }}</span>
     </span>
-    <SyncProgressDetails v-if="progressOpen" :open="progressOpen" @close="close" />
-    <ShellStatusSheet v-if="sheetOpen" :open="sheetOpen" @close="close" @review="review" />
-    <SyncFailures v-if="failuresOpen" :open="failuresOpen" @close="close" />
+    <SyncProgressDetails v-if="progressUsed" :open="progressOpen" @close="close" />
+    <ShellStatusSheet v-if="sheetUsed" :open="sheetOpen" @close="close" @review="review" />
+    <SyncFailures v-if="failuresUsed" :open="failuresOpen" @close="close" />
   </span>
 </template>
 

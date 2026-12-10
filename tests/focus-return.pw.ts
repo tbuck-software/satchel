@@ -493,7 +493,7 @@ for (const mode of ['dialog', 'touch sheet'] as const) {
   });
 }
 
-test('the touch link sheet slides up on its first opening, not only later ones', async ({ page }) => {
+test('the touch link sheet slides up on every opening, the first one included, and down on closing', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.addInitScript(() => {
     const matchMedia = window.matchMedia.bind(window);
@@ -507,6 +507,9 @@ test('the touch link sheet slides up on its first opening, not only later ones',
     await expect.poll(() => page.evaluate(() => document.documentElement.dataset.slides), { message: `${opening} opening` }).toBe('1');
     await slides();
     await confirm.getByRole('button', { name: 'Cancel', exact: true }).click();
+    // Focus is back while the sheet is still on its way down.
+    await expect(link).toBeFocused();
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.slides), { message: `${opening} closing` }).toBe('1');
     await expect(confirm).toHaveCount(0);
     await slides();
   }
@@ -620,6 +623,28 @@ test.describe('on a phone shell', () => {
     await expect(mailbox).toBeFocused();
     await mailbox.click();
     await dismiss(page, switcher, mailbox);
+  });
+
+  // Its parent used to unmount the closed sheet, so there was nothing left to slide.
+  test('the failure sheet slides down on closing and can be opened again meanwhile', async ({ page }) => {
+    const slides = await countSlides(page);
+    await page.goto('/');
+    const chip = page.getByRole('button', { name: '2 to review', exact: true }).filter({ visible: true });
+    const failures = dialog(page, 'Needs attention');
+    const slid = (message: string) => expect.poll(() => page.evaluate(() => document.documentElement.dataset.slides), { message }).toBe('1');
+    await chip.click();
+    await slid('opening');
+    await slides();
+    await page.keyboard.press('Escape');
+    await slid('closing');
+    await expect(failures).toHaveCount(0);
+
+    await chip.click();
+    await expect(failures).toBeVisible();
+    await page.keyboard.press('Escape');
+    await chip.click();
+    await expect(failures).toHaveCount(1);
+    await expect(failures.getByRole('button').first()).toBeFocused();
   });
 
   test('closing the folder picker returns to All folders in the mailbox sheet', async ({ page }) => {

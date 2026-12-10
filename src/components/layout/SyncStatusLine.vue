@@ -12,6 +12,7 @@
  * not a failure that interrupts them.
  */
 import { defineAsyncSurface } from '@/composables/useFocusReturn';
+import { useLastTruthy } from '@/composables/useLastTruthy';
 import { settleFocus } from '@/utils/focusReturn';
 import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
@@ -42,6 +43,8 @@ const props = withDefaults(defineProps<{
 
 const SyncProgressDetails = defineAsyncSurface(() => import('./SyncProgressDetails.vue'));
 const progressOpen = ref(false);
+// Mounted from the first opening, so closing still slides the sheet down.
+const progressUsed = useLastTruthy(() => progressOpen.value);
 const connection = useConnectionStore();
 const progress = useSyncProgress();
 function openProgress(event: MouseEvent) {
@@ -57,6 +60,7 @@ function closeProgress() {
 
 const SyncFailures = defineAsyncSurface(() => import('./SyncFailures.vue'));
 const failuresOpen = ref(false);
+const failuresUsed = useLastTruthy(() => failuresOpen.value);
 function openFailures(event: MouseEvent) {
   (event.currentTarget as HTMLElement).focus();
   failuresOpen.value = true;
@@ -115,8 +119,8 @@ const label = computed(() => {
     <span class="sync-status__dot" aria-hidden="true" />
     <span class="sync-status__text">{{ label }}</span>
   </p>
-  <SyncProgressDetails v-if="progressOpen" :open="progressOpen" @close="closeProgress" />
-  <SyncFailures v-if="failureCount > 0 || failuresOpen" :open="failuresOpen" @close="closeFailures" />
+  <SyncProgressDetails v-if="progressUsed" :open="progressOpen" @close="closeProgress" />
+  <SyncFailures v-if="failureCount > 0 || failuresUsed" :open="failuresOpen" @close="closeFailures" />
   </div>
 </template>
 

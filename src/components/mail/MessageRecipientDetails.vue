@@ -23,6 +23,7 @@ import Avatar from '@/components/common/Avatar.vue';
 import BottomSheet from '@/components/ui/BottomSheet.vue';
 import IconButton from '@/components/ui/IconButton.vue';
 import PersonProfileSheet from '@/components/contacts/PersonProfileSheet.vue';
+import { useLastTruthy } from '@/composables/useLastTruthy';
 
 const props = withDefaults(defineProps<{
   from: Participant;
@@ -53,6 +54,8 @@ const contacts = useContactsStore();
 const { locale, t } = useI18n();
 const open = ref(false);
 const profilePerson = ref<Participant | null>(null);
+// Kept while closed, so the profile sheet can slide down.
+const shownPerson = useLastTruthy(() => profilePerson.value);
 
 function personLabel(person: Participant): string {
   const explicitName = person.name.trim();
@@ -341,9 +344,10 @@ watch(() => props.from.email, () => {
   </Teleport>
 
   <PersonProfileSheet
-    v-if="profilePerson"
+    v-if="shownPerson"
+    :key="shownPerson.email"
     :open="Boolean(profilePerson)"
-    :person="profilePerson"
+    :person="shownPerson"
     @dismiss="profilePerson = null"
     @navigate="closeAll"
   />

@@ -292,10 +292,26 @@ onBeforeUnmount(() => removeOverlayRegistration?.());
   transition: transform var(--duration-normal) var(--ease-out);
 }
 
-/* Vue times a transition by its root. Without this it drops `enter-active` after two
-   frames, and WebKit then cancels the panel's slide. */
-.sheet-rise-enter-active {
+/* Vue times a transition by its root. Without this it ends after two frames: WebKit
+   cancels the slide up, and the sheet is gone before it slides down. */
+.sheet-rise-enter-active,
+.sheet-rise-leave-active {
   transition: opacity var(--duration-normal);
+}
+
+/* Outlasts the panel, or the last of the slide is cut off. The page, and a sheet
+   opened again, take input meanwhile. */
+.sheet-rise-leave-active {
+  transition-duration: calc(var(--duration-normal) + var(--duration-fast));
+  pointer-events: none;
+}
+
+.sheet-rise-leave-active .sheet-scrim {
+  transition: opacity var(--duration-normal) var(--ease-out);
+}
+
+.sheet-rise-leave-to .sheet-scrim {
+  opacity: 0;
 }
 
 .sheet-rise-enter-from .sheet-panel,
@@ -316,8 +332,10 @@ onBeforeUnmount(() => removeOverlayRegistration?.());
 @media (prefers-reduced-motion: reduce) {
   .sheet-panel--settling,
   .sheet-rise-enter-active,
+  .sheet-rise-leave-active,
   .sheet-rise-enter-active .sheet-panel,
   .sheet-rise-leave-active .sheet-panel,
+  .sheet-rise-leave-active .sheet-scrim,
   .sheet-fade-enter-active,
   .sheet-fade-leave-active {
     transition: none;
