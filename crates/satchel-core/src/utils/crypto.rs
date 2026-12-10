@@ -1494,7 +1494,8 @@ fn load_desktop_master_key(
         Ok(key) => return Ok(key),
         Err(err) => err,
     };
-    if failure == master_key_guard::CREDENTIAL_KEY_MISSING {
+    // A refused read or write may leave the key in the keychain: no second one in a file.
+    if failure == master_key_guard::CREDENTIAL_KEY_MISSING || is_keychain_access_error(&failure) {
         return Err(failure);
     }
     if allow_plaintext {
@@ -2774,6 +2775,42 @@ mod desktop_migration_tests {
             master_key_guard::CREDENTIAL_KEY_MISSING
         );
         assert!(!master_key_file_path(profile.path()).exists());
+    }
+
+    #[test]
+    fn a_refused_call_while_creating_a_key_writes_no_second_one_to_a_file() {
+        for refusal in [KEYCHAIN_PROMPT_PENDING, KEYCHAIN_ACCESS_DENIED] {
+            for refused_write in [true, false] {
+                let profile = tempfile::tempdir().unwrap();
+                let mut reads = 0;
+                let result = load_desktop_master_key(
+                    profile.path(),
+                    || {
+                        reads += 1;
+                        // The first read finds nothing; the check of the write is refused.
+                        if reads == 1 {
+                            Ok(None)
+                        } else {
+                            Err(refusal.to_string())
+                        }
+                    },
+                    |_| {
+                        if refused_write {
+                            Err(refusal.to_string())
+                        } else {
+                            Ok(())
+                        }
+                    },
+                    || Ok(None),
+                    || Ok(None),
+                    true,
+                    real_guard(profile.path()),
+                );
+
+                assert_eq!(result.unwrap_err(), refusal);
+                assert!(!master_key_file_path(profile.path()).exists());
+            }
+        }
     }
 
     #[test]
