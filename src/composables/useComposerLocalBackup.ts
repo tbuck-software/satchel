@@ -212,8 +212,9 @@ export function useComposerLocalBackup(options: ComposerLocalBackupOptions) {
           const content_base64 = await backendReadRecoveryAttachment(backup.key, id);
           const file = { ...attachment, content_base64 };
           // The id names the content, so a file changed on disk is not re-attached short.
-          if (attachmentContentId(file) !== id) throw new Error('recovery file does not match its copy');
-          return file;
+          if (attachmentContentId(file) === id) return file;
+          missing.push(attachment.filename);
+          return null;
         } catch (error) {
           console.warn('recovery file not readable', error);
           missing.push(attachment.filename);
