@@ -1120,29 +1120,81 @@ pub async fn import_mbox(
     let mut entries = MboxEntries::new(reader);
 
     IMPORT_CANCELLED.store(false, Ordering::SeqCst);
+    let (app_ref, pool_ref) = (&app, pool.inner());
+    let (account_ref, email_ref, folder_ref) = (&account_id, &account_email, &folder_id);
+    let (count, skipped, cancelled) = run_mbox_import(
+        &mut entries,
+        bytes_total,
+        move |entry| async move {
+            import_one_message(
+                app_ref,
+                pool_ref,
+                account_ref,
+                email_ref,
+                folder_ref,
+                &entry,
+            )
+            .await
+        },
+        || IMPORT_CANCELLED.swap(false, Ordering::SeqCst),
+        |progress| emit_import_progress(Some(app_ref), progress),
+    )
+    .await?;
+
+    satchel_core::db::maintenance::request_fts_check(pool.inner())
+        .await
+        .map_err(|err| err.to_string())?;
+    Ok(ImportResult {
+        path,
+        message_count: count,
+        skipped,
+        cancelled,
+    })
+}
+
+/// Reads and imports one mbox entry at a time. Every run ends with a final
+/// event, also when the file stops being readable, so the bar never stays up.
+async fn run_mbox_import<R, F, Fut>(
+    entries: &mut MboxEntries<R>,
+    bytes_total: u64,
+    mut import: F,
+    mut cancel_requested: impl FnMut() -> bool,
+    mut emit: impl FnMut(&ImportProgress),
+) -> Result<(usize, usize, bool), String>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+    F: FnMut(Vec<u8>) -> Fut,
+    Fut: std::future::Future<Output = Result<bool, String>>,
+{
     let mut progress = ImportProgress {
         kind: "mbox".into(),
         bytes_total,
         running: true,
         ..ImportProgress::default()
     };
-    emit_import_progress(Some(&app), &progress);
+    emit(&progress);
 
     let started = std::time::Instant::now();
     let mut count = 0usize;
     let mut skipped = 0usize;
     let mut cancelled = false;
-    while let Some(entry) = entries.next_message_bytes().await? {
-        match import_one_message(
-            &app,
-            pool.inner(),
-            &account_id,
-            &account_email,
-            &folder_id,
-            &entry,
-        )
-        .await
-        {
+    loop {
+        let entry = match entries.next_message_bytes().await {
+            Ok(Some(entry)) => entry,
+            Ok(None) => break,
+            Err(error) => {
+                progress.done = count as i64;
+                progress.skipped = (skipped + entries.dropped) as i64;
+                progress.bytes_done = entries.bytes_read;
+                progress.eta_seconds = None;
+                progress.running = false;
+                progress.finished_reason = Some("error".into());
+                progress.last_error = Some(error.clone());
+                emit(&progress);
+                return Err(error);
+            }
+        };
+        match import(entry).await {
             Ok(true) => count += 1,
             Ok(false) => skipped += 1,
             Err(err) => {
@@ -1152,7 +1204,7 @@ pub async fn import_mbox(
         }
         // Between messages, never inside one: a stopped import must not leave
         // a half-written thread behind.
-        if IMPORT_CANCELLED.swap(false, Ordering::SeqCst) {
+        if cancel_requested() {
             cancelled = true;
             break;
         }
@@ -1170,7 +1222,7 @@ pub async fn import_mbox(
             };
             progress.eta_seconds =
                 import_eta_seconds(started.elapsed(), entries.bytes_read, bytes_total);
-            emit_import_progress(Some(&app), &progress);
+            emit(&progress);
         }
     }
 
@@ -1182,17 +1234,8 @@ pub async fn import_mbox(
     progress.eta_seconds = None;
     progress.running = false;
     progress.finished_reason = Some(if cancelled { "cancelled" } else { "completed" }.into());
-    emit_import_progress(Some(&app), &progress);
-
-    satchel_core::db::maintenance::request_fts_check(pool.inner())
-        .await
-        .map_err(|err| err.to_string())?;
-    Ok(ImportResult {
-        path,
-        message_count: count,
-        skipped,
-        cancelled,
-    })
+    emit(&progress);
+    Ok((count, skipped, cancelled))
 }
 
 async fn import_one_message(
@@ -3470,6 +3513,43 @@ mod tests {
         for table in ["accounts", "signatures", "local_webhooks"] {
             assert_eq!(row_count(&target, table).await, 0, "{table}");
         }
+    }
+
+    /// A file that stops being readable mid-import still ends the progress bar.
+    #[tokio::test]
+    async fn an_unreadable_mbox_reports_that_the_import_ended() {
+        struct Failing(bool);
+        impl tokio::io::AsyncRead for Failing {
+            fn poll_read(
+                self: std::pin::Pin<&mut Self>,
+                _: &mut std::task::Context<'_>,
+                buf: &mut tokio::io::ReadBuf<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                let this = self.get_mut();
+                if this.0 {
+                    return std::task::Poll::Ready(Err(std::io::Error::other("disk gone")));
+                }
+                this.0 = true;
+                buf.put_slice(
+                    b"From a@example.com Sat Jan  1 00:00:00 2026\nSubject: One\n\nBody\n",
+                );
+                std::task::Poll::Ready(Ok(()))
+            }
+        }
+        let mut entries = MboxEntries::new(tokio::io::BufReader::new(Failing(false)));
+        let mut events = Vec::new();
+
+        let result = run_mbox_import(
+            &mut entries,
+            1_000,
+            |_| async { Ok(true) },
+            || false,
+            |progress| events.push((progress.running, progress.finished_reason.clone())),
+        )
+        .await;
+
+        assert!(result.is_err());
+        assert_eq!(events.last(), Some(&(false, Some("error".into()))));
     }
 
     #[tokio::test]
