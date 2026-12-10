@@ -2,7 +2,7 @@
 import { useActionClock } from '@/composables/useActionClock';
 import { useResizeObserver, useTextareaAutosize } from '@vueuse/core';
 import { registerComposerChords, runComposerChord } from '@/composables/composerChords';
-import { defineAsyncComponent, computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
 import { isValidRecipient, recipientChipLabel } from '@/utils/recipients';
 import type { AnchorBox } from '@/utils/popoverPlacement';
 import { attachmentBytes, encodeBase64 } from '@/utils/attachmentBytes';
@@ -84,7 +84,7 @@ import { composerDraftInput, composerDraftSnapshot, composerRecoveryContent, has
 import type { ComposerBackup, ComposerBackupContent } from '@/persistence/composerBackup';
 import { defineAsyncSurface } from '@/composables/useFocusReturn';
 
-const SendLaterMenu = defineAsyncComponent(() => import('@/components/mail/SendLaterMenu.vue'));
+const SendLaterMenu = defineAsyncSurface(() => import('@/components/mail/SendLaterMenu.vue'), { transient: true });
 // Free slots and their text load the first time someone asks for them.
 const InsertAvailabilityDialog = defineAsyncSurface(() => import('@/components/mail/InsertAvailabilityDialog.vue'));
 
@@ -98,7 +98,8 @@ const props = withDefaults(defineProps<{
   initialBcc?: string[];
   initialSubject?: string;
   initialBody?: string;
-  initialBodyUnsaved?: boolean;
+  initialContentUnsaved?: boolean;
+  initialSourceId?: string | null;
   initialBodyHtml?: string | null;
   initialReplyToMessageId?: string | null;
   initialAttachments?: BackendOutgoingAttachment[];
@@ -112,7 +113,8 @@ const props = withDefaults(defineProps<{
   initialBcc: () => [],
   initialSubject: '',
   initialBody: '',
-  initialBodyUnsaved: false,
+  initialContentUnsaved: false,
+  initialSourceId: null,
   initialBodyHtml: null,
   initialReplyToMessageId: null,
   initialAttachments: () => [],
@@ -124,6 +126,8 @@ const emit = defineEmits<{
   'update:title': [value: string];
   /** What a draft opened as a new message turned out to be once it loaded. */
   'update:mode': [value: ComposerMode];
+  /** The request's content is in the local copy or a draft. */
+  stored: [sourceId: string];
 }>();
 
 const route = useRoute();
@@ -168,9 +172,20 @@ const contextThreadId = ref<string | null>(props.threadId);
 const replyToMessageId = ref<string | null>(null);
 const attachments = ref<BackendOutgoingAttachment[]>([...props.initialAttachments]);
 
-/** Text or files the request brought that exist nowhere else yet. */
+/** Content the request brought that exists nowhere else yet. */
 function startsWithUnsavedContent() {
-  return props.initialBodyUnsaved && (Boolean(props.initialBody.trim()) || props.initialAttachments.length > 0);
+  return props.initialContentUnsaved && hasMeaningfulComposerContent({
+    to: props.initialTo,
+    cc: props.initialCc,
+    bcc: props.initialBcc,
+    subject: props.initialSubject,
+    body: props.initialBody,
+    attachments: props.initialAttachments,
+  });
+}
+
+function reportStored() {
+  if (props.initialSourceId) emit('stored', props.initialSourceId);
 }
 const sending = ref(false);
 const discarding = ref(false);
@@ -579,7 +594,6 @@ const {
   serverRevision: draftRevision,
   saveError,
   recordDraftConflict,
-  noteLoadedDraft,
   saveAsNewDraft,
   persist: persistDraft,
   persistLatest: persistLatestDraft,
@@ -601,8 +615,11 @@ const {
   hasMeaningfulContent: hasDraftContent,
   drafts: draftsStore,
   t,
-  onCaughtUp: () => localBackup.clear(),
-  onSaved: (input) => markCloseBaselineSaved(input),
+  onCaughtUp: () => localBackup.caughtUp(),
+  onSaved: (input) => {
+    markCloseBaselineSaved(input);
+    reportStored();
+  },
   keepLocalCopy: () => localBackup.keep(),
 });
 const {
@@ -623,7 +640,11 @@ const {
   hasMeaningfulContent: hasDraftContent,
   hasSavedDraft: () => draftRevision.value !== null,
   persistDraft: persistLatestDraft,
-  finishDraftPersistence,
+  finishDraftPersistence: () => {
+    // A window of its own closes without unmounting.
+    localBackup.clear();
+    finishDraftPersistence();
+  },
   closeDraftWithoutSaving,
   draftConflict,
   confirmLeaveAfterConflict,
@@ -632,6 +653,9 @@ const localBackup = useComposerLocalBackup({
   enabled: initialized,
   draftId,
   content: backupContent,
+  attachments: () => attachments.value,
+  baseRevision: () => draftRevision.value,
+  conflict: draftConflict,
   hasMeaningfulContent: () => draftRevision.value !== null || hasDraftContent(),
 });
 const editorClaim = useDraftEditorClaim(draftId, {
@@ -797,7 +821,6 @@ async function applyDraft(draft: BackendDraft) {
   body.value = draft.body ?? '';
   plainTextCompose.value = !draft.body_html;
   attachments.value = draft.attachments ?? [];
-  noteLoadedDraft(draft.attachments);
   bodyHtml.value = composerInlineAttachments.hydrateInlineImages(
     draft.body_html ?? null,
     attachments.value,
@@ -1010,7 +1033,9 @@ onMounted(async () => {
     }
     captureCloseBaseline();
     initialized.value = true;
-    if (startsWithUnsavedContent()) localBackup.keep();
+    // A copy storage refuses is reported by the first draft save instead.
+    if (!startsWithUnsavedContent()) reportStored();
+    else void localBackup.keep().then((kept) => { if (kept) reportStored(); });
     emit('update:title', subject.value || defaultComposerTitle());
     startAutosave();
   }
@@ -1040,7 +1065,7 @@ function offerLocalBackup() {
   if (!draftId.value && !blankNew) return;
   const orphan = localBackup.findOrphan(draftId.value);
   if (!orphan) return;
-  if (sameBackupText(orphan.content, backupContent())) {
+  if (sameBackupText(orphan.content, backupContent()) && localBackup.sameAttachments(orphan)) {
     localBackup.discardOrphan(orphan);
     return;
   }
@@ -1052,10 +1077,21 @@ async function restoreBackup() {
   if (!offer) return;
   backupOffer.value = null;
   // A blank composer takes over the draft the copy belongs to, if it still exists.
-  if (offer.draftId && offer.draftId !== draftId.value) {
-    const draft = await draftsStore.fetchOne(offer.draftId).catch(() => null);
-    if (draft) await applyDraft(draft);
+  // Unless the draft is known to be the one the copy built on, it is left alone
+  // and the copy becomes a draft of its own.
+  let asNewDraft = false;
+  if (offer.draftId) {
+    const loaded = offer.draftId === draftId.value;
+    const draft = loaded ? null : await draftsStore.fetchOne(offer.draftId).catch(() => null);
+    const revision = loaded ? draftRevision.value : draft?.revision ?? 0;
+    asNewDraft = (loaded || Boolean(draft)) && (offer.conflict === true
+      || offer.baseRevision == null || offer.baseRevision !== revision);
+    if (draft && !asNewDraft) await applyDraft(draft);
   }
+  // After the draft, which may already hold some of the files.
+  const files = offer.attachments ? await localBackup.readAttachments(offer) : null;
+  // No autosave may write the copy's content under the old draft.
+  if (asNewDraft) await pauseDraftPersistence();
   const { content } = offer;
   const originalAccount = accounts.value.find((account) => account.id === content.accountId);
   missingBackupSender.value = originalAccount ? null : content.fromAddress;
@@ -1071,6 +1107,7 @@ async function restoreBackup() {
   subject.value = content.subject;
   plainTextCompose.value = content.plainText;
   body.value = content.body;
+  if (files) attachments.value = files.restored;
   bodyHtml.value = composerInlineAttachments.hydrateInlineImages(content.bodyHtml, attachments.value);
   contextThreadId.value = content.threadId;
   draftReplyTo.value = content.replyTo;
@@ -1089,9 +1126,27 @@ async function restoreBackup() {
   signatureVariant.value = content.signatureVariant;
   signatureOverrideText.value = content.signatureOverrideText;
   signatureOverrideHtml.value = content.signatureOverrideHtml;
+  let savedAsNew: string | null = null;
+  if (asNewDraft) {
+    resumeDraftPersistence();
+    savedAsNew = await saveAsNewDraft();
+    status.value = savedAsNew
+      ? { tone: 'info', text: t('compose.backup.restoredAsNew') }
+      : { tone: 'warning', text: t('compose.backup.restoreNotSaved') };
+  }
+  if (files?.missing.length) {
+    status.value = {
+      tone: 'warning',
+      text: t('compose.backup.attachmentsMissing', { names: files.missing.join(', ') }),
+    };
+  }
   // The account existing does not make the recovered text durable. Retain the
   // old record unless a complete replacement was actually stored.
-  if (localBackup.keep()) localBackup.discardOrphan(offer);
+  // An unsaved new draft has no draft id, so this editor's own copy can replace the offer.
+  const replaced = savedAsNew !== null || await localBackup.keep();
+  if (replaced && !files?.missing.length) {
+    localBackup.discardOrphan(offer);
+  }
 }
 
 function dismissBackup() {
@@ -1104,6 +1159,13 @@ const backupOfferTitle = computed(() =>
     ? t('compose.backup.title', { time: formatTimestamp(backupOffer.value.savedAt) })
     : '',
 );
+
+const backupOfferDetail = computed(() => {
+  const files = backupOffer.value?.attachments;
+  // Only copies of earlier versions leave attachments out.
+  if (!files) return t('compose.backup.detail');
+  return files.length ? t('compose.backup.attachments', { count: files.length }, files.length) : '';
+});
 
 const retryingSave = ref(false);
 
@@ -1578,6 +1640,7 @@ defineExpose({
       :retrying-setup="retryingSetup"
       :backup-offer="Boolean(backupOffer)"
       :backup-offer-title="backupOfferTitle"
+      :backup-offer-detail="backupOfferDetail"
       @save-as-new="saveConflictAsNewDraft"
       @discard-mine="leaveComposer"
       @retry-save="retrySave"

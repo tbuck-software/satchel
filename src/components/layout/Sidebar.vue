@@ -30,7 +30,7 @@ const CalendarSidebar = defineAsyncComponent(() => import('@/components/calendar
 const ContactsSidebar = defineAsyncComponent(() => import('@/components/contacts/ContactsSidebar.vue'));
 const TasksSidebar = defineAsyncComponent(() => import('@/components/tasks/TasksSidebar.vue'));
 const SettingsSidebar = defineAsyncComponent(() => import('@/components/settings/SettingsSidebar.vue'));
-const FolderBrowserPanel = defineAsyncSurface(() => import('./FolderBrowserPanel.vue'));
+const FolderBrowserPanel = defineAsyncSurface(() => import('./FolderBrowserPanel.vue'), { transient: true });
 // Async so the calendar utilities stay out of the inbox bundle: the card is a
 // footnote in the sidebar, not a reason to parse the grid code at startup.
 const SidebarAgenda = defineAsyncComponent(() => import('./SidebarAgenda.vue'));

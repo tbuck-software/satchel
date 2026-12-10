@@ -15,5 +15,6 @@ pub mod smime_engine;
 mod smime_trust;
 
 pub mod environment;
+pub mod keychain_gate;
 mod master_key_cache;
 pub mod master_key_guard;

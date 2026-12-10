@@ -7,7 +7,7 @@ import WebKit
 @_silgen_name("satchel_mobile_event")
 private func satchel_mobile_event(_ json: UnsafePointer<CChar>)
 
-private let routeGate = SatchelRouteGate(emit: SatchelMobileIntegration.emit)
+private let routeGate = SatchelRouteGate(store: SatchelRouteGate.replyStore, emit: SatchelMobileIntegration.emit)
 
 private final class SatchelMobileIntegration: NSObject, UNUserNotificationCenterDelegate {
     static let shared = SatchelMobileIntegration()
@@ -448,6 +448,6 @@ public func satchel_mobile_frontend_ready(_ listenerId: UInt32, _ ready: Bool) -
 }
 
 @_cdecl("satchel_mobile_response_handled")
-public func satchel_mobile_response_handled(_ responseId: UnsafePointer<CChar>) {
+public func satchel_mobile_response_handled(_ responseId: UnsafePointer<CChar>) -> Bool {
     routeGate.acknowledge(String(cString: responseId))
 }

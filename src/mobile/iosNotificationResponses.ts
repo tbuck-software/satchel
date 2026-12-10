@@ -6,6 +6,7 @@ import {
 } from '@/services/backend';
 import { useConfirm } from '@/composables/useConfirm';
 import { useToast } from '@/composables/useToast';
+import { nativeReceipts } from '@/mobile/nativeReceipts';
 import type { useComposerStore } from '@/stores/composer';
 import type { useConnectionStore } from '@/stores/connection';
 import {
@@ -42,6 +43,8 @@ function isFinalOutcome(outcome: NotificationActionOutcome) {
 // ones are forgotten so a replay runs the action again. This is in-memory
 // deduplication, not recovery of JS side effects after a WebView crash.
 const notificationResponses = new WeakMap<object, Map<string, Promise<NotificationActionOutcome>>>();
+// The ACK in flight per response: every lease that was handed it waits on the one.
+const notificationAcks = new WeakMap<object, Map<string, Promise<void>>>();
 // Failed deliveries per response, with the same lifetime as the map above.
 const notificationFailures = new WeakMap<object, Map<string, number>>();
 /**
@@ -106,7 +109,9 @@ export interface IosNotificationResponses {
 
 export function createIosNotificationResponses(host: IosNotificationResponseHost): IosNotificationResponses {
   const { t, composer, connection } = host;
+  const receipts = nativeReceipts(composer);
   const sharedResponses = sharedMap(notificationResponses, composer);
+  const sharedAcks = sharedMap(notificationAcks, composer);
   const responseFailures = sharedMap(notificationFailures, composer);
   const confirmDialog = useConfirm();
   let notificationListenerId: number | null = null;
@@ -165,6 +170,17 @@ export function createIosNotificationResponses(host: IosNotificationResponseHost
     return 'cancelled';
   }
 
+  function acknowledge(responseId: string): Promise<void> {
+    let ack = sharedAcks.get(responseId);
+    if (!ack) {
+      ack = backendMobileNotificationResponseHandled(responseId)
+        .then(() => receipts.retire(responseId))
+        .finally(() => sharedAcks.delete(responseId));
+      sharedAcks.set(responseId, ack);
+    }
+    return ack;
+  }
+
   async function onNotificationRoute({ payload }: Event<NativeNotificationRoute>) {
     const listenerId = notificationListenerId;
     if (host.isDisposed() || listenerId === null || !payload || payload.listenerId !== listenerId) return;
@@ -192,10 +208,11 @@ export function createIosNotificationResponses(host: IosNotificationResponseHost
       return;
     }
     try {
-      await backendMobileNotificationResponseHandled(responseId);
+      await acknowledge(responseId);
       releaseNotificationResponse(responseId);
     } catch (error) {
       // Completed work stays deduplicated, so the next delivery re-ACKs.
+      receipts.keep();
       connection.reportBackendError('notifications', error);
       console.warn('mobile notification acknowledgement failed', error);
     }

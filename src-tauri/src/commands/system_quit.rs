@@ -23,6 +23,60 @@ pub fn is_system_quit_reason(code: u32) -> bool {
     matches!(&code.to_be_bytes(), b"quia" | b"shut" | b"rest" | b"rlgo")
 }
 
+/// `userCanceledErr`: the answer to a quit event Satchel refuses.
+pub const QUIT_REFUSED: i32 = -128;
+
+/// What a quit Apple Event starts.
+#[derive(Debug, PartialEq, Eq)]
+pub enum QuitEvent {
+    /// A logout or shutdown: the bounded preparation, never refused.
+    Prepare,
+    /// A shutdown is already being prepared; answered with it.
+    Join,
+    /// Dock, App Switcher, AppleScript: the Cmd-Q path, which may be refused.
+    Interactive,
+}
+
+/// `reason` is the event's `kAEQuitReason`, when it has one.
+pub fn quit_event(reason: Option<u32>, shutting_down: bool) -> QuitEvent {
+    match (shutting_down, reason.is_some_and(is_system_quit_reason)) {
+        (true, _) => QuitEvent::Join,
+        (false, true) => QuitEvent::Prepare,
+        (false, false) => QuitEvent::Interactive,
+    }
+}
+
+/// Quit events whose answer waits for the outcome.
+pub struct Held<T>(Vec<T>);
+
+impl<T> Default for Held<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> Held<T> {
+    pub const fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    pub fn hold(&mut self, event: T) {
+        self.0.push(event);
+    }
+
+    /// The events to answer now, and the error to answer them with. A refusal
+    /// during a shutdown answers nothing: the system is never refused.
+    pub fn settle(&mut self, quits: bool, shutting_down: bool) -> (Vec<T>, Option<i32>) {
+        if !quits && shutting_down {
+            return (Vec::new(), None);
+        }
+        (
+            std::mem::take(&mut self.0),
+            (!quits).then_some(QUIT_REFUSED),
+        )
+    }
+}
+
 /// A system shutdown is final: one preparation, one reply.
 #[derive(Default)]
 pub struct Shutdown {
@@ -254,6 +308,33 @@ mod tests {
             assert!(!is_system_quit_reason(code(other)));
         }
         assert!(!is_system_quit_reason(0));
+    }
+
+    #[test]
+    fn a_quit_event_is_prepared_joined_or_treated_like_cmd_q() {
+        let code = |s: &[u8; 4]| Some(u32::from_be_bytes(*s));
+        for reason in [code(b"quia"), code(b"shut"), code(b"rest"), code(b"rlgo")] {
+            assert_eq!(quit_event(reason, false), QuitEvent::Prepare);
+        }
+        for reason in [None, code(b"logo"), Some(0)] {
+            assert_eq!(quit_event(reason, false), QuitEvent::Interactive);
+        }
+        assert_eq!(quit_event(None, true), QuitEvent::Join);
+        assert_eq!(quit_event(code(b"rlgo"), true), QuitEvent::Join);
+    }
+
+    #[test]
+    fn a_held_quit_event_is_answered_once_and_truthfully() {
+        let mut held = Held::new();
+        held.hold(1);
+        held.hold(2);
+        assert_eq!(held.settle(false, false), (vec![1, 2], Some(QUIT_REFUSED)));
+        assert_eq!(held.settle(true, false), (vec![], None));
+
+        held.hold(3);
+        // A save that fails during a shutdown refuses nothing.
+        assert_eq!(held.settle(false, true), (vec![], None));
+        assert_eq!(held.settle(true, true), (vec![3], None));
     }
 
     #[test]

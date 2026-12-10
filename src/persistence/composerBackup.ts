@@ -7,8 +7,8 @@ import type { BackendDraftSendOptions } from '@/types/composer';
  *
  * The autosave writes every ten seconds and can fail for minutes; this copy is
  * written shortly after typing pauses and survives a crash or a forced quit.
- * Attachments stay out: they would blow the storage quota, and the draft row
- * keeps the ones that were saved.
+ * Attachment bytes stay out: they would blow the storage quota. A copy only
+ * names the files the backend staged for it.
  */
 /**
  * One storage key per composer: windows share `localStorage`, and a list that
@@ -29,6 +29,15 @@ const ALIVE_WINDOW_MS = BACKUP_HEARTBEAT_MS * 3;
 
 export type ComposerBackupContent = Omit<ComposerDraftState, 'attachments'>;
 
+/** An attachment of the copy; the backend keeps its bytes. */
+export interface BackupAttachment {
+  id: string;
+  filename: string;
+  mime_type: string;
+  content_id: string | null;
+  inline: boolean;
+}
+
 export interface ComposerBackup {
   /** One per composer instance. */
   key: string;
@@ -36,6 +45,12 @@ export interface ComposerBackup {
   savedAt: string;
   aliveAt: number;
   content: ComposerBackupContent;
+  /** The composer's whole set. Absent in copies of earlier versions. */
+  attachments?: BackupAttachment[];
+  /** The revision of `draftId` the content builds on; absent in earlier versions. */
+  baseRevision?: number | null;
+  /** The draft had changed elsewhere when this copy was written. */
+  conflict?: boolean;
 }
 
 function isStringArray(value: unknown): value is string[] {
@@ -111,6 +126,14 @@ function decodeSendOptions(value: unknown): BackendDraftSendOptions | undefined 
   return result;
 }
 
+function decodeAttachments(value: unknown): BackupAttachment[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((entry): entry is BackupAttachment => typeof entry?.id === 'string'
+    && typeof entry.filename === 'string' && typeof entry.mime_type === 'string'
+    && (entry.content_id === null || typeof entry.content_id === 'string')
+    && typeof entry.inline === 'boolean');
+}
+
 function decodeBackup(value: unknown): ComposerBackup | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
   const raw = value as Record<string, unknown>;
@@ -124,7 +147,14 @@ function decodeBackup(value: unknown): ComposerBackup | undefined {
   ) {
     return undefined;
   }
-  return { key: raw.key, draftId: raw.draftId, savedAt: raw.savedAt, aliveAt: raw.aliveAt, content };
+  const attachments = decodeAttachments(raw.attachments);
+  return {
+    key: raw.key, draftId: raw.draftId, savedAt: raw.savedAt, aliveAt: raw.aliveAt, content,
+    ...(attachments ? { attachments } : {}),
+    ...(typeof raw.baseRevision === 'number' || raw.baseRevision === null
+      ? { baseRevision: raw.baseRevision } : {}),
+    ...(raw.conflict === true ? { conflict: true } : {}),
+  };
 }
 
 const legacySlot = createPersistedSlot<ComposerBackup[]>(LEGACY_COMPOSER_BACKUPS_KEY, {
@@ -153,14 +183,14 @@ function slotFor(key: string) {
   return ownSlot(COMPOSER_BACKUP_KEY_PREFIX + key);
 }
 
+/** Age counts from when a composer last held the copy, not from its last edit. */
 function isRecent(backup: ComposerBackup): boolean {
-  return Date.parse(backup.savedAt) > Date.now() - MAX_AGE_MS;
+  return Math.max(Date.parse(backup.savedAt), backup.aliveAt) > Date.now() - MAX_AGE_MS;
 }
 
 /** Every stored copy, expired ones included. */
 function readStored(): ComposerBackup[] {
-  const own = persistence
-    .keys(COMPOSER_BACKUP_KEY_PREFIX)
+  const own = (persistence.keys(COMPOSER_BACKUP_KEY_PREFIX) ?? [])
     .map((storageKey) => persistence.read(ownSlot(storageKey)))
     .filter((backup): backup is ComposerBackup => backup !== null);
   const keys = new Set(own.map((backup) => backup.key));
@@ -171,13 +201,14 @@ function readAll(): ComposerBackup[] {
   return readStored().filter(isRecent);
 }
 
-function removeStored(key: string): void {
-  persistence.remove(slotFor(key));
+/** Whether the copy is gone from storage. */
+function removeStored(key: string): boolean {
+  const removed = persistence.remove(slotFor(key));
   const legacy = persistence.read(legacySlot);
   const remaining = legacy.filter((backup) => backup.key !== key);
-  if (remaining.length === legacy.length) return;
-  if (remaining.length === 0) persistence.remove(legacySlot);
-  else persistence.write(legacySlot, remaining);
+  if (remaining.length === legacy.length) return removed;
+  if (remaining.length === 0) return persistence.remove(legacySlot) && removed;
+  return persistence.write(legacySlot, remaining) && removed;
 }
 
 function isAlive(backup: ComposerBackup, now: number): boolean {
@@ -213,8 +244,23 @@ export const composerBackupPersistence = {
     if (entry) persistence.write(slotFor(key), { ...entry, aliveAt: now });
   },
 
-  remove(key: string): void {
-    removeStored(key);
+  remove(key: string): boolean {
+    return removeStored(key);
+  },
+
+  /**
+   * Every copy whose staged files have to stay, unreadable ones included.
+   * `null` when storage cannot be listed.
+   */
+  keys(): string[] | null {
+    const stored = persistence.keys(COMPOSER_BACKUP_KEY_PREFIX);
+    if (stored === null) return null;
+    const expired = new Set(readStored().filter((backup) => !isRecent(backup)).map((backup) => backup.key));
+    const keys = new Set([
+      ...stored.map((storageKey) => storageKey.slice(COMPOSER_BACKUP_KEY_PREFIX.length)),
+      ...persistence.read(legacySlot).map((backup) => backup.key),
+    ]);
+    return [...keys].filter((key) => !expired.has(key));
   },
 
   /**

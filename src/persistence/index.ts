@@ -37,7 +37,8 @@ export interface Persistence {
   write<T>(slot: PersistedSlot<T>, value: T): boolean;
   remove<T>(slot: PersistedSlot<T>): boolean;
   /** The stored keys that start with `prefix`. */
-  keys(prefix: string): string[];
+  /** `null` when storage cannot be listed, which is not the same as empty. */
+  keys(prefix: string): string[] | null;
 }
 
 function browserStorage(): StorageLike | null {
@@ -128,18 +129,18 @@ export const persistence: Persistence = {
     }
   },
 
-  keys(prefix: string): string[] {
+  keys(prefix: string): string[] | null {
     const storage = resolveStorage();
-    if (!storage) return [];
+    if (!storage || storage.length === undefined || !storage.key) return null;
 
     const found: string[] = [];
     try {
-      for (let index = 0; index < (storage.length ?? 0); index += 1) {
-        const key = storage.key?.(index);
+      for (let index = 0; index < storage.length; index += 1) {
+        const key = storage.key(index);
         if (key?.startsWith(prefix)) found.push(key);
       }
     } catch {
-      return [];
+      return null;
     }
     return found;
   },

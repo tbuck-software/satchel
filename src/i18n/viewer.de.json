@@ -1,4 +1,7 @@
 {
+  "app": {
+    "surfaceFailed": "Dieses Fenster ließ sich nicht laden. Es geht nichts davon verloren."
+  },
   "backend": {
     "errors": {
       "mailActionFailed": "Die Mail-Aktion konnte nicht gespeichert werden. Bitte erneut versuchen.",
@@ -12,6 +15,7 @@
     "cancel": "Abbrechen",
     "date": "Datum",
     "from": "Von",
+    "retry": "Erneut versuchen",
     "to": "An"
   },
   "compose": {

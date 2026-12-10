@@ -9,7 +9,7 @@ pub fn acknowledge_draft_flush(window: tauri::WebviewWindow, round_id: String, s
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) use desktop::{abandon_round, composer_windows};
+pub(crate) use desktop::{abandon_round, composer_windows, warning_shown};
 #[cfg(desktop)]
 pub(crate) use desktop::{recheck_before_exit, request_exit};
 
@@ -128,12 +128,12 @@ mod desktop {
     }
 
     impl Decision {
-        /// The dialog's buttons in order. AppKit presses the first one when it
-        /// ends the sheet to terminate, so that one must stay harmless.
+        /// The dialog's buttons in order. A sheet AppKit ends itself reports a
+        /// negative index, which decides nothing.
         #[cfg(any(target_os = "macos", test))]
         fn from_button(index: isize) -> Self {
             match index {
-                0 => Self::KeepWaiting,
+                ..=0 => Self::KeepWaiting,
                 1 => Self::QuitAnyway,
                 _ => Self::Cancel,
             }
@@ -270,6 +270,15 @@ mod desktop {
             .into_keys()
             .filter(|label| label == "main" || label.starts_with("compose-"))
             .collect()
+    }
+
+    /// The quit warning is up and waits for the user.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn warning_shown() -> bool {
+        matches!(
+            &*QUIT.lock().expect("draft flush lock"),
+            QuitState::Flushing(round) if round.phase == Phase::Confirming
+        )
     }
 
     /// A system shutdown takes over: forget the round and its pending dialog.
@@ -490,7 +499,8 @@ mod desktop {
         }
 
         #[test]
-        fn the_button_appkit_presses_keeps_the_app_waiting() {
+        fn a_sheet_appkit_ends_keeps_the_app_waiting() {
+            assert_eq!(Decision::from_button(-2001), Decision::KeepWaiting);
             assert_eq!(Decision::from_button(0), Decision::KeepWaiting);
             assert_eq!(Decision::from_button(1), Decision::QuitAnyway);
             assert_eq!(Decision::from_button(2), Decision::Cancel);

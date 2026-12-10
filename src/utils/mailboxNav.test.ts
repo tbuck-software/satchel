@@ -19,8 +19,9 @@ describe('activeMailboxNavNode', () => {
     }
   });
 
-  it('marks the outbox on its own route', () => {
+  it('marks the outbox and drafts views on their own routes', () => {
     expect(activeMailboxNavNode({ ...inboxScope, routeName: 'outbox' })).toBe('section:outbox');
+    expect(activeMailboxNavNode({ ...inboxScope, routeName: 'drafts' })).toBe('section:drafts');
   });
 
   it('maps workflow filters and folders to their nodes', () => {

@@ -15,8 +15,9 @@ import type { ThreadCategory } from '@/types/mail';
 import { useShortcutHints } from '@/composables/useShortcutHints';
 import type { AnchorBox } from '@/utils/popoverPlacement';
 import { offersNotSpam } from '@/utils/threadList';
+import { defineAsyncSurface } from '@/composables/useFocusReturn';
 
-const ContextMenu = defineAsyncComponent(() => import('@/components/ui/ContextMenu.vue'));
+const ContextMenu = defineAsyncSurface(() => import('@/components/ui/ContextMenu.vue'), { transient: true });
 const MenuItem = defineAsyncComponent(() => import('@/components/ui/MenuItem.vue'));
 const props = defineProps<{ busy: boolean }>();
 const { t } = useI18n();

@@ -10,6 +10,7 @@ vi.mock('@/utils/diagnostics', () => ({
 }));
 
 import { useToast } from '@/composables/useToast';
+import { announcedErrors } from './announcedErrors';
 import {
   TOAST_INTERVAL_MS,
   createFrontendErrorReporter,
@@ -45,6 +46,19 @@ describe('createFrontendErrorReporter', () => {
     now += 1;
     report('fourth', 'error');
     expect(notify).toHaveBeenCalledTimes(2);
+  });
+
+  it('logs an error that already has a notice without raising a second one', () => {
+    const record = vi.fn();
+    const notify = vi.fn();
+    const report = createFrontendErrorReporter({ record, notify });
+    const error = new Error('chunk');
+    announcedErrors.add(error);
+
+    report(error, 'vue');
+
+    expect(record).toHaveBeenCalledOnce();
+    expect(notify).not.toHaveBeenCalled();
   });
 
   it('ignores cancellations and the ResizeObserver loop warning', () => {

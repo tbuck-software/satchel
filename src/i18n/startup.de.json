@@ -44,9 +44,6 @@
     },
     "notifications": {
       "actionFailed": "Die Aktion aus der Benachrichtigung ließ sich nicht abschließen. Versuche es in Satchel noch einmal.",
-      "mailGone": "Die E-Mail aus dieser Benachrichtigung liegt nicht mehr in Satchel.",
-      "read": "Gelesen",
-      "replyPlaceholder": "Antwort schreiben …",
       "replyWaiting": "Deine Antwort aus der Benachrichtigung bleibt erhalten. Satchel bietet sie wieder an, sobald der offene Dialog oder Entwurf geschlossen ist."
     },
     "outbox": {
@@ -225,6 +222,8 @@
       "imapUidValidityChanged": "Ordner „{folder}“ wurde auf dem Server geändert. Synchronisiere ihn vor dem nächsten Versuch.",
       "imapUidValidityMissing": "Die Kennung von „{folder}“ ist unbestätigt. Synchronisiere den Ordner vor dem nächsten Versuch.",
       "importFileTooLarge": "Diese Datei ist {megabytes} MB groß. Satchel liest eine Datei dieser Art am Stück und hört bei {limit} MB auf.",
+      "keychainAccessDenied": "macOS hat Satchel den Schlüssel im Schlüsselbund nicht lesen lassen. Versuche es erneut und wähle „Immer erlauben“.",
+      "keychainPromptPending": "Satchel braucht zuerst deine Erlaubnis, seinen Schlüssel aus dem Schlüsselbund zu lesen.",
       "mailActionFailed": "Die Mail-Aktion konnte nicht gespeichert werden. Bitte erneut versuchen.",
       "mailMergeHeld": "Angehalten: Serienmail wurde entfernt. Verwirf diese Nachricht.",
       "mailMoveFinalizing": "Die Server-Verschiebung wird abgeschlossen. Bitte gleich noch einmal versuchen.",
@@ -1129,7 +1128,6 @@
     "title": "Themen"
   },
   "ui": {
-    "resizeSidebar": "Seitenleistenbreite ändern",
-    "send": "Senden"
+    "resizeSidebar": "Seitenleistenbreite ändern"
   }
 }

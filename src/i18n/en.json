@@ -132,6 +132,7 @@
       "syncing": "Syncing",
       "title": "Sync and accounts"
     },
+    "surfaceFailed": "Couldn't load this window. Nothing in it is lost.",
     "sync": {
       "failures": {
         "explanation": "Temporary connection problems retry automatically. These items need a review.",
@@ -355,6 +356,7 @@
       "draftSyncQueueInvalid": "The saved draft sync request is invalid.",
       "draftSyncTimedOut": "The provider did not finish syncing the draft in time.",
       "emailInvalid": "Enter a valid email address.",
+      "exactAlarmSettingsUnavailable": "The alarm settings could not be opened.",
       "exportAttachmentListUnavailable": "A message has attachments whose details are missing locally. Sync the message and try the export again.",
       "exportAttachmentMetadataInvalid": "A saved draft's attachment data is damaged. Reopen the draft and attach the files again.",
       "exportAttachmentUnavailable": "Cannot export \"{filename}\" because its local copy is missing or cannot be verified. Download the attachment and try again.",
@@ -416,6 +418,8 @@
       "importCancelled": "The import was stopped. Nothing was written.",
       "importFileTooLarge": "This file is {megabytes} MB. Satchel reads a file of this kind in one piece and stops at {limit} MB.",
       "inlineBackfillAlreadyRunning": "The inline image backfill is already running.",
+      "keychainAccessDenied": "macOS did not let Satchel read its key from the keychain. Try again and choose Always Allow.",
+      "keychainPromptPending": "Satchel needs your permission to read its key from the keychain first.",
       "logsFolderUnavailable": "The logs folder could not be opened.",
       "mailActionFailed": "The mail action could not be saved. Please try again.",
       "mailMergeHeld": "Held: mail merge was removed. Discard this message.",
@@ -1244,11 +1248,15 @@
       "undoHint": "This window closes when the message goes out."
     },
     "backup": {
+      "attachments": "It includes {count} attachment. | It includes {count} attachments.",
+      "attachmentsMissing": "These attachments could not be restored: {names}",
       "chooseSender": "Choose a sender account before sending this draft.",
       "detail": "Attachments are not part of this copy.",
       "missingSender": "The original sender account ({address}) is unavailable.",
       "missingSenderUnknown": "The original sender account is unavailable.",
       "restore": "Restore",
+      "restoreNotSaved": "Your copy is in a new draft that is not saved yet. The local copy is kept.",
+      "restoredAsNew": "The draft changed elsewhere, so your copy was restored as a new draft.",
       "selectSender": "Choose a sender",
       "title": "Unsaved text from {time} was kept on this device."
     },
@@ -2361,6 +2369,11 @@
       "message": "Quitting now may lose unsaved drafts and attachments.",
       "wait": "Keep Waiting"
     },
+    "keychainRestore": {
+      "continue": "Continue",
+      "message": "Satchel needs to read its key from the keychain to finish, so macOS will ask for your password. If you cancel, your current data stays and Satchel asks again at the next start.",
+      "title": "Finish restoring your backup"
+    },
     "notifications": {
       "actionFailedMessage": "{action} was saved locally. Server sync will keep trying.",
       "actionFailedTitle": "Action could not be completed",
@@ -2897,10 +2910,15 @@
       "checkOrRenew": "Check or renew sign-in",
       "connected": "connected",
       "credentialLock": {
-        "keyDetail": "Satchel cannot unlock stored sign-ins, so mail accounts stay locked. Unlock the keychain and restart Satchel. If its entry is gone, for example after the profile moved, restore it from a backup that includes the master key.",
+        "deniedDetail": "Your sign-ins are kept, but stay locked. Try again and choose Always Allow.",
+        "deniedTitle": "Keychain access was not allowed",
+        "keyDetail": "Satchel cannot unlock stored sign-ins, so mail accounts stay locked. Unlock the keychain and try again. If its entry is gone, for example after the profile moved, restore it from a backup that includes the master key.",
         "keyTitle": "The system keychain is not reachable",
         "lostDetail": "The system keychain no longer has the key that protects this profile's passwords and keys, so Satchel will not create a new one on its own. Restore the keychain entry if you can, or restore a backup that includes the master key (Backup & export). If you have neither, reset the stored credentials: your mail stays, the sign-ins are lost.",
         "lostTitle": "The key for stored sign-ins is missing",
+        "promptAction": "Continue",
+        "promptDetail": "Satchel keeps the key to your saved sign-ins in the keychain. When macOS asks, choose Always Allow so it does not ask again.",
+        "promptTitle": "macOS will ask for your keychain password",
         "reset": "Reset stored credentials…",
         "resetConfirm": "Reset credentials",
         "resetConfirmBody": "Satchel creates a new key. Your mail, folders and accounts stay, but these can no longer be read and will be removed:",
@@ -2914,6 +2932,7 @@
         "resetLostOther": "Other",
         "resetLostOtherWhat": "Translation API keys, push pairings and pending sign-ins",
         "resetLostRecovery": "Each account then asks you to sign in again; for IMAP or POP3, add the mailbox again with the same address to reattach its mail.",
+        "retry": "Try again",
         "unreadableDetail": "Their stored sign-in was not written by Satchel and will not be used. Remove the account and add it again.",
         "unreadableTitle": "{count} account is locked | {count} accounts are locked"
       },
@@ -3174,6 +3193,8 @@
       "keyPassphraseHint": "The backup folder carries the key to every stored password, OAuth token and private PGP or S/MIME key. With a passphrase the key is wrapped and the folder is useless without it.",
       "keyPassphrasePlaceholder": "Leave empty to export the key unprotected",
       "mailboxLabel": "Mailbox",
+      "masterKeyAwaitingPermission": "awaiting permission",
+      "masterKeyLocked": "locked",
       "masterKeyMissing": "missing",
       "masterKeyPresent": "present",
       "mboxExtension": ".mbox",
@@ -3217,6 +3238,7 @@
       "unblock": "Unblock"
     },
     "calendar": {
+      "allowExactAlarms": "Allow exact alarms",
       "allowNotifications": "Allow notifications",
       "defaultReminder": "Default reminder",
       "defaultReminderHint": "Applied to new events. You can change it per event.",
@@ -3227,6 +3249,8 @@
       "notificationsOff": "Notifications are off",
       "notificationsOffHint": "Reminders only appear in Satchel, and only while it is running.",
       "openNotificationSettings": "Open system settings",
+      "remindersLate": "Reminders may arrive late",
+      "remindersLateHint": "Android does not let Satchel set exact alarms, so reminders can be a few minutes late.",
       "sourceCount": "no sources | one source | {count} sources",
       "syncFailed": "Sync failed: {error}",
       "syncNow": "Sync now",

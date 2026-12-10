@@ -248,7 +248,7 @@ async fn stored_calendar_grant(pool: &SqlitePool, account_id: &str) -> Result<bo
         return Ok(false);
     };
     let config = crate::accounts::decrypt_account_config(account_id, &stored)
-        .map_err(|err| SyncError::Permanent(err).encoded())?;
+        .map_err(|err| SyncError::credential_failure(err).encoded())?;
     Ok(outlook_scope_granted(&config, OUTLOOK_CALENDAR_SCOPE))
 }
 

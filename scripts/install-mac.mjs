@@ -5,7 +5,6 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -14,8 +13,14 @@ import {
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { processListContainsApp, stableInstallProblem, versionTagProblem } from './install-mac-helpers.mjs';
-import { copyProfileMasterKey, removeBackupMasterKey } from './profile-master-key.mjs';
+import {
+  chooseSigningIdentity,
+  codesignArguments,
+  processListContainsApp,
+  stableInstallProblem,
+  versionTagProblem,
+} from './install-mac-helpers.mjs';
+import { backupProfile, describeBackup } from './pre-install-backup.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -127,10 +132,6 @@ function run(command, args, options = {}) {
   }
 }
 
-function timestamp() {
-  return new Date().toISOString().replace(/[:.]/g, '-');
-}
-
 /**
  * @param {string} value
  */
@@ -225,72 +226,32 @@ function openInstalledApp() {
   process.exit(1);
 }
 
-/** How many pre-install/pre-import backups to keep. */
-const BACKUP_KEEP = 3;
-
-/**
- * Delete all but the newest `BACKUP_KEEP` backups.
- *
- * Without this every install left a full copy behind forever: 128 of them had
- * accumulated to ~370 GB on a disk that was 91% full.
- */
-function pruneOldBackups() {
-  const backupsRoot = join(appSupportRoot, 'backups');
-  if (!existsSync(backupsRoot)) return;
-
-  // Sort by the embedded timestamp, not the whole name: "pre-import-…" sorts
-  // before "pre-install-…" lexically, so a plain sort would rank a newer
-  // import backup below an older install one and delete the wrong files.
-  /** @param {string} name */
-  const timestampOf = (name) => name.replace(/^pre-(install|import)-/, '');
-  const entries = readdirSync(backupsRoot)
-    .filter((name) => name.startsWith('pre-install-') || name.startsWith('pre-import-'))
-    .sort((a, b) => timestampOf(b).localeCompare(timestampOf(a)));
-
-  for (const stale of entries.slice(BACKUP_KEEP)) {
-    try {
-      removeBackupMasterKey(join(backupsRoot, stale));
-      rmSync(join(backupsRoot, stale), { recursive: true, force: true });
-      console.log(`Removed old backup ${stale}`);
-    } catch (error) {
-      console.warn(`Could not remove old backup ${stale}: ${error.message}`);
-    }
-  }
-}
-
 function backupAppData() {
-  const dbPath = join(appSupportRoot, 'satchel.db');
-  if (!existsSync(dbPath)) {
-    return;
-  }
-
-  const backupDir = join(appSupportRoot, 'backups', `pre-install-${timestamp()}`);
-  mkdirSync(backupDir, { recursive: true });
-
-  // Use SQLite's backup API rather than copying db + wal + shm.
-  //
-  // A raw copy of a live database can catch a torn write, and it duplicated a
-  // multi-gigabyte WAL alongside the database — that WAL was most of the
-  // backup bloat. `.backup` folds the WAL in and writes one consistent file.
-  const target = join(backupDir, 'satchel.db');
-  const result = spawnSync('sqlite3', [dbPath, `.backup '${target.replace(/'/g, "''")}'`], {
-    stdio: 'inherit',
-  });
-
-  if (result.status !== 0) {
-    console.error('sqlite3 .backup failed; installation stopped before replacing the app.');
-    process.exit(result.status ?? 1);
-  }
-
-  copyProfileMasterKey(appSupportRoot, backupDir, { backup: true });
-
-  console.log(`Backed up ${channel.appName} data to ${backupDir}`);
-  pruneOldBackups();
+  const backup = backupProfile(appSupportRoot);
+  if (backup) console.log(describeBackup(backup));
 }
 
 if (process.platform !== 'darwin') {
   console.error('install:mac is only supported on macOS.');
   process.exit(1);
+}
+
+// Chosen before the build, so a mistyped identity fails right away.
+const signing = chooseSigningIdentity(
+  spawnSync('security', ['find-identity', '-v', '-p', 'codesigning'], { encoding: 'utf8' }).stdout ?? '',
+  process.env.SATCHEL_CODESIGN_IDENTITY,
+);
+if (signing.problem) {
+  console.error(signing.problem);
+  process.exit(1);
+}
+if (signing.identity) {
+  console.log(`Signing with "${signing.identity.name}".`);
+} else {
+  console.warn(
+    'Signing ad-hoc: macOS will ask for your keychain password again after each install.\n'
+      + 'To stop that, sign with a stable identity: docs/RELEASE.md, "Keychain prompts".',
+  );
 }
 
 quitRunningApp();
@@ -333,9 +294,9 @@ cpSync(builtApp, stagedApp, { recursive: true });
 run('xattr', ['-dr', 'com.apple.quarantine', stagedApp]);
 
 // Rust release binaries are linker-signed, but that does not seal the app
-// bundle's Info.plist and resources. Ad-hoc sign the complete local bundle so
+// bundle's Info.plist and resources. Sign the complete local bundle so
 // LaunchServices never receives the incomplete bundle produced by the build.
-run('codesign', ['--force', '--deep', '--sign', '-', stagedApp]);
+run('codesign', codesignArguments(signing.identity, stagedApp, join(repoRoot, 'src-tauri', 'Entitlements.plist')));
 run('codesign', ['--verify', '--deep', '--strict', '--verbose=2', stagedApp]);
 
 try {

@@ -19,6 +19,20 @@ const busy = ref(new Set<string>());
 const { t } = useI18n();
 const { ask } = useConfirm();
 const resetting = ref(false);
+const unlocking = ref(false);
+
+/** The banner has said why; now let the system ask. */
+async function unlockKey() {
+  if (unlocking.value) return;
+  unlocking.value = true;
+  try {
+    await accounts.unlockCredentialKey();
+  } catch (err) {
+    toast.error(backendErrorLabel(err));
+  } finally {
+    unlocking.value = false;
+  }
+}
 
 /** What a reset clears, as the dialog lists it. */
 async function resetCredentials() {
@@ -92,15 +106,32 @@ async function reauth(accountId: string) {
     :class="`reauth--${props.variant}`"
   >
     <AppBanner
-      v-if="accounts.credentialLock?.keyUnavailable"
+      v-if="accounts.credentialLock?.keychain"
+      :tone="accounts.credentialLock.keychain === 'denied' ? 'danger' : 'info'"
+      :variant="props.variant"
+      full-detail
+      :title="t(accounts.credentialLock.keychain === 'denied' ? 'settings.accounts.credentialLock.deniedTitle' : 'settings.accounts.credentialLock.promptTitle')"
+      :detail="t(accounts.credentialLock.keychain === 'denied' ? 'settings.accounts.credentialLock.deniedDetail' : 'settings.accounts.credentialLock.promptDetail')"
+    >
+      <template #actions>
+        <AppButton size="sm" variant="primary" :disabled="unlocking" @click="unlockKey">
+          {{ t(accounts.credentialLock.keychain === 'denied' ? 'settings.accounts.credentialLock.retry' : 'settings.accounts.credentialLock.promptAction') }}
+        </AppButton>
+      </template>
+    </AppBanner>
+    <AppBanner
+      v-else-if="accounts.credentialLock?.keyUnavailable"
       tone="danger"
       :variant="props.variant"
       :title="t(accounts.credentialLock.keyLost ? 'settings.accounts.credentialLock.lostTitle' : 'settings.accounts.credentialLock.keyTitle')"
       :detail="t(accounts.credentialLock.keyLost ? 'settings.accounts.credentialLock.lostDetail' : 'settings.accounts.credentialLock.keyDetail')"
     >
-      <template v-if="accounts.credentialLock.keyLost" #actions>
-        <AppButton size="sm" variant="danger" :disabled="resetting" @click="resetCredentials">
+      <template #actions>
+        <AppButton v-if="accounts.credentialLock.keyLost" size="sm" variant="danger" :disabled="resetting" @click="resetCredentials">
           {{ t('settings.accounts.credentialLock.reset') }}
+        </AppButton>
+        <AppButton v-else size="sm" variant="primary" :disabled="unlocking" @click="unlockKey">
+          {{ t('settings.accounts.credentialLock.retry') }}
         </AppButton>
       </template>
     </AppBanner>

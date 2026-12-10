@@ -17,6 +17,8 @@ import { useUiStore } from '@/stores/ui';
  * would be the wrong promise. Anything the user can get lost inside belongs in
  * a modal with its own back step instead. Only the scrim is shared, through
  * --bg-backdrop.
+ *
+ * `appear` on the transition: a lazy sheet is often mounted already open.
  */
 const props = withDefaults(defineProps<{
   label: string;
@@ -193,7 +195,7 @@ onBeforeUnmount(() => removeOverlayRegistration?.());
 </script>
 
 <template>
-  <Transition :name="ui.isSinglePane ? 'sheet-rise' : 'sheet-fade'">
+  <Transition :name="ui.isSinglePane ? 'sheet-rise' : 'sheet-fade'" appear>
     <div v-if="open" class="sheet-root" :class="{ 'sheet-root--anchored': !ui.isSinglePane }">
       <div class="sheet-scrim" :style="scrimStyle" @click="dismiss" />
       <div
@@ -290,6 +292,28 @@ onBeforeUnmount(() => removeOverlayRegistration?.());
   transition: transform var(--duration-normal) var(--ease-out);
 }
 
+/* Vue times a transition by its root. Without this it ends after two frames: WebKit
+   cancels the slide up, and the sheet is gone before it slides down. */
+.sheet-rise-enter-active,
+.sheet-rise-leave-active {
+  transition: opacity var(--duration-normal);
+}
+
+/* Outlasts the panel, or the last of the slide is cut off. The page, and a sheet
+   opened again, take input meanwhile. */
+.sheet-rise-leave-active {
+  transition-duration: calc(var(--duration-normal) + var(--duration-fast));
+  pointer-events: none;
+}
+
+.sheet-rise-leave-active .sheet-scrim {
+  transition: opacity var(--duration-normal) var(--ease-out);
+}
+
+.sheet-rise-leave-to .sheet-scrim {
+  opacity: 0;
+}
+
 .sheet-rise-enter-from .sheet-panel,
 .sheet-rise-leave-to .sheet-panel {
   transform: translateY(100%);
@@ -307,8 +331,11 @@ onBeforeUnmount(() => removeOverlayRegistration?.());
 
 @media (prefers-reduced-motion: reduce) {
   .sheet-panel--settling,
+  .sheet-rise-enter-active,
+  .sheet-rise-leave-active,
   .sheet-rise-enter-active .sheet-panel,
   .sheet-rise-leave-active .sheet-panel,
+  .sheet-rise-leave-active .sheet-scrim,
   .sheet-fade-enter-active,
   .sheet-fade-leave-active {
     transition: none;

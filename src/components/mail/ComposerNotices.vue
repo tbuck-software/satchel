@@ -14,6 +14,7 @@ defineProps<{
   retryingSetup: boolean;
   backupOffer: boolean;
   backupOfferTitle: string;
+  backupOfferDetail: string;
 }>();
 
 const emit = defineEmits<{
@@ -62,7 +63,7 @@ const emit = defineEmits<{
       v-if="backupOffer"
       tone="info"
       :title="backupOfferTitle"
-      :detail="$t('compose.backup.detail')"
+      :detail="backupOfferDetail"
     >
       <template #actions>
         <AppButton size="sm" variant="primary" @click="emit('restoreBackup')">{{ $t('compose.backup.restore') }}</AppButton>

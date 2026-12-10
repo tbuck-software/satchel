@@ -67,6 +67,13 @@ impl WriteGrants {
         {
             return super::document_io::ExportDestination::document(app, document);
         }
+        self.take_local_export(target)
+    }
+
+    pub(super) fn take_local_export(
+        &self,
+        target: &str,
+    ) -> CommandResult<super::document_io::ExportDestination> {
         self.take(Path::new(target))
             .map(super::document_io::ExportDestination::local)
     }

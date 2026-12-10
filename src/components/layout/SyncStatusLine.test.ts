@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { mount } from '@vue/test-utils';
+import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useConnectionStore } from '@/stores/connection';
@@ -161,4 +161,28 @@ it('includes completed accounts in the total while another account is still impo
   expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('1300');
   expect(wrapper.get('[role="progressbar"]').attributes('aria-valuemax')).toBe('1500');
   wrapper.unmount();
+});
+
+it('keeps the progress sheet mounted when the import ends before it is dismissed', async () => {
+  setActivePinia(createPinia());
+  const connection = useConnectionStore();
+  connection.syncProgress = [{ account_id: 'a', account_name: 'Work', email: 'a@example.test',
+    phase: 'waiting', folder: null, folder_index: null, folder_total: null,
+    backfill_remaining: 20, backfill_total: 40, updated_at: new Date().toISOString() }];
+  const wrapper = mount(SyncStatusLine, { props: { progressOnly: true }, global: { stubs: {
+    SyncProgressDetails: {
+      props: ['open'],
+      emits: ['close'],
+      template: '<div data-testid="import-details" :data-open="open" @click="$emit(\'close\')" />',
+    },
+  } } });
+  await wrapper.get('button').trigger('click');
+  await flushPromises();
+
+  connection.syncProgress = [];
+  await flushPromises();
+  await wrapper.get('[data-testid="import-details"]').trigger('click');
+
+  expect(wrapper.find('button').exists()).toBe(false);
+  expect(wrapper.get('[data-testid="import-details"]').attributes('data-open')).toBe('false');
 });

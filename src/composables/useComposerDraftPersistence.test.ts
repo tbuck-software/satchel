@@ -44,7 +44,7 @@ interface HarnessOptions {
   intervalMs?: number;
   onCaughtUp?: () => void;
   onSaved?: (input: Omit<BackendDraftInput, 'id' | 'expectedRevision'>) => void;
-  keepLocalCopy?: () => boolean;
+  keepLocalCopy?: () => boolean | Promise<boolean>;
 }
 
 function createHarness(options: HarnessOptions = {}) {
@@ -716,6 +716,24 @@ describe('flushing before the app exits', () => {
     expect(keepLocalCopy).toHaveBeenCalledOnce();
   });
 
+  it('waits for the device copy, whose files are written apart from it', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    let stored!: (complete: boolean) => void;
+    const keepLocalCopy = vi.fn(() => new Promise<boolean>((resolve) => { stored = resolve; }));
+    const composer = open({ keepLocalCopy });
+    composer.save.mockRejectedValue(new Error('disk full'));
+    composer.subject.value = 'Halbfertig';
+    await nextTick();
+
+    const done = vi.fn();
+    void flushOpenComposerDrafts().then(done);
+    await vi.waitFor(() => expect(keepLocalCopy).toHaveBeenCalled());
+    await Promise.resolve();
+    expect(done).not.toHaveBeenCalled();
+    stored(true);
+    await vi.waitFor(() => expect(done).toHaveBeenCalledWith(false));
+  });
+
   /**
    * Sent or discarded elsewhere, the draft can never be saved again, so a quit
    * waiting for that save never happened. The device copy stands in for it.
@@ -738,46 +756,33 @@ describe('flushing before the app exits', () => {
     await expect(flushOpenComposerDrafts()).resolves.toBe(false);
   });
 
-  it('blocks quit for a conflicting draft containing only a new PDF until saved as new', async () => {
+  /**
+   * The copy names every file and the staged bytes are checked, so after a
+   * conflict it stands in for the draft with attachments as it does for text.
+   */
+  it.each([
+    { name: 'a new PDF', loaded: [], now: [{ filename: 'report.pdf', mime_type: 'application/pdf', content_base64: 'JVBERi0=' }] },
+    { name: 'a PDF the editor removed', loaded: [{ filename: 'report.pdf', mime_type: 'application/pdf', content_base64: 'JVBERi0=' }], now: [] },
+  ])('lets a quit through a conflict with $name once the copy is complete', async ({ loaded, now }) => {
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const keepLocalCopy = vi.fn(() => true);
-    const composer = open({ keepLocalCopy });
-    composer.persistence.draftId.value = 'conflicting-draft';
-    composer.persistence.serverRevision.value = 3;
-    composer.save.mockRejectedValueOnce({ key: 'backend.errors.draftGoneElsewhere' });
-    const pdf = { filename: 'report.pdf', mime_type: 'application/pdf', content_base64: 'JVBERi0=' };
-    composer.attachments.value = [pdf];
-
-    await expect(flushOpenComposerDrafts()).resolves.toBe(false);
-    // The text is stored although the quit stays blocked: a system quit leaves anyway.
-    expect(keepLocalCopy).toHaveBeenCalledOnce();
-    expect(composer.persistence.saveError.value?.kind).toBe('conflict');
-
-    await expect(composer.persistence.saveAsNewDraft()).resolves.toBe('draft-stable-id');
-    expect(composer.save).toHaveBeenLastCalledWith(expect.objectContaining({
-      id: 'draft-stable-id', expectedRevision: null, attachments: [pdf],
-    }));
-    await expect(flushOpenComposerDrafts()).resolves.toBe(true);
-  });
-
-  it('blocks quit when recovery would reload a PDF the editor removed', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    const keepLocalCopy = vi.fn(() => true);
+    const keepLocalCopy = vi.fn(async () => true);
     const composer = open({ keepLocalCopy, initialized: false });
     composer.persistence.draftId.value = 'conflicting-draft';
     composer.persistence.serverRevision.value = 3;
-    composer.subject.value = 'Earlier draft with a PDF';
-    composer.attachments.value = [
-      { filename: 'report.pdf', mime_type: 'application/pdf', content_base64: 'JVBERi0=' },
-    ];
-    composer.persistence.noteLoadedDraft(composer.attachments.value);
+    composer.subject.value = 'Earlier draft';
+    composer.attachments.value = loaded;
     composer.initialized.value = true;
+    composer.attachments.value = now;
+    composer.subject.value = 'Edited';
+    composer.save.mockRejectedValue({ key: 'backend.errors.draftGoneElsewhere' });
 
-    composer.attachments.value = [];
-    composer.save.mockRejectedValueOnce({ key: 'backend.errors.draftChangedElsewhere' });
-
-    await expect(flushOpenComposerDrafts()).resolves.toBe(false);
+    await expect(flushOpenComposerDrafts()).resolves.toBe(true);
     expect(keepLocalCopy).toHaveBeenCalledOnce();
+
+    // Staging failed: only now does the quit wait.
+    keepLocalCopy.mockResolvedValue(false);
+    await expect(flushOpenComposerDrafts()).resolves.toBe(false);
+    expect(keepLocalCopy).toHaveBeenCalledTimes(2);
   });
 
   it('reaches every open composer and forgets the closed ones', async () => {

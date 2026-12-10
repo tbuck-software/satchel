@@ -60,7 +60,11 @@ vi.mock('@/views/ComposeView.vue', () => ({
 }));
 
 import ComposerHost from './ComposerHost.vue';
+import ComposeView from '@/views/ComposeView.vue';
+import { defineAsyncSurface } from '@/composables/useFocusReturn';
+import { shareToComposerRequest } from '@/mobile/shareTarget';
 import { useComposerStore } from '@/stores/composer';
+import { nativeReceipts } from '@/mobile/nativeReceipts';
 import { useUiStore } from '@/stores/ui';
 
 async function mountOpenComposer() {
@@ -205,7 +209,7 @@ describe('a second composer request while one is open', () => {
 
   it('asks before replacing a notification reply the form calls untouched, and saves it', async () => {
     const wrapper = mount(ComposerHost, { attachTo: document.body });
-    await useComposerStore().open({ mode: 'reply', threadId: 'thread-1', body: 'typed in a notification', unsavedBody: true });
+    await useComposerStore().open({ mode: 'reply', threadId: 'thread-1', body: 'typed in a notification', unsavedContent: true });
     await flushPromises();
 
     await expect(useComposerStore().openWithOutcome({ mode: 'forward', threadId: 'thread-2' })).resolves.toBe('opened');
@@ -221,7 +225,7 @@ describe('a second composer request while one is open', () => {
 
   it('saves a file-only share on Back before the composer closes', async () => {
     const wrapper = mount(ComposerHost, { attachTo: document.body });
-    await useComposerStore().open({ mode: 'new', attachments: sharedPdf, unsavedBody: true });
+    await useComposerStore().open({ mode: 'new', attachments: sharedPdf, unsavedContent: true });
     await flushPromises();
 
     expect(useUiStore().dismissTopmostOverlay()).toBe(true);
@@ -233,10 +237,66 @@ describe('a second composer request while one is open', () => {
     wrapper.unmount();
   });
 
+  it('keeps a subject-only share through Back while the host loads, then saves it', async () => {
+    const composer = useComposerStore();
+    let arrive!: () => void;
+    const Host = defineAsyncSurface(() => new Promise<typeof ComposerHost>((resolve) => {
+      arrive = () => resolve(ComposerHost);
+    }), { dismiss: () => composer.cancelPending() });
+    const wrapper = mount(Host, { attachTo: document.body });
+    await composer.open(shareToComposerRequest({
+      token: 'subject-only', subject: 'Minutes', text: null, to: [], cc: [], bcc: [], attachments: [],
+      rejected: [], omittedFiles: 0, droppedShares: 0, queued: [],
+    }));
+    await flushPromises();
+
+    expect(useUiStore().dismissTopmostOverlay()).toBe(true);
+    await flushPromises();
+    expect(composer.request?.subject).toBe('Minutes');
+
+    arrive();
+    await flushPromises();
+    useUiStore().dismissTopmostOverlay();
+    await flushPromises();
+    expect(composeView.persistDraft).toHaveBeenCalledTimes(1);
+    expect(composeView.closeWithoutSaving).not.toHaveBeenCalled();
+    expect(composer.isOpen).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('hands the share token to the form and records what the form stored', async () => {
+    const wrapper = mount(ComposerHost, { attachTo: document.body });
+    const composer = useComposerStore();
+    const request = { mode: 'new' as const, attachments: sharedPdf, unsavedContent: true, sourceId: 'share-1' };
+    await composer.open(request);
+    await flushPromises();
+    const form = wrapper.findComponent(ComposeView);
+    expect(form.vm.$attrs['initial-source-id']).toBe('share-1');
+    const stored = vi.fn();
+    void nativeReceipts(composer).whenStored(request).then(stored);
+    form.vm.$emit('stored', 'share-1');
+    await flushPromises();
+    expect(stored).toHaveBeenCalledOnce();
+    wrapper.unmount();
+  });
+
+  it('does not let a request go before there is a form to save it from', async () => {
+    const composer = useComposerStore();
+    const guards = vi.spyOn(composer, 'setReplaceGuard');
+    const wrapper = mount(ComposerHost, { attachTo: document.body });
+    const guard = guards.mock.calls[0]![0];
+    // Set and asked within one tick: the form is not rendered yet.
+    composer.request = { mode: 'new', attachments: sharedPdf, unsavedContent: true };
+    await expect(guard({ mode: 'new' })).resolves.toBe('interrupted');
+    composer.request = { mode: 'new', body: 'typed here' };
+    await expect(guard({ mode: 'new' })).resolves.toBe('replaced');
+    wrapper.unmount();
+  });
+
   it('keeps a file-only share open when its draft cannot be saved on Back', async () => {
     composeView.persistDraft.mockResolvedValue(null);
     const wrapper = mount(ComposerHost, { attachTo: document.body });
-    await useComposerStore().open({ mode: 'new', attachments: sharedPdf, unsavedBody: true });
+    await useComposerStore().open({ mode: 'new', attachments: sharedPdf, unsavedContent: true });
     await flushPromises();
 
     useUiStore().dismissTopmostOverlay();
@@ -249,7 +309,7 @@ describe('a second composer request while one is open', () => {
 
   it('asks before another request replaces a file-only share, and saves it', async () => {
     const wrapper = mount(ComposerHost, { attachTo: document.body });
-    await useComposerStore().open({ mode: 'new', attachments: sharedPdf, unsavedBody: true });
+    await useComposerStore().open({ mode: 'new', attachments: sharedPdf, unsavedContent: true });
     await flushPromises();
 
     await expect(useComposerStore().openWithOutcome({ mode: 'forward', threadId: 'thread-2' })).resolves.toBe('opened');
@@ -263,7 +323,7 @@ describe('a second composer request while one is open', () => {
   it('retries saving a notification reply instead of dropping it', async () => {
     composeView.persistDraft.mockResolvedValue(null);
     const wrapper = mount(ComposerHost, { attachTo: document.body });
-    await useComposerStore().open({ mode: 'reply', threadId: 'thread-1', body: 'typed in a notification', unsavedBody: true });
+    await useComposerStore().open({ mode: 'reply', threadId: 'thread-1', body: 'typed in a notification', unsavedContent: true });
     await flushPromises();
 
     await expect(useComposerStore().openWithOutcome({ mode: 'forward', threadId: 'thread-2' })).resolves.toBe('unsaved');
@@ -281,7 +341,7 @@ describe('a second composer request while one is open', () => {
     composeView.currentDraftId.mockReturnValue('draft-3');
     composeView.hasSavedDraft.mockReturnValue(true);
     const wrapper = mount(ComposerHost, { attachTo: document.body });
-    await useComposerStore().open({ mode: 'reply', threadId: 'thread-1', body: 'typed in a notification', unsavedBody: true });
+    await useComposerStore().open({ mode: 'reply', threadId: 'thread-1', body: 'typed in a notification', unsavedContent: true });
     await flushPromises();
 
     await expect(useComposerStore().openWithOutcome({ mode: 'forward', threadId: 'thread-2' })).resolves.toBe('opened');
@@ -312,7 +372,7 @@ describe('a close that cannot save the draft', () => {
     composeView.currentDraftId.mockReturnValue('allocated-before-save');
     composeView.persistDraft.mockResolvedValueOnce(null).mockResolvedValueOnce('allocated-before-save');
     const wrapper = mount(ComposerHost, { attachTo: document.body });
-    await useComposerStore().open({ mode: 'reply', threadId: 'thread-1', body: 'typed in a notification', unsavedBody: true });
+    await useComposerStore().open({ mode: 'reply', threadId: 'thread-1', body: 'typed in a notification', unsavedContent: true });
     await flushPromises();
 
     try {

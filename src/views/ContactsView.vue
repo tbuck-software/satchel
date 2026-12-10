@@ -35,6 +35,7 @@ import { cardPrimaryEmail, cardTitle } from '@/utils/contactCardTitle';
 import { contactFallbackName, contactLabel, isContactEmail } from '@/utils/contactIdentity';
 import { cardInGroup, contactGroupKey } from '@/utils/contactGroups';
 import { defineAsyncSurface } from '@/composables/useFocusReturn';
+import { useLastTruthy } from '@/composables/useLastTruthy';
 
 const ContactEditorDialog = defineAsyncSurface(() => import('@/components/contacts/ContactEditorDialog.vue'));
 const ContactTransferDialog = defineAsyncSurface(() => import('@/components/contacts/ContactTransferDialog.vue'));
@@ -323,6 +324,9 @@ function retryLoad() {
 const scrollRef = ref<HTMLElement | null>(null);
 const profilePerson = ref<Participant | null>(null);
 const profileCardId = ref<string | null>(null);
+// Kept while closed, so the profile sheet can slide down.
+const shownProfile = useLastTruthy(() => profilePerson.value
+  && { person: profilePerson.value, cardId: profileCardId.value });
 /** Enter opens the person's profile, whose actions include the inbox filter a click goes to. */
 function openProfile(id: string) {
   const row = rowsById.value.get(id);
@@ -462,10 +466,11 @@ usePageListKeys({ container: scrollRef, open: openProfile, remove: (id) => void 
     <ContactTransferDialog v-if="transferring" @dismiss="transferring = false" />
     <ContactGroupsDialog v-if="managingGroups" @dismiss="managingGroups = false" @show="showGroup" />
     <PersonProfileSheet
-      v-if="profilePerson"
-      open
-      :person="profilePerson"
-      :card-id="profileCardId"
+      v-if="shownProfile"
+      :key="shownProfile.person.email"
+      :open="Boolean(profilePerson)"
+      :person="shownProfile.person"
+      :card-id="shownProfile.cardId"
       @dismiss="closeProfile"
       @navigate="profilePerson = null"
     />

@@ -98,6 +98,10 @@ core-foundation = "0.10"
 security-framework = "3.7"
 security-framework-sys = "2.17"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The version `keyring` reports its errors with, to read their status code.
+keyring-security-framework = { package = "security-framework", version = "2.11" }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography"] }
 

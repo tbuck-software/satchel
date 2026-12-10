@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, h, nextTick, ref } from 'vue';
+import { createMemoryHistory, createRouter } from 'vue-router';
 import { flushPromises, mount } from '@vue/test-utils';
+import { createPinia, setActivePinia } from 'pinia';
+import { useUiStore } from '@/stores/ui';
+import { useToast } from '@/composables/useToast';
+import { announcedErrors } from '@/utils/announcedErrors';
 import {
   captureOpener, carryOpener, goToDestination, holdOpener, installFocusReturn, settleFocus,
 } from '@/utils/focusReturn';
@@ -224,9 +229,9 @@ describe('useFocusTrap return focus after a click', () => {
   /** The next task: what a timer, or a chunk off the disk, runs in. */
   const later = () => new Promise((resolve) => setTimeout(resolve));
 
-  function open(component: Parameters<typeof mount>[0] = Overlay) {
+  function open(component: Parameters<typeof mount>[0] = Overlay, options: Parameters<typeof mount>[1] = {}) {
     const host = document.body.appendChild(document.createElement('div'));
-    const wrapper = mount(component, { attachTo: host });
+    const wrapper = mount(component, { ...options, attachTo: host });
     mounted.push(wrapper);
     return wrapper;
   }
@@ -434,6 +439,199 @@ describe('useFocusTrap return focus after a click', () => {
     shown.value = false;
     await settled();
     expect(document.activeElement).toBe($('#second'));
+  });
+
+  describe('a close request while the chunk loads', () => {
+    beforeEach(() => setActivePinia(createPinia()));
+
+    function lazy(options?: Parameters<typeof defineAsyncSurface>[1]) {
+      let arrive!: () => void;
+      const Lazy = defineAsyncSurface(() => new Promise<typeof Overlay>((resolve) => {
+        arrive = () => resolve(Overlay);
+      }), options);
+      return { Lazy, arrive: async () => { arrive(); await flushPromises(); await settled(); } };
+    }
+
+    it('cancels on Escape and leaves focus with the opener', async () => {
+      const $ = page('<button id="trigger">open</button>');
+      const { Lazy, arrive } = lazy();
+      const shown = ref(false);
+      const wrapper = open(defineComponent({
+        setup: () => () => (shown.value ? h(Lazy, { onClose: () => { shown.value = false; } }) : null),
+      }));
+      click($('#trigger'));
+      shown.value = true;
+      await later();
+      expect(useUiStore().modalOpen).toBe(true);
+      keydown(document.body, 'Escape');
+      await settled();
+      await arrive();
+      expect(shown.value).toBe(false);
+      expect(wrapper.find('.first').exists()).toBe(false);
+      expect(document.activeElement).toBe($('#trigger'));
+      expect(useUiStore().modalOpen).toBe(false);
+    });
+
+    // `@close="open = false"` evaluates to `false`, which is not a refusal.
+    it('returns focus past a template listener that evaluates to false', async () => {
+      const $ = page('<button id="trigger">open</button>');
+      const { Lazy, arrive } = lazy();
+      const shown = ref(false);
+      const wrapper = open(defineComponent({
+        components: { Lazy },
+        setup: () => ({ shown }),
+        template: '<Lazy v-if="shown" @close="shown = false" />',
+      }));
+      click($('#trigger'));
+      shown.value = true;
+      await later();
+      (document.activeElement as HTMLElement).blur();
+      keydown(document.body, 'Escape');
+      await settled();
+      expect(shown.value).toBe(false);
+      expect(document.activeElement).toBe($('#trigger'));
+      expect(useUiStore().modalOpen).toBe(false);
+      await arrive();
+      expect(wrapper.find('.first').exists()).toBe(false);
+    });
+
+    it('cancels each request of a surface that stays mounted, by Back too', async () => {
+      page('');
+      const { Lazy, arrive } = lazy();
+      const shown = ref(false);
+      const wrapper = open(defineComponent({
+        setup: () => () => h(Lazy, { open: shown.value, onDismiss: () => { shown.value = false; } }),
+      }));
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        shown.value = true;
+        await settled();
+        expect(useUiStore().dismissTopmostOverlay()).toBe(true);
+        await settled();
+        expect(shown.value).toBe(false);
+        expect(useUiStore().modalOpen).toBe(false);
+      }
+      await arrive();
+      expect(wrapper.find('.first').exists()).toBe(false);
+    });
+
+    it('adds no second level for a surface the store already counts, and still cancels it', async () => {
+      const $ = page('<button id="trigger">open</button>');
+      const ui = useUiStore();
+      const { Lazy } = lazy({ dismiss: () => ui.closeOmni(), counted: false });
+      open(defineComponent({ setup: () => () => (ui.omniOpen ? h(Lazy) : null) }));
+      click($('#trigger'));
+      ui.omniOpen = true;
+      await later();
+      expect(ui.overlayDepth).toBe(1);
+      keydown(document.body, 'Escape');
+      await settled();
+      expect(ui.omniOpen).toBe(false);
+      expect(ui.overlayDepth).toBe(0);
+      expect(document.activeElement).toBe($('#trigger'));
+    });
+
+    it('withdraws a pending menu on a press elsewhere or a navigation, leaving focus there', async () => {
+      const $ = page('<button id="trigger">open</button><button id="other">other</button>');
+      const router = createRouter({
+        history: createMemoryHistory(),
+        routes: ['inbox', 'outbox'].map((name) => ({ path: `/${name}`, name, component: Overlay })),
+      });
+      await router.push('/inbox');
+      const { Lazy, arrive } = lazy({ transient: true });
+      const shown = ref(false);
+      const wrapper = open(defineComponent({
+        setup: () => () => (shown.value ? h(Lazy, { onClose: () => { shown.value = false; } }) : null),
+      }), { global: { plugins: [router] } });
+      const moves = [
+        () => { $('#other').dispatchEvent(new Event('pointerdown', { bubbles: true })); $('#other').focus(); },
+        async () => { $('#other').focus(); await router.push('/outbox'); },
+      ];
+      for (const move of moves) {
+        click($('#trigger'));
+        shown.value = true;
+        await later();
+        await move();
+        await settled();
+        expect(shown.value).toBe(false);
+        expect(useUiStore().modalOpen).toBe(false);
+        expect(document.activeElement).toBe($('#other'));
+      }
+      await arrive();
+      expect(wrapper.find('.first').exists()).toBe(false);
+    });
+
+    // A request that must survive, like a composer holding the only copy of its text.
+    it('gives up its place when the chunk fails, and loads on retry with the request kept', async () => {
+      const $ = page('<button id="trigger">open</button>');
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      let fails = 2;
+      const error = new Error('chunk');
+      const Lazy = defineAsyncSurface(() => (fails-- > 0
+        ? Promise.reject(error)
+        : Promise.resolve(Overlay)), { dismiss: () => false });
+      const shown = ref(false);
+      const wrapper = open(defineComponent({ setup: () => () => (shown.value ? h(Lazy) : null) }));
+      const toast = useToast();
+      toast.clear();
+
+      click($('#trigger'));
+      shown.value = true;
+      for (let round = 0; round < 2; round += 1) {
+        await vi.dynamicImportSettled();
+        await settled();
+        expect(useUiStore().modalOpen).toBe(false);
+        expect(useUiStore().dismissTopmostOverlay()).toBe(false);
+        expect(toast.state.toasts.map((entry) => entry.action?.label)).toEqual(['Try again']);
+        await toast.runActions([toast.state.toasts[0]!.id], [toast.state.toasts[0]!.action!]);
+      }
+      await flushPromises();
+      await settled();
+      // The global reporter must not add a second notice.
+      expect(announcedErrors.has(error)).toBe(true);
+      expect(shown.value).toBe(true);
+      expect(wrapper.find('.first').exists()).toBe(true);
+      expect(toast.state.toasts).toEqual([]);
+      vi.restoreAllMocks();
+    });
+
+    it('drops the retry offer with the request, and a new request loads again', async () => {
+      page('');
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      let fails = 1;
+      const Lazy = defineAsyncSurface(() => (fails-- > 0
+        ? Promise.reject(new Error('chunk'))
+        : Promise.resolve(Overlay)), { request: 'data-request' });
+      const request = ref(1);
+      const wrapper = open(defineComponent({
+        setup: () => () => h(Lazy, { 'data-request': request.value, onClose: () => {} }),
+      }));
+      const toast = useToast();
+      toast.clear();
+      await vi.dynamicImportSettled();
+      expect(toast.state.toasts).toHaveLength(1);
+
+      request.value = 2;
+      await flushPromises();
+      await settled();
+      expect(toast.state.toasts).toEqual([]);
+      expect(wrapper.find('.first').exists()).toBe(true);
+      vi.restoreAllMocks();
+    });
+
+    it('keeps a request that refuses, and gives up its place once the surface is there', async () => {
+      page('');
+      let asked = 0;
+      const { Lazy, arrive } = lazy({ dismiss: () => { asked += 1; return false; } });
+      const wrapper = open(defineComponent({ render: () => h(Lazy) }));
+      keydown(document.body, 'Escape');
+      keydown(document.body, 'Escape');
+      expect(asked).toBe(2);
+      await arrive();
+      expect(wrapper.find('.first').exists()).toBe(true);
+      expect(useUiStore().modalOpen).toBe(false);
+    });
   });
 
   it('skips a surface that is closed but still in the page', async () => {

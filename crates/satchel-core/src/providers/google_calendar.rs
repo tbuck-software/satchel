@@ -170,7 +170,7 @@ async fn stored_calendar_grant(
         return Ok(None);
     };
     let config = crate::accounts::decrypt_account_config(account_id, &stored)
-        .map_err(|err| crate::sync::errors::SyncError::Permanent(err).encoded())?;
+        .map_err(|err| crate::sync::errors::SyncError::credential_failure(err).encoded())?;
     Ok(crate::utils::oauth::google_calendar_read_granted(&config))
 }
 

@@ -337,3 +337,32 @@ export async function backendRenderTemplate(input: {
     },
   });
 }
+
+/** Attachment files of a composer's recovery copy that no draft holds yet. */
+export async function backendStageRecoveryAttachment(
+  key: string,
+  id: string,
+  contentBase64: string,
+): Promise<void> {
+  await invoke<void>('stage_recovery_attachment', { key, id, contentBase64 });
+}
+
+/** The ids of a copy's files that are not on disk at their full size. */
+export async function backendMissingRecoveryAttachments(
+  key: string,
+  files: { id: string; size: number }[],
+): Promise<string[]> {
+  return invoke<string[]>('missing_recovery_attachments', { key, files });
+}
+
+export async function backendReadRecoveryAttachment(key: string, id: string): Promise<string> {
+  return invoke<string>('read_recovery_attachment', { key, id });
+}
+
+export async function backendReleaseRecoveryAttachments(key: string): Promise<void> {
+  await invoke<void>('release_recovery_attachments', { key });
+}
+
+export async function backendSweepRecoveryAttachments(keys: string[]): Promise<void> {
+  await invoke<void>('sweep_recovery_attachments', { keys });
+}

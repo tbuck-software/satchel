@@ -81,38 +81,43 @@ mod app_group {
         }
     }
 
-    /// The oldest published share under `prefix`.
+    /// The oldest published share under `prefix` that is not in `skip`.
     fn oldest<'a>(
         root: &Path,
         entries: &'a [String],
         prefix: &str,
+        skip: &[String],
     ) -> Option<(&'a str, NativeShare)> {
         entries
             .iter()
             .filter_map(|name| {
                 let token = name.strip_prefix(prefix).filter(|token| is_token(token))?;
+                if skip.iter().any(|skipped| skipped == token) {
+                    return None;
+                }
                 Some((token, published(&root.join(name))?))
             })
             .min_by_key(|(token, entry)| (entry.created_at, *token))
             .map(|(token, entry)| (token, entry.share))
     }
 
-    /// The share at the head, claimed and left in place until acknowledged.
-    pub(super) fn peek(root: &Path) -> io::Result<Option<NativeShare>> {
-        peek_with(root, |_| {})
+    /// The oldest share not in `skip`, claimed and left in place until acknowledged.
+    pub(super) fn peek(root: &Path, skip: &[String]) -> io::Result<Option<NativeShare>> {
+        peek_with(root, skip, |_| {})
     }
 
     /// `before_claim` runs between choosing a share and taking it (tests).
     pub(super) fn peek_with(
         root: &Path,
+        skip: &[String],
         mut before_claim: impl FnMut(&Path),
     ) -> io::Result<Option<NativeShare>> {
         loop {
             let entries = names(root)?;
-            if let Some((token, share)) = oldest(root, &entries, CLAIMED_PREFIX) {
+            if let Some((token, share)) = oldest(root, &entries, CLAIMED_PREFIX, skip) {
                 return hand_over(root, &entries, token, share).map(Some);
             }
-            let Some((token, share)) = oldest(root, &entries, "") else {
+            let Some((token, share)) = oldest(root, &entries, "", skip) else {
                 return Ok(None);
             };
             let queued = root.join(token);
@@ -405,19 +410,21 @@ fn safe_mime(value: &str) -> String {
     }
 }
 
-/// The share at the head of the native queue, if any, left in place. Safe to
-/// call when nothing is pending and on platforms without a share target.
+/// The oldest share in the native queue not in `skip` (those the webview still
+/// holds), left in place. Safe to call when nothing is pending and on platforms
+/// without a share target.
 #[tauri::command]
 pub async fn take_pending_share(
     app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
+    skip: Vec<String>,
 ) -> CommandResult<Option<SharedContent>> {
     #[cfg(target_os = "android")]
     {
         let native: NativeShare = app
             .state::<NativeShareTarget<tauri::Wry>>()
             .0
-            .run_mobile_plugin_async("peekPendingShare", serde_json::json!({}))
+            .run_mobile_plugin_async("peekPendingShare", serde_json::json!({ "skip": skip }))
             .await
             .map_err(|error| format!("Android share handover failed: {error}"))?;
         if !native.pending {
@@ -436,13 +443,13 @@ pub async fn take_pending_share(
         let Some(root) = app_group::inbox() else {
             return Ok(None);
         };
-        let native = app_group::peek(&root)
+        let native = app_group::peek(&root, &skip)
             .map_err(|error| format!("iOS share handover failed: {error}"))?;
         return Ok(native.map(|native| load(&root, native, &state.read_grants)));
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
-        let _ = (app, state);
+        let _ = (app, state, skip);
         Ok(None)
     }
 }
@@ -596,7 +603,7 @@ mod tests {
     }
 
     fn peek(root: &Path) -> Option<SharedContent> {
-        app_group::peek(root)
+        app_group::peek(root, &[])
             .unwrap()
             .map(|native| load(root, native, &ReadGrants::default()))
     }
@@ -626,6 +633,23 @@ mod tests {
     }
 
     #[test]
+    fn a_skipped_share_stays_claimed_while_the_next_one_is_handed_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(INBOX_DIRECTORY);
+        publish(&root, FIRST, 1);
+        publish(&root, SECOND, 2);
+        assert_eq!(peek(&root).unwrap().token, FIRST);
+
+        let skip = [FIRST.to_owned()];
+        let next = app_group::peek(&root, &skip).unwrap().unwrap();
+        assert_eq!(next.token.as_deref(), Some(SECOND));
+        assert!(claimed(&root, FIRST).exists());
+        let both = [FIRST.to_owned(), SECOND.to_owned()];
+        assert!(app_group::peek(&root, &both).unwrap().is_none());
+        assert_eq!(peek(&root).unwrap().token, FIRST);
+    }
+
+    #[test]
     fn a_peek_names_every_waiting_share() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join(INBOX_DIRECTORY);
@@ -643,7 +667,7 @@ mod tests {
         let root = dir.path().join(INBOX_DIRECTORY);
         publish(&root, FIRST, 1);
         publish(&root, SECOND, 2);
-        let native = app_group::peek(&root).unwrap().unwrap();
+        let native = app_group::peek(&root, &[]).unwrap().unwrap();
         // Paused between peek and load; the extension evicts all it can reach.
         evict(&root, FIRST);
         evict(&root, SECOND);
@@ -659,7 +683,7 @@ mod tests {
         let root = dir.path().join(INBOX_DIRECTORY);
         publish(&root, FIRST, 1);
         publish(&root, SECOND, 2);
-        let native = app_group::peek_with(&root, |queued| {
+        let native = app_group::peek_with(&root, &[], |queued| {
             if queued.ends_with(FIRST) {
                 evict(&root, FIRST);
             }

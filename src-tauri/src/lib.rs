@@ -228,9 +228,21 @@ pub fn run() {
                 .set_plugin_dirs(vec![profile_dir.join("plugins")]);
             commands::mobile_notifications::initialize_mobile_notification_bridge(app.handle());
 
+            // A staged restore is applied on opening; ask for its keys first.
+            #[cfg(target_os = "macos")]
+            let (asked_for_window, staged) =
+                utils::restore_permission::before_database(&profile_dir);
+            #[cfg(not(target_os = "macos"))]
+            let staged = satchel_core::backup::StagedRestore::Apply;
+            #[cfg(all(desktop, not(target_os = "macos")))]
+            let asked_for_window = false;
+
             // Pool MUST be initialized before the queue worker spawns.
-            let pool = tauri::async_runtime::block_on(db::connect_pools(profile_dir.join("satchel.db")))
-                .map_err(std::io::Error::other)?;
+            let pool = tauri::async_runtime::block_on(db::connect_pools_with(
+                profile_dir.join("satchel.db"),
+                staged,
+            ))
+            .map_err(std::io::Error::other)?;
             let read_pool = pool.read;
             let checkpoint_pool = pool.checkpoint;
             let pool = pool.write;
@@ -270,7 +282,8 @@ pub fn run() {
             app.manage(read_pool);
             // Checked once the pool exists; the window may show for a frame.
             #[cfg(desktop)]
-            if commands::tray::launched_by_autostart(std::env::args())
+            if !asked_for_window
+                && commands::tray::launched_by_autostart(std::env::args())
                 && tauri::async_runtime::block_on(commands::tray::start_minimized_enabled(&pool))
             {
                 if let Some(window) = app.get_webview_window("main") {
@@ -766,6 +779,11 @@ pub fn run() {
             commands::workflow::transition_threads,
             commands::open_with::take_pending_open_with,
             commands::draft_flush::acknowledge_draft_flush,
+            commands::composer_recovery::stage_recovery_attachment,
+            commands::composer_recovery::read_recovery_attachment,
+            commands::composer_recovery::release_recovery_attachments,
+            commands::composer_recovery::missing_recovery_attachments,
+            commands::composer_recovery::sweep_recovery_attachments,
             commands::oauth::abort_oauth_flow,
             commands::oauth::pending_permission_step,
             commands::oauth::finish_permission_step,
@@ -893,6 +911,7 @@ pub fn run() {
             commands::calendar_reminders::confirm_calendar_reminder_shown,
             commands::calendar_reminders::notification_permission_status,
             commands::calendar_reminders::open_notification_settings,
+            commands::calendar_reminders::open_exact_alarm_settings,
             commands::calendar::respond_to_invite,
             commands::calendar::list_invites,
             commands::calendar::list_calendar_events,
@@ -1002,6 +1021,7 @@ pub fn run() {
             commands::backup::cancel_pending_restore,
             commands::backup::prune_backups,
             commands::backup::credentials_status,
+            commands::backup::unlock_credential_key,
             commands::backup::reset_stored_credentials,
             commands::provider_features::list_provider_labels,
             commands::provider_features::refresh_provider_labels,
@@ -1123,6 +1143,9 @@ pub fn run() {
             // A system logout ends here without `ExitRequested`, already
             // prepared by `mac_terminate`: signal only, never wait.
             if matches!(&event, tauri::RunEvent::Exit) {
+                // Whoever asked with a quit event hears that it worked.
+                #[cfg(target_os = "macos")]
+                utils::mac_terminate::answer_quit_events(true);
                 app.state::<AppState>().delivery_reconciler.shutdown();
                 if let Some(idle) = app.try_state::<sync::idle::IdleControl>() {
                     idle.signal_logout();
@@ -1179,6 +1202,8 @@ pub(crate) fn system_shutting_down() -> bool {
 /// An interactive quit was refused: bring back what its logout stopped.
 #[cfg(desktop)]
 pub(crate) fn resume_after_refused_quit(app: &tauri::AppHandle) {
+    #[cfg(target_os = "macos")]
+    utils::mac_terminate::answer_quit_events(false);
     if let Some(idle) = app.try_state::<sync::idle::IdleControl>() {
         idle.resume_after_quit();
     }

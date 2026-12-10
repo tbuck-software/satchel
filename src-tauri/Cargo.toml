@@ -112,6 +112,10 @@ objc2-contacts = "0.3.2"
 objc2-foundation = "0.3.2"
 objc2-user-notifications = "0.3.2"
 
+# Directory handles for the composer's recovery files.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
 # `statvfs` for the free-space check before VACUUM (macOS gets libc above).
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"

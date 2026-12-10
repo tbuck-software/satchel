@@ -225,9 +225,63 @@ pub fn recovery_in_progress(profile: &Path) -> bool {
     profile.join(APPLYING).exists()
 }
 
+/// Keychain accounts holding a restored key that may not be the profile's yet.
+pub(crate) fn pending_recovery_accounts(profile: &Path) -> Vec<String> {
+    let staged = [READY, APPLYING]
+        .into_iter()
+        .filter_map(|name| read_manifest(&profile.join(name)).ok()?.staged_key);
+    let adopted = fs::read(profile.join(KEY_CHECK))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<AdoptedKey>(&bytes).ok())
+        .map(|adopted| adopted.staged_key);
+    let mut accounts: Vec<String> = staged.chain(adopted).collect();
+    accounts.dedup();
+    accounts
+}
+
+/// Whether applying the staged restore needs an entry the system has to ask about.
+fn restore_awaits_keychain(
+    profile: &Path,
+    entries: &dyn KeyEntries,
+    live: &dyn Fn() -> Result<[u8; 32], String>,
+) -> bool {
+    let asks = |error: String| crate::utils::keychain_gate::is_keychain_access_error(&error);
+    restore_staged(profile)
+        && (live().err().is_some_and(asks)
+            || pending_recovery_accounts(profile)
+                .iter()
+                .any(|account| entries.read(account).err().is_some_and(asks)))
+}
+
+/// Whether this start may swap in a staged restore.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StagedRestore {
+    Apply,
+    /// The user declined, or has not been asked yet: the live database stays.
+    Defer,
+}
+
+/// Has `ask` explain and agree until the staged restore can read its keys.
+/// Declining defers it: the staging and its key stay for later.
+pub fn consent_for_restore(
+    profile: &Path,
+    entries: &dyn KeyEntries,
+    live: &dyn Fn() -> Result<[u8; 32], String>,
+    ask: &mut dyn FnMut() -> bool,
+    consent: &dyn Fn(),
+) -> StagedRestore {
+    while restore_awaits_keychain(profile, entries, live) {
+        if !ask() {
+            return StagedRestore::Defer;
+        }
+        consent();
+    }
+    StagedRestore::Apply
+}
+
 /// Whether an unfinished recovery still owns the live database. It does not if
 /// the swap never happened and no sidecar is left to move back.
-pub(crate) fn blocks_open(profile: &Path) -> bool {
+pub fn blocks_open(profile: &Path) -> bool {
     let path = profile.join(APPLYING);
     if !path.exists() {
         return false;
@@ -1433,6 +1487,104 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_staged_key_that_needs_permission_is_asked_for_and_never_dropped() {
+        const PENDING: &str = crate::utils::keychain_gate::KEYCHAIN_PROMPT_PENDING;
+        let directory = tempfile::tempdir().unwrap();
+        let (profile, entries, live) = staged_adoption(directory.path()).await;
+        let staged = pending_recovery_accounts(&profile);
+        assert_eq!(staged.len(), 1);
+        *entries.asks.lock().unwrap() = Some(staged[0].clone());
+        // The live key is gone, not waiting for permission.
+        let no_key = || Err(master_key_guard::CREDENTIAL_KEY_MISSING.to_string());
+
+        assert!(!start(&profile, &entries).await.unwrap());
+        let mut asked = 0;
+        let declined = consent_for_restore(
+            &profile,
+            &entries,
+            &no_key,
+            &mut || {
+                asked += 1;
+                false
+            },
+            &|| panic!("declined"),
+        );
+        assert!(declined == StagedRestore::Defer && asked == 1);
+        assert_untouched(&profile, &entries, &live);
+        assert_eq!(staged_keys(&entries), [BACKUP_KEY]);
+
+        let agreed = consent_for_restore(&profile, &entries, &no_key, &mut || true, &|| {
+            *entries.asks.lock().unwrap() = None
+        });
+        assert_eq!(agreed, StagedRestore::Apply);
+        assert!(start(&profile, &entries).await.unwrap());
+        assert_eq!(profile_key(&entries, &profile), Some(BACKUP_KEY));
+        // Adopted but unconfirmed: still somewhere to look before "lost".
+        assert_eq!(pending_recovery_accounts(&profile), staged);
+
+        // A live key waiting for permission is asked about too.
+        let directory = tempfile::tempdir().unwrap();
+        let (profile, entries, _) = staged_adoption(directory.path()).await;
+        let waiting = std::cell::Cell::new(true);
+        let live_key = || {
+            if waiting.get() {
+                Err(PENDING.to_string())
+            } else {
+                no_key()
+            }
+        };
+        let agreed = consent_for_restore(&profile, &entries, &live_key, &mut || true, &|| {
+            waiting.set(false)
+        });
+        assert_eq!(agreed, StagedRestore::Apply);
+        assert!(!waiting.get());
+    }
+
+    /// A restore without a single secret needs no key to be swapped in, so
+    /// only the decision keeps a cancelled one out.
+    #[tokio::test]
+    async fn cancel_at_startup_keeps_the_live_database_and_the_staged_restore() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = directory.path().join("profile");
+        let source = directory.path().join("source.db");
+        fs::create_dir_all(&profile).unwrap();
+        backup_file(&profile.join(DATABASE), &BACKUP_KEY).await;
+        let pool = SqlitePoolOptions::new()
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&source)
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+        crate::db::run_migrations(&pool).await.unwrap();
+        pool.close().await;
+        let entries = MemoryEntries::default();
+        stage_restore_with(&profile, &source, &[], Some(&BACKUP_KEY), &entries)
+            .await
+            .unwrap();
+        let staged = staged_database(&profile).unwrap();
+
+        let decision = consent_for_restore(
+            &profile,
+            &entries,
+            &|| Err(crate::utils::keychain_gate::KEYCHAIN_PROMPT_PENDING.to_string()),
+            &mut || false,
+            &|| panic!("declined"),
+        );
+        let pools = crate::db::connect_pools_with(profile.join(DATABASE), decision)
+            .await
+            .unwrap();
+
+        let accounts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts")
+            .fetch_one(&pools.write)
+            .await
+            .unwrap();
+        assert_eq!(accounts, 1, "the live database was replaced");
+        assert!(restore_pending(&profile) && staged.is_file());
+    }
+
+    #[tokio::test]
     async fn cancelling_an_adopting_restore_drops_the_staged_key() {
         let directory = tempfile::tempdir().unwrap();
         let (profile, entries, _) = staged_adoption(directory.path()).await;
@@ -2412,6 +2564,44 @@ mod tests {
         .await
         .unwrap();
         pool.close().await;
+    }
+
+    /// The installers' backup is a snapshot and no key: it restores into the
+    /// profile it came from, and into no other.
+    #[tokio::test]
+    async fn a_keyless_installer_snapshot_restores_under_the_profiles_own_key() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = directory.path().join("profile");
+        let backup = directory.path().join("pre-install");
+        fs::create_dir_all(&profile).unwrap();
+        fs::create_dir_all(&backup).unwrap();
+        fs::write(backup.join("sealed-with-profile-key"), "note").unwrap();
+        let database = backup.join(DATABASE);
+        backup_file(&database, &BACKUP_KEY).await;
+        let entries = MemoryEntries::default();
+        let carried = crypto::backup_master_keys(&backup, None).unwrap();
+        assert!(carried.is_empty());
+
+        // The profile's key is gone: nothing here can stand in for it.
+        stage_restore_adopting_key(&profile, &database, &carried, &entries)
+            .await
+            .unwrap_err();
+        // A row sealed with another key refuses the whole restore.
+        let mixed = directory.path().join("mixed.db");
+        backup_file(&mixed, &BACKUP_KEY).await;
+        let other = crypto::encrypt_aead_with_key("x", &STALE_KEY, test_context("config")).unwrap();
+        execute_on(&mixed, "UPDATE accounts SET config = ?", other).await;
+        let error = stage_restore_with(&profile, &mixed, &carried, Some(&BACKUP_KEY), &entries)
+            .await
+            .unwrap_err();
+        assert_eq!(error, "backend.errors.restoreKeyMismatch");
+        assert!(!restore_pending(&profile));
+        assert!(pending_files(&profile).is_empty());
+
+        stage_restore_with(&profile, &database, &carried, Some(&BACKUP_KEY), &entries)
+            .await
+            .unwrap();
+        assert!(restore_pending(&profile));
     }
 
     #[tokio::test]

@@ -129,6 +129,25 @@ async function mountBackup() {
 }
 
 describe('database backup section', () => {
+  it.each([
+    [{ keychain_prompt_pending: true }, 'Master key awaiting permission'],
+    [{ keychain_access_denied: true }, 'Master key locked'],
+    [{}, 'Master key locked'],
+    [{ master_key_lost: true }, 'Master key missing'],
+  ])('names why the key is out of reach, and reads it again after a backup: %o', async (state, label) => {
+    const present = await backend.backendCredentialsStatus();
+    backend.backendCredentialsStatus.mockResolvedValueOnce({ ...present, master_key_present: false, ...state });
+    const wrapper = await mountBackup();
+    const summary = () => wrapper.get('[data-testid="credentials-status"]').text();
+    expect(summary()).toContain(label);
+
+    await typeBackupPassphrase(wrapper, 'backup passphrase');
+    await button(wrapper, 'Create backup').trigger('click');
+    await flushPromises();
+
+    expect(summary()).toContain('Master key present');
+  });
+
   it('uses a native document on a shell without a folder picker', async () => {
     backend.backendRuntimeCapabilities.mockResolvedValue({ directory_backup: false, document_backup: true });
     backend.backendChooseSavePath.mockResolvedValue('content://downloads/backup');

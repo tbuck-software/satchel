@@ -4,7 +4,7 @@
  * how it is laid out. The account choice used to sit in the sidebar and the
  * layout behind a second funnel beside the title — two funnels for one list.
  */
-import { computed, defineAsyncComponent, nextTick, ref } from 'vue';
+import { computed, ref } from 'vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import { ListFilter } from 'lucide';
 import IconButton from '@/components/ui/IconButton.vue';
@@ -12,6 +12,7 @@ import FilterPill from '@/components/ui/FilterPill.vue';
 import { useAccountsStore } from '@/stores/accounts';
 import { useUiStore } from '@/stores/ui';
 import type { AnchorBox } from '@/utils/popoverPlacement';
+import { defineAsyncSurface } from '@/composables/useFocusReturn';
 
 const props = defineProps<{
   /** Folders have one layout; the grouped view is a mailbox feature. */
@@ -19,7 +20,7 @@ const props = defineProps<{
 }>();
 
 // Mounted on first open and then kept, so closing still plays its transition.
-const ListFilterMenuPanel = defineAsyncComponent(() => import('./ListFilterMenuPanel.vue'));
+const ListFilterMenuPanel = defineAsyncSurface(() => import('./ListFilterMenuPanel.vue'), { request: 'anchor', transient: true });
 const menuMounted = ref(false);
 
 const accounts = useAccountsStore();
@@ -34,23 +35,21 @@ const ui = useUiStore();
 const scope = computed(() => (ui.isMobile && accounts.emailAccounts.length > 1 ? accounts.activeAccount : undefined));
 
 const anchor = ref<AnchorBox | null>(null);
-let trigger: HTMLElement | null = null;
 
 // Even with one account: "All accounts" is how an account scope is left.
 const showAccounts = computed(() => accounts.accounts.length > 0);
 const visible = computed(() => showAccounts.value || props.showLayout);
 
 function openMenu(event: MouseEvent) {
-  trigger = event.currentTarget as HTMLElement;
-  const { right, bottom } = trigger.getBoundingClientRect();
+  const { right, bottom } = (event.currentTarget as HTMLElement).getBoundingClientRect();
   // Right-aligned under the trigger: it sits at the pane's trailing edge.
   anchor.value = { left: right - 232, right: right - 232, top: bottom + 6, bottom: bottom + 6 };
   menuMounted.value = true;
 }
 
+// The menu hands focus back itself; focusing the trigger here would override where the user went.
 function closeMenu() {
   anchor.value = null;
-  void nextTick(() => trigger?.focus({ preventScroll: true }));
 }
 </script>
 

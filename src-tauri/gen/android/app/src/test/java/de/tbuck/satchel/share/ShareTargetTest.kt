@@ -275,6 +275,61 @@ class ShareTargetTest {
     putExtra(Intent.EXTRA_STREAM, uri)
   }
 
+  @Test fun aShareTheWebviewHoldsSurvivesEvictionAndCanBeSkipped() {
+    ShareInbox.resetForTest()
+    fun capture(name: String) {
+      val uri = Uri.parse("content://share.test/$name")
+      register(uri, bytes(3))
+      ShareInbox.capture(context, shareIntent(uri))
+      ShareInbox.awaitIdle()
+    }
+    capture("held")
+    val held = ShareInbox.peek()!!
+    (1..5).forEach { capture("later$it") }
+
+    assertTrue(File(held.files.single().path).isFile)
+    assertEquals(held.token, ShareInbox.peek()!!.token)
+    val next = ShareInbox.peek(listOf(held.token))!!
+    assertEquals(1, next.droppedShares)
+
+    val tokens = mutableListOf<String>()
+    while (true) tokens.add((ShareInbox.peek(tokens) ?: break).token)
+    assertEquals(5, tokens.size)
+    tokens.forEach { ShareInbox.acknowledge(context, it) }
+  }
+
+  @Test fun aHeldShareSurvivesARestartHoweverOldItIsAndStaysProtectedFromTheCap() {
+    ShareInbox.resetForTest()
+    File(context.cacheDir, ShareInbox.DIRECTORY).deleteRecursively()
+    fun intent(name: String): Intent {
+      val uri = Uri.parse("content://share.test/$name")
+      register(uri, bytes(3))
+      return shareIntent(uri)
+    }
+    fun capture(name: String) {
+      ShareInbox.capture(context, intent(name))
+      ShareInbox.awaitIdle()
+    }
+    capture("held")
+    val held = ShareInbox.peek()!!
+    (1..4).forEach { capture("waiting$it") }
+    val directory = File(File(context.cacheDir, ShareInbox.DIRECTORY), held.token)
+
+    ShareInbox.resetForTest() // the process died with the share unacknowledged
+    assertTrue(directory.setLastModified(System.currentTimeMillis() - 48L * 60 * 60 * 1000))
+    // Launched by a sixth share: it is staged only after the others are back.
+    ShareInbox.onLaunch(context, intent("sixth"), fresh = true)
+    ShareInbox.awaitIdle()
+
+    assertTrue(File(held.files.single().path).isFile)
+    assertEquals(held.token, ShareInbox.peek()!!.token)
+    assertEquals(1, ShareInbox.peek(listOf(held.token))!!.droppedShares)
+    val tokens = mutableListOf<String>()
+    while (true) tokens.add((ShareInbox.peek(tokens) ?: break).token)
+    assertEquals(5, tokens.size)
+    tokens.forEach { ShareInbox.acknowledge(context, it) }
+  }
+
   @Test fun peekLeavesTheShareInPlaceAndOnlyAckRemovesIt() {
     ShareInbox.resetForTest()
     val uri = Uri.parse("content://share.test/peek")

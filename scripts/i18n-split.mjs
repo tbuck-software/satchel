@@ -104,6 +104,7 @@ export const LAZY_COMMAND_KEYS = {
   'backend.errors.calendarReminderOutlookLimit': 'src/views/CalendarView.vue',
   'backend.errors.calendarReminderGoogleLimit': 'src/views/CalendarView.vue',
   'backend.errors.notificationSettingsUnavailable': 'src/components/settings/CalendarSettings.vue',
+  'backend.errors.exactAlarmSettingsUnavailable': 'src/components/settings/CalendarSettings.vue',
   'backend.errors.calendarTimeZoneInvalid': 'src/views/CalendarView.vue',
   'backend.errors.googleCalendarWriteAccessMissing': 'src/views/CalendarView.vue',
   'backend.errors.googleEventChangedRemotely': 'src/views/CalendarView.vue',

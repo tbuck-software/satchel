@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // @ts-check
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import config from '../src-tauri/tauri.conf.json' with { type: 'json' };
-import { copyProfileMasterKey, removeBackupMasterKey } from './profile-master-key.mjs';
+import { backupProfile, describeBackup } from './pre-install-backup.mjs';
 import { processListContainsApp } from './install-mac-helpers.mjs';
 import { compareReleaseVersions, PLATFORMS, RELEASE_REPOSITORY, verifyUpdate } from './release-model.mjs';
 
@@ -61,21 +61,8 @@ function refuseDowngrade(version) {
 }
 
 function backup() {
-  const db = join(profile, 'satchel.db');
-  if (!existsSync(db)) return;
-  const backups = join(profile, 'backups');
-  const destination = join(backups, 'pre-install-' + new Date().toISOString().replace(/[:.]/g, '-'));
-  mkdirSync(destination, { recursive: true, mode: 0o700 });
-  const snapshot = join(destination, 'satchel.db');
-  execFileSync('sqlite3', [db, `.backup '${snapshot.replace(/'/g, "''")}'`], { stdio: 'inherit' });
-  copyProfileMasterKey(profile, destination, { backup: true });
-  const previous = readdirSync(backups).filter(value => /^pre-(install|import)-/.test(value))
-    .sort((a, b) => b.replace(/^pre-(install|import)-/, '').localeCompare(a.replace(/^pre-(install|import)-/, '')));
-  for (const old of previous.slice(3)) {
-    removeBackupMasterKey(join(backups, old));
-    rmSync(join(backups, old), { recursive: true, force: true });
-  }
-  console.log('Created a consistent database and keychain backup.');
+  const written = backupProfile(profile);
+  if (written) console.log(describeBackup(written));
 }
 
 try {

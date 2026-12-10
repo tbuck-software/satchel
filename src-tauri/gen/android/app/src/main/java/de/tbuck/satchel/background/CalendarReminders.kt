@@ -160,7 +160,12 @@ object CalendarReminders {
     }
   }
 
-  /** After a reboot or an update: set the alarms again, show the ones missed. */
+  /** False only on 12/12L with the permission off, or where a vendor revokes it. */
+  fun exactAlarms(context: Context): Boolean =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+      context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()
+
+  /** After a reboot, an update or an exact-alarm grant: set the alarms again, show the ones missed. */
   @Synchronized
   fun restore(context: Context) {
     val now = System.currentTimeMillis()
@@ -197,11 +202,9 @@ object CalendarReminders {
   private fun schedule(context: Context, reminder: CalendarReminder) {
     val alarms = context.getSystemService(AlarmManager::class.java)
     val intent = alarmIntent(context, reminder.id, reminder.fireAtMs)
-    // Without the exact-alarm grant (off by default from Android 14) the
-    // system may deliver a few minutes late.
-    val exact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarms.canScheduleExactAlarms()
+    // Without exact alarms the system may deliver a few minutes late.
     try {
-      if (exact) {
+      if (exactAlarms(context)) {
         alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, reminder.fireAtMs, intent)
         return
       }

@@ -67,6 +67,10 @@ fn english() -> UiStrings {
         draft_quit_wait: "Keep Waiting".into(),
         draft_quit_anyway: "Quit Anyway".into(),
         draft_quit_cancel: "Cancel".into(),
+        keychain_restore_title: "Finish restoring your backup".into(),
+        keychain_restore_message:
+            "Satchel needs to read its key from the keychain to finish, so macOS will ask for your password. If you cancel, your current data stays and Satchel asks again at the next start.".into(),
+        keychain_restore_continue: "Continue".into(),
         oauth_invalid_title: "Invalid OAuth callback".into(),
         oauth_invalid_callback: "Satchel could not process the callback.".into(),
         oauth_invalid_state: "Satchel received an invalid state value.".into(),
@@ -142,6 +146,10 @@ fn german() -> UiStrings {
         draft_quit_wait: "Weiter warten".into(),
         draft_quit_anyway: "Trotzdem beenden".into(),
         draft_quit_cancel: "Abbrechen".into(),
+        keychain_restore_title: "Wiederherstellung abschließen".into(),
+        keychain_restore_message:
+            "Satchel muss dafür seinen Schlüssel aus dem Schlüsselbund lesen; macOS fragt dabei nach deinem Passwort. Bei Abbrechen bleiben deine jetzigen Daten, und Satchel fragt beim nächsten Start wieder.".into(),
+        keychain_restore_continue: "Fortfahren".into(),
         oauth_invalid_title: "OAuth-Rückruf ungültig".into(),
         oauth_invalid_callback: "Satchel konnte die Rückleitung nicht verarbeiten.".into(),
         oauth_invalid_state: "Satchel hat einen ungültigen Statuswert erhalten.".into(),

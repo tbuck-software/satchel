@@ -21,13 +21,14 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             true,
             Some("CmdOrCtrl+Q"),
         )?)?;
+        crate::utils::mac_terminate::quit_under_panels(app, &menu, true);
     }
     Ok(menu)
 }
 
-/// `exit` raises `ExitRequested`: drafts are saved and IDLE logs out first.
+/// Drafts are saved and IDLE logs out before the app leaves.
 pub fn on_event(app: &AppHandle, event: MenuEvent) {
     if event.id.as_ref() == QUIT_ID {
-        app.exit(0);
+        crate::utils::mac_terminate::quit_interactively(app);
     }
 }

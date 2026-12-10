@@ -27,6 +27,7 @@ import { KEYBINDING_SPECS, viewLabelKey } from '@/config/keybindingDefaults';
 import { viewKeywords } from '@/config/keybindings';
 import { MAILBOX_SECTIONS } from '@/config/mailboxSections';
 import { useMailboxesStore } from '@/stores/mailboxes';
+import { openFolder } from '@/router/draftsDestination';
 import { openView, showMailList } from '@/router/mailViews';
 import { offersNotSpam } from '@/utils/threadList';
 
@@ -260,11 +261,7 @@ export function useCommands(): { commands: ComputedRef<OmniCommand[]> } {
         context: 'navigation',
         keywords: folder.accountEmail,
         searchOnly: true,
-        run: () => {
-          accounts.setActiveAccount(folder.accountId);
-          showMailList('all', { kind: 'folder', value: folder.path });
-          return router.push({ name: 'inbox' });
-        },
+        run: () => openFolder(router, folder.accountId, folder.path),
       }));
     const topicViews = topics.activeTopics.map((topic): OmniCommand => ({
       id: `view:topic:${topic.id}`,

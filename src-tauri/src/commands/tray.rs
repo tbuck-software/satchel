@@ -209,6 +209,9 @@ pub fn install_tray(app: &AppHandle, pending_thread_ids: Vec<String>) -> Result<
                 if let Some(prefs) = app.try_state::<TrayPreferences>() {
                     prefs.quit_on_close.store(true, Ordering::Relaxed);
                 }
+                #[cfg(target_os = "macos")]
+                crate::utils::mac_terminate::quit_interactively(app);
+                #[cfg(not(target_os = "macos"))]
                 app.exit(0);
             }
             _ => {}
@@ -234,6 +237,8 @@ pub fn install_tray(app: &AppHandle, pending_thread_ids: Vec<String>) -> Result<
 }
 
 pub(crate) fn show_main(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    crate::utils::restore_permission::window_opened(app);
     clear_new_mail(app);
     hide_tray_popover(app);
     if let Some(window) = app.get_webview_window("main") {
@@ -286,7 +291,10 @@ fn native_menu(app: &AppHandle) -> Result<Menu<tauri::Wry>, String> {
         MenuItem::with_id(app, "hide", &strings.tray_hide, true, None::<&str>).map_err(err_str)?;
     let quit_item =
         MenuItem::with_id(app, "quit", &strings.tray_quit, true, None::<&str>).map_err(err_str)?;
-    Menu::with_items(app, &[&show_item, &hide_item, &quit_item]).map_err(err_str)
+    let menu = Menu::with_items(app, &[&show_item, &hide_item, &quit_item]).map_err(err_str)?;
+    #[cfg(target_os = "macos")]
+    crate::utils::mac_terminate::quit_under_panels(app, &menu, false);
+    Ok(menu)
 }
 
 /// Rebuild native menu items after the frontend changes locale. IDs stay

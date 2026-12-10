@@ -2,6 +2,7 @@ import { computed, ref } from 'vue';
 import { defineStore } from 'pinia';
 import { t } from '@/i18n/runtime';
 import { backendCommandsAvailable, backendFocusDraftEditor } from '@/services/backend';
+import { setMailtoOpener } from '@/utils/mailtoOpener';
 import type { BackendOutgoingAttachment } from '@/types/composer';
 
 export type ComposerMode = 'new' | 'reply' | 'reply-all' | 'forward' | 'resend';
@@ -19,13 +20,27 @@ export interface ComposerRequest {
   /** Files that arrive with the request, such as a share from another app. */
   attachments?: BackendOutgoingAttachment[];
   /**
-   * `body` is text the user wrote outside the composer, such as a notification
-   * reply, and exists nowhere else until it is saved. The host asks and saves
-   * it before a replacement, even while the form reports it untouched.
+   * Content from the platform (native share, notification reply) that may exist
+   * nowhere else until a draft is saved.
+   * Every close path asks `holdsOnlyCopy`, even while the form reports it untouched.
    */
-  unsavedBody?: boolean;
+  unsavedContent?: boolean;
+  /**
+   * The native item behind the request (share token, notification response id).
+   * It is acknowledged only once stored (`@/mobile/nativeReceipts`); delivered
+   * again, it changes nothing.
+   */
+  sourceId?: string;
   /** Reply to this message of the thread, not to the latest external sender. */
   replyToMessageId?: string | null;
+}
+
+/** Whether dropping `request` would lose content that nothing else holds. */
+export function holdsOnlyCopy(request: ComposerRequest | null): boolean {
+  if (!request?.unsavedContent) return false;
+  const { to, cc, bcc, subject, body, attachments } = request;
+  return [to, cc, bcc, attachments].some((list) => Boolean(list?.length))
+    || Boolean(subject?.trim() || body?.trim());
 }
 
 /** The message key of the heading a composer opened in `mode` carries. */
@@ -54,6 +69,12 @@ export type ComposerReplaceGuard = (next: ComposerRequest) => Promise<ComposerRe
  */
 export type ComposerOpenOutcome = 'opened' | 'focused' | 'kept' | 'unsaved' | 'interrupted';
 
+/** What the composer tells, and asks, whoever acknowledges native content. */
+export interface SourceReceipts {
+  markStored(sourceId: string): void;
+  isStored(sourceId: string): boolean;
+}
+
 /**
  * How long a request waits for the host's guard before a body that exists
  * nowhere else. App.vue loads the host as a chunk once the first request is
@@ -75,10 +96,23 @@ export const useComposerStore = defineStore('composer', () => {
   const isOpen = computed(() => request.value !== null);
 
   let replaceGuard: ComposerReplaceGuard | null = null;
+  /** Counts requests that found no host; App.vue passes it on, so a failed load is tried again. */
+  const hostAsked = ref(0);
   /** Requests waiting for a host to register its guard, or for the composer to close. */
   const hostWaiters = new Set<() => void>();
   /** Settles once every request so far is decided; `null` while idle. */
   let openTail: Promise<void> | null = null;
+  /** Hears of stored sources; installed by the mobile code that delivers them. */
+  let receipts: SourceReceipts | null = null;
+
+  function trackSources(next: SourceReceipts) {
+    receipts = next;
+  }
+
+  /** A copy or draft holds the source's content, or the user is done with it. */
+  function markStored(sourceId: string | undefined) {
+    if (sourceId) receipts?.markStored(sourceId);
+  }
 
   function setReplaceGuard(guard: ComposerReplaceGuard): () => void {
     replaceGuard = guard;
@@ -133,7 +167,8 @@ export const useComposerStore = defineStore('composer', () => {
       body: next.body ?? '',
       bodyHtml: next.bodyHtml ?? null,
       ...(next.attachments?.length ? { attachments: [...next.attachments] } : {}),
-      ...(next.unsavedBody ? { unsavedBody: true } : {}),
+      ...(next.unsavedContent ? { unsavedContent: true } : {}),
+      ...(next.sourceId ? { sourceId: next.sourceId } : {}),
       ...(next.replyToMessageId ? { replyToMessageId: next.replyToMessageId } : {}),
     };
     // One request at a time, in arrival order. A second one waits for the
@@ -148,7 +183,20 @@ export const useComposerStore = defineStore('composer', () => {
     return turn;
   }
 
+  /** Asks a host that failed to load to try again. */
+  function retryHost() {
+    if (request.value && !replaceGuard) hostAsked.value += 1;
+  }
+
   async function openNow(normalized: ComposerRequest): Promise<ComposerOpenOutcome> {
+    // The same native item again: no second composer and no "replace?" for it.
+    const { sourceId } = normalized;
+    if (sourceId && request.value?.sourceId === sourceId) {
+      // A host chunk that failed to load is tried again.
+      retryHost();
+      return 'opened';
+    }
+    if (sourceId && receipts?.isStored(sourceId)) return 'opened';
     // One window per draft: a draft open in a popout is brought forward there.
     if (normalized.draftId && backendCommandsAvailable()) {
       try {
@@ -160,9 +208,10 @@ export const useComposerStore = defineStore('composer', () => {
     // The host mounts, and registers its guard, only after the first request
     // opened. Text that exists nowhere else waits for it instead of being
     // replaced unasked; if no host comes, it stays and nobody answered.
-    if (request.value?.unsavedBody && !replaceGuard) {
+    if (holdsOnlyCopy(request.value) && !replaceGuard) {
+      hostAsked.value += 1;
       await waitForHost();
-      if (request.value?.unsavedBody && !replaceGuard) return 'interrupted';
+      if (holdsOnlyCopy(request.value) && !replaceGuard) return 'interrupted';
     }
     if (request.value && replaceGuard) {
       const replaced = await replaceGuard(normalized);
@@ -187,13 +236,11 @@ export const useComposerStore = defineStore('composer', () => {
     return open({ mode: 'new' });
   }
 
-  function openEmail(to: string[], options: { subject?: string; body?: string } = {}) {
-    return open({
-      mode: 'new',
-      to,
-      subject: options.subject,
-      body: options.body,
-    });
+  function openEmail(
+    to: string[],
+    options: { subject?: string; body?: string } = {},
+  ) {
+    return open({ mode: 'new', to, ...options });
   }
 
   function openDraft(draftId: string) {
@@ -218,17 +265,32 @@ export const useComposerStore = defineStore('composer', () => {
   }
 
   function close() {
+    // A composer holding only copies closes only after a save, send or discard.
+    markStored(request.value?.sourceId);
     request.value = null;
     wakeHostWaiters();
   }
 
+  /** Close while the host is still loading; refused where that would lose content. */
+  function cancelPending(): boolean {
+    if (holdsOnlyCopy(request.value)) return false;
+    close();
+    return true;
+  }
+
+  setMailtoOpener(openEmail);
+
   return {
     request,
     instance,
+    hostAsked,
     title,
     isOpen,
     open,
     openWithOutcome,
+    markStored,
+    trackSources,
+    retryHost,
     openNew,
     openEmail,
     openDraft,
@@ -238,6 +300,7 @@ export const useComposerStore = defineStore('composer', () => {
     setTitle,
     adoptDraftMode,
     close,
+    cancelPending,
     setReplaceGuard,
   };
 });

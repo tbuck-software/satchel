@@ -60,8 +60,8 @@ Download a macOS DMG, Windows installer, or Linux AppImage from
 macOS builds are signed and notarized. Windows installers currently have no
 Authenticode signature and may show an unknown-publisher warning.
 
-On macOS, the standalone installer also backs up your existing database and
-credential key before updating. It needs Node 22 or later, with no checkout or
+On macOS, the standalone installer also backs up your existing database before
+updating. It needs Node 22 or later, with no checkout or
 GitHub login:
 
 ```sh

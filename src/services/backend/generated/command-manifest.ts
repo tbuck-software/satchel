@@ -2053,6 +2053,27 @@ export default {
                 }
             }
         },
+        "missing_recovery_attachments": {
+            "kind": "object",
+            "fields": {
+                "files": {
+                    "required": true,
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "ref",
+                            "name": "app::commands::composer_recovery::RecoveryFile"
+                        }
+                    }
+                },
+                "key": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "mobile_notification_response_handled": {
             "kind": "object",
             "fields": {
@@ -2172,6 +2193,10 @@ export default {
                     }
                 }
             }
+        },
+        "open_exact_alarm_settings": {
+            "kind": "object",
+            "fields": {}
         },
         "open_external_url": {
             "kind": "object",
@@ -2373,6 +2398,23 @@ export default {
                 }
             }
         },
+        "read_recovery_attachment": {
+            "kind": "object",
+            "fields": {
+                "id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "key": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "record_frontend_diagnostic": {
             "kind": "object",
             "fields": {
@@ -2420,6 +2462,17 @@ export default {
             "kind": "object",
             "fields": {
                 "draftId": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
+        "release_recovery_attachments": {
+            "kind": "object",
+            "fields": {
+                "key": {
                     "required": true,
                     "shape": {
                         "kind": "value"
@@ -3358,6 +3411,29 @@ export default {
                 }
             }
         },
+        "stage_recovery_attachment": {
+            "kind": "object",
+            "fields": {
+                "contentBase64": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "key": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
         "start_inline_image_backfill": {
             "kind": "object",
             "fields": {}
@@ -3388,6 +3464,20 @@ export default {
         "stop_inline_image_backfill": {
             "kind": "object",
             "fields": {}
+        },
+        "sweep_recovery_attachments": {
+            "kind": "object",
+            "fields": {
+                "keys": {
+                    "required": true,
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                }
+            }
         },
         "sync_api_server_rules": {
             "kind": "object",
@@ -3497,7 +3587,17 @@ export default {
         },
         "take_pending_share": {
             "kind": "object",
-            "fields": {}
+            "fields": {
+                "skip": {
+                    "required": true,
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                }
+            }
         },
         "test_imap_account_connection": {
             "kind": "object",
@@ -3705,6 +3805,10 @@ export default {
                     }
                 }
             }
+        },
+        "unlock_credential_key": {
+            "kind": "object",
+            "fields": {}
         },
         "unlock_pgp_keys": {
             "kind": "object",
@@ -4613,6 +4717,23 @@ export default {
                     }
                 },
                 "thread_id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
+        "app::commands::composer_recovery::RecoveryFile": {
+            "kind": "object",
+            "fields": {
+                "id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "size": {
                     "required": true,
                     "shape": {
                         "kind": "value"
@@ -7231,6 +7352,24 @@ export default {
                     }
                 },
                 "follow_system_locale": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "keychain_restore_continue": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "keychain_restore_message": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "keychain_restore_title": {
                     "required": false,
                     "shape": {
                         "kind": "value"

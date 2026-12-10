@@ -258,13 +258,16 @@ test('the desktop signature menu returns to the signature switch', async ({ page
   await dismiss(page, signatures, toggle);
 });
 
-test('the sync progress sheet returns to the status line on its first open', async ({ page }) => {
+test('the sync progress sheet takes focus and returns it on every opening', async ({ page }) => {
   await page.goto('/?mockImportPhase=folder&mockOutbox=0');
   const status = page.locator('aside .sync-progress').getByRole('button');
-  await status.click();
   const details = dialog(page, 'Mail sync');
-  await expect(details).toBeVisible();
-  await dismiss(page, details, status);
+  // The sheet stays mounted after the first time.
+  for (let opening = 0; opening < 2; opening += 1) {
+    await status.click();
+    await expect(details.getByRole('button', { name: 'Close', exact: true })).toBeFocused();
+    await dismiss(page, details, status);
+  }
 });
 
 /** Holds a lazy chunk back until the returned function is called. */
@@ -286,13 +289,118 @@ test('a palette cancelled before its chunk arrived does not claim the next one',
   const palette = dialog(page, 'Search and commands');
   await button.click();
   await page.keyboard.press('Escape');
+  await expect(button).toBeFocused();
+  await row(page).focus();
   await page.keyboard.press('ControlOrMeta+k');
   await expect(palette).toHaveCount(0);
   arrive();
   await expect(palette).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(palette).toHaveCount(0);
-  await expect(button).not.toBeFocused();
+  await expect(row(page)).toBeFocused();
+});
+
+for (const [name, file, open, title] of [
+  ['palette', 'OmniSearch.vue', 'ControlOrMeta+k', 'Search and commands'],
+  ['shortcut list', 'ShortcutHelper.vue', 'Shift+?', 'Keyboard shortcuts'],
+  // No shortcut: the sidebar button.
+  ['settings dialog', 'SettingsModal.vue', '', 'Settings'],
+] as const) {
+  test(`one Back closes a ${name} asked for before its chunk was there`, async ({ page }) => {
+    const arrive = await holdChunk(page, file);
+    await page.goto('/');
+    await expect(row(page)).toBeVisible();
+    const level = () => page.evaluate(() => (history.state as { satchelLevel?: number } | null)?.satchelLevel ?? 0);
+    if (open) await page.keyboard.press(open);
+    else await page.locator('aside').getByRole('button', { name: 'Settings', exact: true }).click();
+    await expect.poll(level).toBeGreaterThan(0);
+    expect(await level()).toBe(1);
+    arrive();
+    const surface = dialog(page, title);
+    await expect(surface).toBeVisible();
+    expect(await level()).toBe(1);
+    await page.goBack();
+    await expect(surface).toHaveCount(0);
+  });
+}
+
+test('Escape while a menu is loading cancels it', async ({ page }) => {
+  const arrive = await holdChunk(page, 'SidebarAccountMenu.vue');
+  await page.goto('/?mockVisibility=1');
+  const account = page.getByRole('navigation', { name: 'Accounts', exact: true }).getByRole('button', { name: /^Personal/ });
+  const accountMenu = menu(page, 'Personal');
+  await account.click({ button: 'right' });
+  await page.keyboard.press('Escape');
+  const loaded = page.waitForResponse((response) => response.url().includes('/SidebarAccountMenu.vue'));
+  arrive();
+  await loaded;
+  await page.waitForTimeout(300);
+  await expect(accountMenu).toHaveCount(0);
+  await expect(account).toBeFocused();
+  await account.click({ button: 'right' });
+  await dismiss(page, accountMenu, account);
+});
+
+test('a menu still loading is withdrawn by navigating elsewhere', async ({ page }) => {
+  const arrive = await holdChunk(page, 'SidebarAccountMenu.vue');
+  await page.goto('/?mockVisibility=1');
+  const account = page.getByRole('navigation', { name: 'Accounts', exact: true }).getByRole('button', { name: /^Personal/ });
+  await account.click({ button: 'right' });
+  await page.locator('aside').getByRole('button', { name: /^Outbox/ }).click();
+  await expect(page).toHaveURL(/\/outbox/);
+  const loaded = page.waitForResponse((response) => response.url().includes('/SidebarAccountMenu.vue'));
+  arrive();
+  await loaded;
+  await page.waitForTimeout(300);
+  await expect(menu(page, 'Personal')).toHaveCount(0);
+  await expect(account).not.toBeFocused();
+});
+
+test('a thread row menu still loading is withdrawn by a press elsewhere', async ({ page }) => {
+  const arrive = await holdChunk(page, 'ContextMenu.vue');
+  await page.goto('/');
+  await row(page).click({ button: 'right' });
+  // The list, and with it the row that asked, stays on screen.
+  const other = page.getByRole('option').filter({ hasNotText: SUBJECT }).first();
+  await other.click();
+  await expect(other).toHaveAttribute('aria-current', 'true');
+  const loaded = page.waitForResponse((response) => response.url().includes('/ContextMenu.vue'));
+  arrive();
+  await loaded;
+  await page.waitForTimeout(300);
+  await expect(page.getByRole('menu')).toHaveCount(0);
+});
+
+test('cancelling a loading list filter menu leaves focus where the user tabbed to', async ({ page }) => {
+  const arrive = await holdChunk(page, 'ListFilterMenuPanel.vue');
+  await page.goto('/');
+  await expect(row(page)).toBeVisible();
+  const filter = page.getByRole('button', { name: 'Filter and view', exact: true });
+  await filter.click();
+  const elsewhere = page.locator('aside').getByRole('button', { name: /^Search & commands/ });
+  await elsewhere.focus();
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(elsewhere).toBeFocused();
+  arrive();
+  await expect(menu(page, 'Filter and view')).toHaveCount(0);
+});
+
+test('Escape in the message file window cancels a confirmation that is still loading', async ({ page }) => {
+  const arrive = await holdChunk(page, 'ExternalLinkDialog.vue');
+  await page.goto(`/viewer.html?p=${Buffer.from('/tmp/statement.eml').toString('base64url')}`);
+  const link = page.locator('.satchel-email-hotspot').first();
+  const confirm = page.getByRole('alertdialog');
+  await link.click();
+  await page.keyboard.press('Escape');
+  const loaded = page.waitForResponse((response) => response.url().includes('/ExternalLinkDialog.vue'));
+  arrive();
+  await loaded;
+  await page.waitForTimeout(300);
+  await expect(confirm).toHaveCount(0);
+  await expect(link).toBeFocused();
+  await link.click();
+  await expect(confirm).toBeVisible();
 });
 
 test('closing a whole menu stack returns to the menu button', async ({ page }) => {
@@ -403,6 +511,28 @@ for (const mode of ['dialog', 'touch sheet'] as const) {
   });
 }
 
+test('the touch link sheet slides up on every opening, the first one included, and down on closing', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => {
+    const matchMedia = window.matchMedia.bind(window);
+    window.matchMedia = (query) => matchMedia(query === '(hover: hover)' ? 'not all' : query);
+  });
+  const slides = await countSlides(page);
+  const link = (await renderLinks(page, `<p>Hello.</p>${RISKY}`)).first();
+  const confirm = page.getByRole('alertdialog');
+  for (const opening of ['first', 'second']) {
+    await link.click();
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.slides), { message: `${opening} opening` }).toBe('1');
+    await slides();
+    await confirm.getByRole('button', { name: 'Cancel', exact: true }).click();
+    // Focus is back while the sheet is still on its way down.
+    await expect(link).toBeFocused();
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.slides), { message: `${opening} closing` }).toBe('1');
+    await expect(confirm).toHaveCount(0);
+    await slides();
+  }
+});
+
 test('a wrapped link returns to its named hotspot from the second line', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const label = 'https://bank.example.com/' + 'a-rather-long-segment/'.repeat(4);
@@ -448,6 +578,22 @@ test('the message file window returns to its link when the confirmation loads la
   await expect(link).toBeFocused();
 });
 
+/** Counts the sheet slides that ran to their end; read and reset with the returned function. */
+async function countSlides(page: Page) {
+  await page.addInitScript(() => {
+    document.addEventListener('transitionend', (event) => {
+      if ((event.target as Element).matches('.sheet-panel') && event.propertyName === 'transform') {
+        document.documentElement.dataset.slides = String(Number(document.documentElement.dataset.slides ?? 0) + 1);
+      }
+    }, true);
+  });
+  return () => page.evaluate(() => {
+    const count = Number(document.documentElement.dataset.slides ?? 0);
+    delete document.documentElement.dataset.slides;
+    return count;
+  });
+}
+
 test.describe('on a phone shell', () => {
   // The mock reads the platform from the user agent; the image guard is a phone's.
   test.use({ viewport: { width: 390, height: 844 }, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148' });
@@ -467,12 +613,81 @@ test.describe('on a phone shell', () => {
     });
     const choices = page.getByRole('button', { name: 'Always load images', exact: true }).first();
     await expect(choices).toBeVisible();
-    await choices.click();
+    // By keyboard: the topic scrolls to its end again after loading, which can move the button
+    // between aiming a click and sending it.
+    await choices.focus();
+    await page.keyboard.press('Enter');
     await page.waitForTimeout(100);
     arrive();
     const sheet = dialog(page, 'Always load images');
     await expect(sheet).toBeVisible();
     await dismiss(page, sheet, choices);
+  });
+
+  test('Escape while the mailbox switcher is loading cancels it', async ({ page }) => {
+    const arrive = await holdChunk(page, 'MailboxSwitcherSheet.vue');
+    await page.goto('/');
+    await expect(row(page)).toBeVisible();
+    const mailbox = page.locator('.list-pane').getByRole('button', { name: /switch mailbox/i });
+    const switcher = dialog(page, 'Mailboxes');
+    // Twice: the sheet stays mounted once asked for, and the second request needs cancelling too.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await mailbox.click();
+      await page.keyboard.press('Escape');
+      await expect(mailbox).toBeFocused();
+    }
+    const loaded = page.waitForResponse((response) => response.url().includes('/MailboxSwitcherSheet.vue'));
+    arrive();
+    await loaded;
+    await page.waitForTimeout(300);
+    await expect(switcher).toHaveCount(0);
+    await expect(mailbox).toBeFocused();
+    await mailbox.click();
+    await dismiss(page, switcher, mailbox);
+  });
+
+  // Its parent used to unmount the closed sheet, so there was nothing left to slide.
+  test('the failure sheet slides down on closing and can be opened again meanwhile', async ({ page }) => {
+    const slides = await countSlides(page);
+    await page.goto('/');
+    const chip = page.getByRole('button', { name: '2 to review', exact: true }).filter({ visible: true });
+    const failures = dialog(page, 'Needs attention');
+    const slid = (message: string) => expect.poll(() => page.evaluate(() => document.documentElement.dataset.slides), { message }).toBe('1');
+    await chip.click();
+    await slid('opening');
+    await slides();
+    await page.keyboard.press('Escape');
+    await slid('closing');
+    await expect(failures).toHaveCount(0);
+
+    await chip.click();
+    await expect(failures).toBeVisible();
+    await page.keyboard.press('Escape');
+    await chip.click();
+    await expect(failures).toHaveCount(1);
+    await expect(failures.getByRole('button').first()).toBeFocused();
+  });
+
+  test('the failure sheet slides down after the status that opened it cleared', async ({ page }) => {
+    const slides = await countSlides(page);
+    await page.goto('/');
+    const chip = page.getByRole('button', { name: '2 to review', exact: true }).filter({ visible: true });
+    const failures = dialog(page, 'Needs attention');
+    await chip.click();
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.slides)).toBe('1');
+    await slides();
+    await page.evaluate(async () => {
+      const outbox = '/src/stores/outbox.ts';
+      const connection = '/src/stores/connection.ts';
+      const { useOutboxStore } = await import(outbox);
+      const { useConnectionStore } = await import(connection);
+      useOutboxStore().items = [];
+      Object.assign(useConnectionStore(), { failedSends: 0, failedRemoteMutations: 0 });
+    });
+    await expect(chip).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.slides)).toBe('1');
+    await expect(failures).toHaveCount(0);
   });
 
   test('closing the folder picker returns to All folders in the mailbox sheet', async ({ page }) => {
@@ -495,8 +710,6 @@ test.describe('on a phone shell', () => {
     const mailbox = page.locator('.list-pane').getByRole('button', { name: /switch mailbox/i });
     const switcher = dialog(page, 'Mailboxes');
     await mailbox.click();
-    // Escape before the sheet's chunk lands finds nothing to dismiss.
-    await expect(switcher).toBeVisible();
     await dismiss(page, switcher, mailbox);
     await chip.click();
     const failures = dialog(page, 'Needs attention');
@@ -513,3 +726,99 @@ test.describe('on a phone shell', () => {
     expect(await page.evaluate(() => document.activeElement?.closest('.mailbox-sheet') !== null)).toBe(true);
   });
 });
+
+test('a composer whose chunk failed to load opens on retry', async ({ page }) => {
+  let failed = false;
+  await page.route((url) => url.pathname.endsWith('/ComposerHost.vue'), async (route) => {
+    if (failed) return route.continue();
+    failed = true;
+    return route.abort();
+  });
+  await openThread(page);
+  await page.keyboard.press('r');
+  const notice = page.locator('.toast', { hasText: "Couldn't load this window." });
+  await expect(notice).toBeVisible();
+  // One notice for one failure.
+  await expect(page.getByText('Something went wrong.')).toHaveCount(0);
+  await notice.getByRole('button', { name: 'Try again', exact: true }).click();
+  await expect(page.locator('[data-composer-surface] .compose')).toBeVisible();
+  await expect(notice).toHaveCount(0);
+});
+
+for (const [way, recover] of [
+  ['Compose', (page: Page) => page.locator('aside').first().getByRole('button', { name: 'New message' }).click()],
+  ['coming back to the app', (page: Page) => page.evaluate(() => { window.dispatchEvent(new Event('focus')); })],
+] as const) {
+  test(`a share whose failure notice was dismissed comes back with ${way}`, async ({ page }) => {
+    let failed = false;
+    await page.route((url) => url.pathname.endsWith('/ComposerHost.vue'), async (route) => {
+      if (failed) return route.continue();
+      failed = true;
+      return route.abort();
+    });
+    await page.goto('/');
+    await expect(row(page)).toBeVisible();
+    // What a share hands over: acknowledged natively, so only the composer store holds it.
+    await page.evaluate(async () => {
+      const path = '/src/stores/composer.ts';
+      const { useComposerStore } = await import(path);
+      await useComposerStore().open({ mode: 'new', subject: 'Shared subject', body: 'Shared text', unsavedContent: true });
+    });
+    const notice = page.locator('.toast', { hasText: "Couldn't load this window." });
+    await notice.getByRole('button', { name: 'Dismiss message', exact: true }).click();
+    await expect(notice).toHaveCount(0);
+    await recover(page);
+    const composer = page.locator('[data-composer-surface] .compose');
+    await expect(composer.getByRole('textbox', { name: 'Subject', exact: true })).toHaveValue('Shared subject');
+    await expect(composer).toContainText('Shared text');
+  });
+}
+
+for (const [name, file, open, title] of [
+  ['palette', 'OmniSearch.vue', 'ControlOrMeta+k', 'Search and commands'],
+  ['shortcut list', 'ShortcutHelper.vue', 'Shift+?', 'Keyboard shortcuts'],
+  ['settings dialog', 'SettingsModal.vue', '', 'Settings'],
+] as const) {
+  test(`a ${name} that failed to load leaves nothing open behind`, async ({ page }) => {
+    let failed = false;
+    await page.route((url) => url.pathname.endsWith(`/${file}`), async (route) => {
+      if (failed) return route.continue();
+      failed = true;
+      return route.abort();
+    });
+    await page.goto('/');
+    await expect(row(page)).toBeVisible();
+    if (open) await page.keyboard.press(open);
+    else await page.locator('aside').getByRole('button', { name: 'Settings', exact: true }).click();
+    const notice = page.locator('.toast', { hasText: "Couldn't load this window." });
+    await expect(notice).toBeVisible();
+    // An open flag without a dialog would hold the back stack and swallow the mail keys.
+    expect(await page.evaluate(async () => {
+      const path = '/src/stores/ui.ts';
+      const { useUiStore } = await import(path);
+      const ui = useUiStore();
+      return [ui.overlayDepth, ui.modalOpen, ui.inputMode];
+    })).toEqual([0, false, 'normal']);
+    await notice.getByRole('button', { name: 'Try again', exact: true }).click();
+    await expect(dialog(page, title)).toBeVisible();
+    await expect(notice).toHaveCount(0);
+  });
+}
+
+for (const [way, move] of [
+  ['a navigation', (page: Page) => page.locator('aside').getByRole('button', { name: /^Outbox/ }).click()],
+  ['a press elsewhere', (page: Page) => page.getByRole('option').filter({ hasNotText: SUBJECT }).first().click()],
+] as const) {
+  test(`a folder browser still loading is withdrawn by ${way}`, async ({ page }) => {
+    const arrive = await holdChunk(page, 'FolderBrowserPanel.vue');
+    await page.goto('/');
+    await expect(row(page)).toBeVisible();
+    await page.locator('aside [data-folders-trigger]').click();
+    await move(page);
+    const loaded = page.waitForResponse((response) => response.url().includes('/FolderBrowserPanel.vue'));
+    arrive();
+    await loaded;
+    await page.waitForTimeout(300);
+    await expect(page.locator('.panel')).toHaveCount(0);
+  });
+}

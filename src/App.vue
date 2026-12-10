@@ -37,10 +37,10 @@ const composer = useComposerStore();
 const toast = useToast();
 const toastMounted = ref(false);
 watch(() => toast.state.toasts.length, (count) => { if (count > 0) toastMounted.value = true; }, { immediate: true });
-const { state: confirmState } = useConfirm();
-const { state: promptState } = usePrompt();
-const { state: senderSweepState } = useSenderSweep();
-const { state: taskEditorState } = useTaskEditor();
+const { state: confirmState, answer: answerConfirm } = useConfirm();
+const { state: promptState, answer: answerPrompt } = usePrompt();
+const { state: senderSweepState, close: closeSenderSweep } = useSenderSweep();
+const { state: taskEditorState, close: closeTaskEditor } = useTaskEditor();
 const standaloneCompose = computed(() =>
   route.name === 'compose' && route.query.standalone === '1',
 );
@@ -62,7 +62,11 @@ watch(() => ui.mailboxSwitcherOpen, (open) => { if (open) mailboxSwitcherMounted
 // the async boundary and the outer v-if is intentional: an async component is
 // fetched as soon as Vue mounts it, even when its own template renders nothing.
 const loadComposerHost = () => import('@/components/mail/ComposerHost.vue');
-const ComposerHost = defineAsyncSurface(loadComposerHost);
+const ComposerHost = defineAsyncSurface(loadComposerHost, {
+  // A new request retries a failed load.
+  request: 'data-request',
+  dismiss: () => composer.cancelPending(),
+});
 const ToastStack = defineAsyncComponent(() => import('@/components/ui/ToastStack.vue'));
 const UndoFab = defineAsyncComponent(() => import('@/components/ui/UndoFab.vue'));
 // The phone's buttons on a blocked-images notice; the viewer has no provider.
@@ -70,27 +74,59 @@ provide(
   IMAGE_GUARD_PHONE_ACTIONS,
   defineAsyncComponent(() => import('@/components/mail/ImageGuardPhoneActions.vue')),
 );
-const OmniSearch = defineAsyncSurface(loadOmniSearch);
+const OmniSearch = defineAsyncSurface(loadOmniSearch, {
+  dismiss: () => ui.closeOmni(),
+  store: 'omni',
+  counted: false,
+});
 // Phone-only, and shown only while the backend reports trouble: neither is
 // needed to draw the first desktop frame.
 const ComposeFab = defineAsyncComponent(() => import('@/components/layout/ComposeFab.vue'));
 const MobileTabBar = defineAsyncComponent(() => import('@/components/layout/MobileTabBar.vue'));
-const MailboxSwitcherSheet = defineAsyncSurface(() => import('@/components/layout/MailboxSwitcherSheet.vue'));
+const MailboxSwitcherSheet = defineAsyncSurface(
+  () => import('@/components/layout/MailboxSwitcherSheet.vue'),
+  { dismiss: () => ui.closeMailboxSwitcher(), store: 'mailboxSwitcher' },
+);
 const ConnectionBanner = defineAsyncComponent(() => import('@/components/layout/ConnectionBanner.vue'));
-const ShortcutHelper = defineAsyncSurface(() => import('@/components/navigation/ShortcutHelper.vue'));
-const FilePickerOverlay = defineAsyncSurface(() => import('@/components/mail/FilePickerOverlay.vue'));
-const OnboardingFlow = defineAsyncSurface(() => import('@/components/onboarding/OnboardingFlow.vue'));
-const SettingsModal = defineAsyncSurface(() => import('@/components/settings/SettingsModal.vue'));
+const ShortcutHelper = defineAsyncSurface(
+  () => import('@/components/navigation/ShortcutHelper.vue'),
+  { dismiss: () => ui.toggleShortcuts(), store: 'shortcuts', counted: false },
+);
+const FilePickerOverlay = defineAsyncSurface(
+  () => import('@/components/mail/FilePickerOverlay.vue'),
+  { dismiss: () => topicsStore.closePicker() },
+);
+// No `dismiss`: it can mount at startup, and the store already knows how to leave account setup.
+const OnboardingFlow = defineAsyncSurface(
+  () => import('@/components/onboarding/OnboardingFlow.vue'),
+  { store: 'accountSetup' },
+);
+const SettingsModal = defineAsyncSurface(
+  () => import('@/components/settings/SettingsModal.vue'),
+  { dismiss: () => ui.closeSettings(), store: 'settings', counted: false },
+);
 // The shared yes/no and one-line dialogs: their state lives in `useConfirm` /
 // `usePrompt`, so the frame (ModalShell, focus trap) loads with the first question.
-const ConfirmDialog = defineAsyncSurface(() => import('@/components/ui/ConfirmDialog.vue'));
-const PromptDialog = defineAsyncSurface(() => import('@/components/ui/PromptDialog.vue'));
-const SenderSweepDialog = defineAsyncSurface(() => import('@/components/mail/SenderSweepDialog.vue'));
+const ConfirmDialog = defineAsyncSurface(
+  () => import('@/components/ui/ConfirmDialog.vue'),
+  { dismiss: () => answerConfirm(false) },
+);
+const PromptDialog = defineAsyncSurface(
+  () => import('@/components/ui/PromptDialog.vue'),
+  { dismiss: () => answerPrompt(null) },
+);
+const SenderSweepDialog = defineAsyncSurface(
+  () => import('@/components/mail/SenderSweepDialog.vue'),
+  { dismiss: closeSenderSweep },
+);
 // The editor brings the tasks store with it; neither is parsed before a task is opened.
-const TaskEditorDialog = defineAsyncSurface(() => import('@/components/tasks/TaskEditorDialog.vue'));
+const TaskEditorDialog = defineAsyncSurface(
+  () => import('@/components/tasks/TaskEditorDialog.vue'),
+  { dismiss: closeTaskEditor },
+);
 
 watch(() => route.fullPath, () => {
-  if (ui.mailboxSwitcherOpen) {
+  if (ui.mailboxSwitcherOpen && !window.history.state?.keepSwitcher) {
     ui.closeMailboxSwitcher();
   }
 });
@@ -145,7 +181,7 @@ if (standaloneCompose.value) {
       <MobileTabBar v-if="tabBarVisible" />
     </div>
 
-    <ComposerHost v-if="composer.isOpen" />
+    <ComposerHost v-if="composer.isOpen" :data-request="composer.instance + composer.hostAsked" />
 
     <!-- Writing is an action, not a place: a button above the tab bar, not a tab. -->
     <ComposeFab
@@ -153,7 +189,7 @@ if (standaloneCompose.value) {
     />
 
     <!-- Phone: lists, folders and accounts, opened from the mail list header. -->
-    <MailboxSwitcherSheet v-if="ui.isMobile && mailboxSwitcherMounted" />
+    <MailboxSwitcherSheet v-if="ui.isMobile && mailboxSwitcherMounted" :open="ui.mailboxSwitcherOpen" />
 
     <OmniSearch v-if="ui.omniOpen" />
     <ShortcutHelper v-if="ui.shortcutsOpen" />

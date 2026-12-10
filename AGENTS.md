@@ -392,6 +392,10 @@ Thread-Liste 320–760 px). Grenzen im UI-Store, nicht in Komponenten ändern.
   portable Exporte schreiben `pgp-master-key-v1`. Der Schlüssel geht mit einer
   Nutzer-Passphrase umschlossen mit (Argon2id, `wrapped:v1:`); wer ihn blank
   exportieren will, muss pro Sicherung ausdrücklich zustimmen.
+- Ausnahme sind die Sicherungen der Installer (`scripts/pre-install-backup.mjs`):
+  Sie tragen bewusst **keinen** Schlüssel, weil sie nur in dasselbe Profil
+  zurückgehen, dessen Schlüsselbund-Eintrag ein Update nicht anfasst. Skripte
+  lesen, schreiben und löschen keinen Schlüsselbund-Eintrag.
 - Sicherung und Wiederherstellung sind App-Einstellungen (Backup & Export →
   `commands/backup.rs`: `create_backup`, `list_backups`, `restore_backup`,
   `credentials_status`). Restore ersetzt die laufende DB **nicht** sofort:
@@ -413,6 +417,16 @@ Thread-Liste 320–760 px). Grenzen im UI-Store, nicht in Komponenten ändern.
   OAuth-Sitzungen): Lässt sie sich nicht umschlüsseln, wird nichts gestagt. Kein
   Pfad überschreibt einen Schlüsselbund-Eintrag, ohne den alten als
   `…:previous-<Fingerprint>` aufzuheben (`crypto::replace_profile_key`).
+
+- Jeder Schlüsselbund-Zugriff (Lesen, Schreiben, Löschen) läuft durch
+  `utils::keychain_gate`: einer nach dem anderen, still, bis die App die Rückfrage
+  von macOS erklärt hat; die Zustimmung gilt einmal für die Anfrage, die zuletzt
+  fragen wollte (Eintrag und Lesen/Schreiben/Löschen), nach „Ablehnen" erst
+  wieder auf Wunsch. Manueller Abnahmetest:
+  `docs/RELEASE.md`.
+  Den gemeinsamen Alt-Eintrag liest der Loader nur, wenn die DB etwas
+  Versiegeltes enthält, das der eigene Schlüssel nicht öffnet — er kann einer
+  anderen Installation gehören.
 
 ## Architekturentscheidungen
 

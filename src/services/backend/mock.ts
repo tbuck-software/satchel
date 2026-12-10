@@ -11,6 +11,7 @@ import {
   type MockRecurrence,
 } from './mockCalendarSeries';
 import { createPersistedSlot, persistence } from '@/persistence';
+import { base64ByteLength } from '@/utils/composerDraftState';
 import type { BackendAccountQuota, BackendAccountVisibilityPolicy } from './accounts';
 import type { BackendTask, BackendTaskList } from './tasks';
 import type { BackendFeedPreview, BackendSource, BackendWebhook, BackendWebhookDelivery } from './sources';
@@ -121,6 +122,17 @@ const sentCopySlot = createPersistedSlot<Record<string, 'auto' | 'append' | 'ski
   encode: value => JSON.stringify(value),
 });
 const sentCopyModes = persistence.read(sentCopySlot);
+/** The recovery files the backend keeps on disk, so a reload finds them. */
+const recoveryFilesSlot = createPersistedSlot<Record<string, Record<string, string>>>('satchel.mock.recoveryFiles', {
+  fallback: () => ({}),
+  decode: raw => JSON.parse(raw),
+  encode: value => JSON.stringify(value),
+});
+function updateRecoveryFiles(update: (files: Record<string, Record<string, string>>) => void) {
+  const files = persistence.read(recoveryFilesSlot);
+  update(files);
+  if (!persistence.write(recoveryFilesSlot, files)) throw new Error('recovery file not stored');
+}
 function defaultVisibilityPolicy(): BackendAccountVisibilityPolicy {
   return { mode: 'always', weekdays: [1, 2, 3, 4, 5], from: null, to: null, override_date: null, override_visible: null };
 }
@@ -542,6 +554,13 @@ if (typeof window !== 'undefined') {
 
 const drafts: BackendDraft[] = mockDrafts.map((draft) => ({ ...draft, revision: draft.revision ?? 0 }));
 const queuedDrafts = new Map<string, BackendDraft>();
+// `?mockPop3` adds an account without server folders, with a draft saved on this device.
+if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('mockPop3')) {
+  accounts.push({ ...accounts[0]!, id: 'acc-pop3', displayName: 'Old mail', email: 'tom@pop.example', provider: 'pop3' });
+  drafts.push({ id: 'dr-pop3', account_id: 'acc-pop3', to: ['anna@example.net'], cc: [], bcc: [],
+    subject: 'Allotment rota for May', body: 'I can take the first two weekends.', revision: 0,
+    updated_at: new Date(Date.now() - 3_600_000).toISOString() });
+}
 for (const item of outbox.filter((entry) => entry.status === 'scheduled')) {
   const draft = drafts.find((entry) => entry.account_id === item.account_id && entry.subject === item.subject);
   if (draft) queuedDrafts.set(item.id, { ...draft });
@@ -2982,6 +3001,30 @@ const handlers: Record<string, Handler> = {
     return false;
   },
 
+  stage_recovery_attachment: ({ key, id, contentBase64 }) => updateRecoveryFiles((files) => {
+    (files[key as string] ??= {})[id as string] = contentBase64 as string;
+  }),
+  missing_recovery_attachments: ({ key, files }) => {
+    const staged = persistence.read(recoveryFilesSlot)[key as string] ?? {};
+    return (files as { id: string; size: number }[])
+      .filter(({ id, size }) => !(id in staged) || base64ByteLength(staged[id]!) !== size)
+      .map(({ id }) => id);
+  },
+  read_recovery_attachment: ({ key, id }) => {
+    const content = persistence.read(recoveryFilesSlot)[key as string]?.[id as string];
+    if (content === undefined) throw new Error('recovery file not found');
+    return content;
+  },
+  release_recovery_attachments: ({ key }) => updateRecoveryFiles((files) => {
+    delete files[key as string];
+  }),
+  // No grace period: one window, so nothing is staged behind a sweep's back.
+  sweep_recovery_attachments: ({ keys }) => updateRecoveryFiles((files) => {
+    for (const key of Object.keys(files)) {
+      if (!(keys as string[]).includes(key)) delete files[key];
+    }
+  }),
+
   /* --- topics --------------------------------------------------------- */
   list_topics: () => topics.map((topic) => {
     const timeline = topicTimeline[topic.id] ?? [];
@@ -3303,9 +3346,12 @@ const handlers: Record<string, Handler> = {
     plaintext_accounts: 0,
     master_key_present: true,
     master_key_lost: false,
+    keychain_prompt_pending: false,
+    keychain_access_denied: false,
     database_bytes: 0,
     restore_pending: false,
   }),
+  unlock_credential_key: () => null,
 
   /* --- odds and ends the bootstrap asks for --------------------------- */
   run_imap_sync: () => ({
@@ -3563,7 +3609,10 @@ const handlers: Record<string, Handler> = {
   list_plugin_audit_log: () => [],
   list_mailboxes: () => accounts.filter(account => account.kind === 'email').flatMap(account => {
     const rows = threads.filter(thread => thread.accountId === account.id);
-    const folders = [...new Set(rows.flatMap(thread => thread.mailboxNames ?? []))];
+    // POP3 has the one INBOX; its local Drafts folder appears with the first saved draft.
+    const folders = account.provider === 'pop3'
+      ? ['INBOX', ...(drafts.some(draft => draft.account_id === account.id) ? ['Drafts'] : [])]
+      : [...new Set(rows.flatMap(thread => thread.mailboxNames ?? []))];
     return folders.map(name => {
       const type = /^inbox$/i.test(name) ? 'inbox' : /^sent$/i.test(name) ? 'sent'
         : /^drafts?$/i.test(name) ? 'drafts' : /^trash$/i.test(name) ? 'trash'
@@ -3618,8 +3667,9 @@ const handlers: Record<string, Handler> = {
   },
   delete_calendar_event: ({ id, scope }) => deleteMockCalendarEvent(String(id), (scope as MockScope | null) ?? null),
   // A browser has no system permission to read, like Linux and Windows.
-  notification_permission_status: () => 'unknown',
+  notification_permission_status: () => ({ state: 'unknown', exactAlarms: true }),
   open_notification_settings: () => { throw new Error('backend.errors.notificationSettingsUnavailable'); },
+  open_exact_alarm_settings: () => { throw new Error('backend.errors.exactAlarmSettingsUnavailable'); },
   confirm_calendar_reminder_shown: () => null,
   calendar_reminder_limit: ({ accountId }) => (calendarSources.some(
     (source) => source.source === 'outlook' && source.account_id === accountId) ? 1 : 5),

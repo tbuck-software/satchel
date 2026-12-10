@@ -36,7 +36,7 @@ const harness = vi.hoisted(() => ({
 }));
 
 vi.mock('vue-router', () => ({
-  useRouter: () => ({ push: harness.push }),
+  useRouter: () => ({ push: harness.push, currentRoute: { get value() { return harness.route; } } }),
   useRoute: () => harness.route,
 }));
 

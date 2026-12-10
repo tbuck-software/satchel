@@ -31,12 +31,29 @@ impl NotificationPermission {
     }
 }
 
+/// What reminder settings show; also the shape of the mobile plugins' answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ipc-types",
+    ts(export, export_to = "app/commands/calendar_reminders/")
+)]
+#[serde(rename_all = "camelCase")]
+pub struct ReminderStatus {
+    pub state: NotificationPermission,
+    /// Whether a scheduled reminder fires on the minute; only Android says no.
+    #[serde(default = "exact_by_default")]
+    pub exact_alarms: bool,
+}
+
+fn exact_by_default() -> bool {
+    true
+}
+
 pub async fn permission(app: &tauri::AppHandle) -> NotificationPermission {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
-        crate::commands::mobile_notifications::notification_permission(app)
-            .await
-            .unwrap_or(NotificationPermission::Unknown)
+        status(app).await.state
     }
     #[cfg(target_os = "macos")]
     {
@@ -54,11 +71,50 @@ pub async fn permission(app: &tauri::AppHandle) -> NotificationPermission {
     }
 }
 
+pub async fn status(app: &tauri::AppHandle) -> ReminderStatus {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        crate::commands::mobile_notifications::reminder_status(app)
+            .await
+            .unwrap_or(ReminderStatus {
+                state: NotificationPermission::Unknown,
+                exact_alarms: exact_by_default(),
+            })
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        ReminderStatus {
+            state: permission(app).await,
+            exact_alarms: exact_by_default(),
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn notification_permission_status(
     app: tauri::AppHandle,
-) -> CommandResult<NotificationPermission> {
-    Ok(permission(&app).await)
+) -> CommandResult<ReminderStatus> {
+    Ok(status(&app).await)
+}
+
+/// Open Android's "Alarms & reminders" page for Satchel.
+#[tauri::command]
+pub async fn open_exact_alarm_settings(app: tauri::AppHandle) -> CommandResult<()> {
+    let failed = || CommandError::new("backend.errors.exactAlarmSettingsUnavailable");
+    #[cfg(target_os = "android")]
+    {
+        crate::commands::mobile_notifications::open_exact_alarm_settings(&app)
+            .await
+            .map_err(|error| {
+                tracing::warn!(%error, "could not open exact alarm settings");
+                failed()
+            })
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Err(failed())
+    }
 }
 
 /// Open the system's notification settings for Satchel.
@@ -124,4 +180,24 @@ pub async fn confirm_calendar_reminder_shown(
         .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shell_that_says_nothing_about_exact_alarms_has_them() {
+        let ios: ReminderStatus = serde_json::from_str(r#"{"state":"prompt"}"#).unwrap();
+        assert_eq!(ios.state, NotificationPermission::Prompt);
+        assert!(ios.exact_alarms);
+    }
+
+    #[test]
+    fn androids_refusal_reaches_the_window_under_the_same_name() {
+        let android = r#"{"state":"granted","exactAlarms":false}"#;
+        let status: ReminderStatus = serde_json::from_str(android).unwrap();
+        assert!(!status.exact_alarms);
+        assert_eq!(serde_json::to_string(&status).unwrap(), android);
+    }
 }
