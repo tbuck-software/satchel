@@ -1,4 +1,5 @@
-import { nextTick, onBeforeUnmount, onMounted, watch, type Ref } from 'vue';
+import { nextTick, onMounted, watch, type Ref } from 'vue';
+import { useFocusReturn } from '@/composables/useFocusReturn';
 
 /**
  * The three halves of a keyboard-correct overlay: focus moved in, kept in, and
@@ -56,7 +57,7 @@ export function useFocusTrap(
   container: Ref<HTMLElement | null>,
   options: FocusTrapOptions = {},
 ): FocusTrap {
-  let previouslyFocused: HTMLElement | null = null;
+  const focusReturn = useFocusReturn(() => container.value);
 
   function focusables(): HTMLElement[] {
     return Array.from(container.value?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []).filter(
@@ -99,11 +100,6 @@ export function useFocusTrap(
     items[next]?.focus();
   }
 
-  function remember() {
-    if (typeof document === 'undefined') return;
-    previouslyFocused = document.activeElement as HTMLElement | null;
-  }
-
   function focusIn() {
     if (options.moveFocusIn && !options.moveFocusIn()) return;
     // A field that asked for focus gets it; otherwise wherever the overlay
@@ -115,25 +111,15 @@ export function useFocusTrap(
     target?.focus();
   }
 
-  function leave() {
-    if (typeof document === 'undefined' || !previouslyFocused) return;
-    // Something that deliberately took focus on the way out — an editor after
-    // an insert — keeps it. Otherwise it goes back where it came from.
-    const active = document.activeElement;
-    const movedOn = active && active !== document.body && !container.value?.contains(active);
-    if (!movedOn) previouslyFocused.focus();
-    previouslyFocused = null;
-  }
-
   if (options.isOpen) {
     watch(
       options.isOpen,
       (open) => {
         if (!open) {
-          leave();
+          focusReturn.restore();
           return;
         }
-        remember();
+        focusReturn.remember();
         // The overlay renders in response to the same flag; it is not there yet.
         void nextTick(focusIn);
       },
@@ -141,13 +127,11 @@ export function useFocusTrap(
     );
   } else {
     // Captured in setup, before the overlay exists to take focus itself.
-    remember();
+    focusReturn.remember();
     // Mounted means rendered, so this needs no tick: a caller may read the
     // focus straight after mounting.
     onMounted(focusIn);
   }
-
-  onBeforeUnmount(leave);
 
   return { onTab, focusables };
 }

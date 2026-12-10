@@ -10,6 +10,29 @@ import SyncFailures from './SyncFailures.vue';
 const push = vi.fn();
 vi.mock('vue-router', () => ({ useRouter: () => ({ push }) }));
 
+it('hands focus back through its sheet only, and takes none while mounted closed', async () => {
+  vi.spyOn(useOutboxStore(), 'load').mockResolvedValue(undefined);
+  document.body.innerHTML = '<button id="chip">chip</button><button id="elsewhere">elsewhere</button><div id="host"></div>';
+  const chip = document.getElementById('chip')!;
+  const elsewhere = document.getElementById('elsewhere')!;
+  const wrapper = mount(SyncFailures, {
+    attachTo: '#host', props: { open: false }, global: { stubs: { teleport: true } },
+  });
+  chip.focus();
+  await wrapper.setProps({ open: true });
+  await flushPromises();
+  expect(document.activeElement?.closest('.sheet-panel')).not.toBeNull();
+
+  // Tab out of the sheet, which traps nothing, then dismiss it.
+  elsewhere.focus();
+  await wrapper.setProps({ open: false });
+  await flushPromises();
+  expect(document.activeElement).toBe(elsewhere);
+  wrapper.unmount();
+  expect(document.activeElement).toBe(elsewhere);
+  document.body.innerHTML = '';
+});
+
 const BottomSheetStub = defineComponent({ template: '<div><slot /></div>' });
 
 beforeEach(() => {

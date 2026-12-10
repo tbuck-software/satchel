@@ -69,6 +69,16 @@ describe('account markers in the sidebar', () => {
     expect(router.push).not.toHaveBeenCalled();
   });
 
+  it('holds the opener of an account menu weakly', async () => {
+    const wrapper = mount(SidebarAccounts);
+    await wrapper.get('.sidebar-accounts__row').trigger('contextmenu');
+    await vi.waitFor(async () => {
+      await vi.dynamicImportSettled();
+      expect(wrapper.findComponent({ name: 'SidebarAccountMenu' }).props('returnTo')).toBeInstanceOf(WeakRef);
+    });
+    wrapper.unmount();
+  });
+
   it('shows nothing while every account syncs', () => {
     const wrapper = mount(SidebarAccounts);
 

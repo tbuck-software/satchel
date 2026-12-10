@@ -9,6 +9,7 @@
  * and a second one would swallow the click that opened the flyout.
  */
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { useFocusReturn } from '@/composables/useFocusReturn';
 import { useUiStore } from '@/stores/ui';
 import { placeMenu, type AnchorBox, type MenuPlacement } from '@/utils/popoverPlacement';
 
@@ -24,6 +25,8 @@ const props = withDefaults(
     focusFirst?: boolean;
     /** Skip the fade for controls whose popup should appear immediately. */
     animated?: boolean;
+    /** The invoking row or button, where a click cannot name it: right-click, hover, ArrowRight. */
+    returnTo?: WeakRef<HTMLElement> | null;
   }>(),
   { width: 232, nested: false, focusFirst: undefined, animated: true },
 );
@@ -33,7 +36,7 @@ const emit = defineEmits<{ close: [] }>();
 const ui = useUiStore();
 const menuRef = ref<HTMLElement | null>(null);
 const placement = ref<MenuPlacement | null>(null);
-let returnFocusTo: HTMLElement | null = null;
+const focusReturn = useFocusReturn(() => menuRef.value);
 let removeOverlay: (() => void) | null = null;
 
 const style = computed(() => ({
@@ -118,17 +121,13 @@ watch(
   ([open]) => {
     if (!open) {
       placement.value = null;
-      // Hand the keyboard back to whoever opened the menu, unless focus has
-      // already moved on to something the chosen item opened.
-      if (menuRef.value?.contains(document.activeElement)) {
-        returnFocusTo?.focus({ preventScroll: true });
-      }
-      returnFocusTo = null;
+      focusReturn.restore();
       return;
     }
     // A flyout re-anchored by another trigger returns to that trigger.
-    const active = document.activeElement as HTMLElement | null;
-    if (!menuRef.value?.contains(active)) returnFocusTo = active;
+    if (props.returnTo || !menuRef.value?.contains(document.activeElement)) {
+      focusReturn.remember(props.returnTo?.deref());
+    }
     void reposition().then(() => {
       if (props.focusFirst ?? !props.nested) items()[0]?.focus({ preventScroll: true });
     });
@@ -182,8 +181,8 @@ onBeforeUnmount(() => {
       v-if="props.open && !props.nested"
       class="context-menu-backdrop"
       aria-hidden="true"
-      @pointerdown="emit('close')"
-      @contextmenu.prevent="emit('close')"
+      @pointerdown="focusReturn.forfeit(); emit('close')"
+      @contextmenu.prevent="focusReturn.forfeit(); emit('close')"
     />
     <!-- `appear`: rows mount their menu on first open, already open. -->
     <Transition name="context-menu" :css="props.animated" appear>

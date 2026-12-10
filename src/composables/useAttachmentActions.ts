@@ -16,6 +16,7 @@ import { listedAttachments } from '@/utils/messageAttachments';
 import { backendErrorKey, backendErrorStringParam } from '@/utils/backendErrors';
 import { useConfirm } from '@/composables/useConfirm';
 import { t } from '@/i18n/runtime';
+import { holdOpener } from '@/utils/focusReturn';
 
 export interface AttachmentSaveResult {
   directory: string;
@@ -75,6 +76,7 @@ export function useAttachmentActions() {
   ]);
 
   async function openAttachmentDefault(attachmentId: string): Promise<void> {
+    const resumeOpener = holdOpener();
     try {
       await backendOpenAttachmentDefault(attachmentId);
     } catch (error) {
@@ -92,6 +94,7 @@ export function useAttachmentActions() {
         : disguised
           ? t('mail.attachment.executableDisguisedBody', { extension })
           : t('mail.attachment.executableBody', { extension });
+      resumeOpener();
       const confirmed = await ask({
         title: unknown ? t('mail.attachment.unknownTypeTitle') : t('mail.attachment.executableTitle'),
         body,

@@ -8,6 +8,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import { useUiStore } from '@/stores/ui';
 import { useThreadsStore } from '@/stores/threads';
 import { useAccountsStore } from '@/stores/accounts';
+import { useMailboxesStore } from '@/stores/mailboxes';
 import MailboxSwitcherSheet from './MailboxSwitcherSheet.vue';
 
 afterAll(() => vi.dynamicImportSettled());
@@ -90,6 +91,24 @@ describe('MailboxSwitcherSheet', () => {
     // Escape and the Android Back gesture both go through the overlay stack.
     expect(ui.dismissTopmostOverlay()).toBe(true);
     expect(ui.mailboxSwitcherOpen).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('focuses the newly rendered folders row after the folder browser closes', async () => {
+    const { wrapper } = await mountSheet(true);
+    useMailboxesStore().mailboxes = [{
+      id: 'projects', account_id: 'work', account_email: 'tom@work.test', name: 'Projects', path: 'Projects',
+      mailbox_type: 'custom', unread_count: 0, total_count: 0,
+    } as never];
+    await nextTick();
+
+    await row(wrapper, 'All folders').trigger('click');
+    await vi.dynamicImportSettled();
+    await flushPromises();
+    await wrapper.get('.close-btn').trigger('click');
+    await flushPromises();
+
+    expect(document.activeElement).toBe(row(wrapper, 'All folders').element);
     wrapper.unmount();
   });
 

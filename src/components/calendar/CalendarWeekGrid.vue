@@ -178,6 +178,9 @@ onBeforeUnmount(() => {
           v-for="col in columns"
           :key="col.key"
           class="week__col"
+          tabindex="-1"
+          role="group"
+          :aria-label="$t('calendar.view.dayColumn', { date: col.day.toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'long' }) })"
           :style="{ height: `${24 * HOUR_HEIGHT}px` }"
           @click.self="onColumnClick($event, col.day)"
         >

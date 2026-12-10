@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import BottomSheet from '@/components/ui/BottomSheet.vue';
@@ -13,6 +13,7 @@ import { useMailSync } from '@/composables/useMailSync';
 import { useToast } from '@/composables/useToast';
 import { outboxActionLabel, outboxErrorLabel } from '@/utils/outboxLabels';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
+import { goToDestination } from '@/utils/focusReturn';
 
 const props = defineProps<{ open: boolean }>();
 const emit = defineEmits<{ close: [] }>();
@@ -27,18 +28,13 @@ const content = ref<HTMLElement | null>(null);
 const failures = computed(() => outbox.items.filter((item) =>
   ['failed', 'delivery_unknown', 'delivered'].includes(item.status),
 ));
-let trigger: HTMLElement | null = null;
+// Entry only: the sheet hands focus back.
 watch(() => props.open, async (open) => {
-  if (open) {
-    trigger = document.activeElement as HTMLElement | null;
-    void outbox.load();
-    await nextTick();
-    content.value?.querySelector<HTMLElement>('button')?.focus();
-  } else {
-    trigger?.focus({ preventScroll: true });
-  }
+  if (!open) return;
+  void outbox.load();
+  await nextTick();
+  content.value?.querySelector<HTMLElement>('button')?.focus();
 }, { immediate: true });
-onBeforeUnmount(() => trigger?.focus({ preventScroll: true }));
 async function retryChanges() {
   busy.value = true;
   try {
@@ -51,6 +47,7 @@ async function retryChanges() {
   }
 }
 function openOutbox() {
+  goToDestination();
   emit('close');
   void router.push({ name: 'outbox' });
 }

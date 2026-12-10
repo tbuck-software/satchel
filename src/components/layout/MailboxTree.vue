@@ -263,6 +263,7 @@ async function onDropToFolder(folderId: string, event: DragEvent) {
       <NavItem
         v-if="favoriteFolderGroups.length === 0"
         :label="$t('nav.folders.all')"
+        data-folders-trigger
         @click="emit('openFoldersPanel')"
       >
         <template #icon>
@@ -276,7 +277,7 @@ async function onDropToFolder(folderId: string, event: DragEvent) {
         <SectionHeading :label="$t('nav.folders.title')">
           <template #trailing>
             <AppButton
-
+              data-folders-trigger
               @click="emit('openFoldersPanel')"
               variant="ghost"
               size="sm"

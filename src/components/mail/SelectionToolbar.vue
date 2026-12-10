@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref } from 'vue';
+import { computed, defineAsyncComponent, ref, shallowRef } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { Check, Clock, Ellipsis, FolderInput, Inbox, Mail, MailOpen, ShieldAlert, Trash2 } from 'lucide';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -72,8 +72,12 @@ async function classifySelected() {
   toast.success(t('inbox.classifiedToast', selectedThreads.length));
 }
 
+const menuTrigger = shallowRef<WeakRef<HTMLElement> | null>(null);
+
 function openMenu(event: MouseEvent) {
-  menuAnchor.value = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  const element = event.currentTarget as HTMLElement;
+  menuTrigger.value = new WeakRef(element);
+  menuAnchor.value = element.getBoundingClientRect();
   menuOpen.value = true;
 }
 
@@ -135,7 +139,7 @@ function run(action: 'pin' | 'aside' | 'waiting' | 'spam' | 'notSpam') {
         <AppIcon :icon="Ellipsis" />
       </IconButton>
     </div>
-    <ContextMenu v-if="menuOpen" :open="menuOpen" :anchor="menuAnchor" :label="t('thread.toolbar.moreActions')" :width="280" @close="menuOpen = false">
+    <ContextMenu v-if="menuOpen" :open="menuOpen" :anchor="menuAnchor" :return-to="menuTrigger" :label="t('thread.toolbar.moreActions')" :width="280" @close="menuOpen = false">
       <MenuItem :icon="allPinned ? 'unpin' : 'pin'" :label="allPinned ? t('thread.actions.unpin') : t('thread.actions.pin')" @select="run('pin')" />
       <MenuItem icon="aside" :label="t('thread.actions.setAside')" @select="run('aside')" />
       <MenuItem icon="clock" :label="t('thread.state.waiting')" @select="run('waiting')" />

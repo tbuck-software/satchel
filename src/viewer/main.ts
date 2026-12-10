@@ -4,6 +4,7 @@ import MessageFileViewer from './MessageFileViewer.vue';
 import { viewerI18n, viewerI18nReady } from '@/i18n/viewer';
 import { readTheme } from '@/persistence/theme';
 import { loadPublicSuffixTable } from '@/utils/externalLinks';
+import { installFocusReturn } from '@/utils/focusReturn';
 import '@/styles/fonts.css';
 import '@/styles/tokens.css';
 import '@/styles/tailwind.css';
@@ -20,4 +21,5 @@ document.documentElement.dataset.theme = readTheme();
 // demand.
 void loadPublicSuffixTable();
 
+installFocusReturn();
 void viewerI18nReady.then(() => createApp(MessageFileViewer).use(createPinia()).use(viewerI18n).mount('#app'));

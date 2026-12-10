@@ -19,7 +19,8 @@
         "weekTitle": "Week view (2)",
         "dayTitle": "Day view (3)",
         "monthGrid": "Month view",
-        "openDay": "Open day view"
+        "openDay": "Open day view",
+        "dayColumn": "Events on {date}"
       },
       "nav": {
         "previous": "Back (←)",
@@ -700,7 +701,8 @@
         "weekTitle": "Wochenansicht (2)",
         "dayTitle": "Tagesansicht (3)",
         "monthGrid": "Monatsansicht",
-        "openDay": "Tagesansicht öffnen"
+        "openDay": "Tagesansicht öffnen",
+        "dayColumn": "Termine am {date}"
       },
       "nav": {
         "previous": "Zurück (←)",

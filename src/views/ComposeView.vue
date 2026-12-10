@@ -82,10 +82,11 @@ import {
 } from '@/utils/composerThreadPrefill';
 import { composerDraftInput, composerDraftSnapshot, composerRecoveryContent, hasMeaningfulComposerContent, type ComposerDraftState } from '@/utils/composerDraftState';
 import type { ComposerBackup, ComposerBackupContent } from '@/persistence/composerBackup';
+import { defineAsyncSurface } from '@/composables/useFocusReturn';
 
 const SendLaterMenu = defineAsyncComponent(() => import('@/components/mail/SendLaterMenu.vue'));
 // Free slots and their text load the first time someone asks for them.
-const InsertAvailabilityDialog = defineAsyncComponent(() => import('@/components/mail/InsertAvailabilityDialog.vue'));
+const InsertAvailabilityDialog = defineAsyncSurface(() => import('@/components/mail/InsertAvailabilityDialog.vue'));
 
 const props = withDefaults(defineProps<{
   embedded?: boolean;

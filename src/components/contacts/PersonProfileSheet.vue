@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import AppIcon from '@/components/ui/AppIcon.vue';
 import CardButton from '@/components/ui/CardButton.vue';
-import { computed, defineAsyncComponent, ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { ChevronLeft } from 'lucide';
 import { useRouter } from 'vue-router';
 import type { Participant, Thread } from '@/types/mail';
@@ -26,8 +26,9 @@ import { useContactCardsStore } from '@/stores/contactCards';
 import { useContactCardDelete } from '@/composables/useContactCardDelete';
 import { cardTitle } from '@/utils/contactCardTitle';
 import { cardInGroup } from '@/utils/contactGroups';
+import { defineAsyncSurface } from '@/composables/useFocusReturn';
 
-const ContactEditorDialog = defineAsyncComponent(() => import('@/components/contacts/ContactEditorDialog.vue'));
+const ContactEditorDialog = defineAsyncSurface(() => import('@/components/contacts/ContactEditorDialog.vue'));
 import { useI18n } from 'vue-i18n';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { useConfirm } from '@/composables/useConfirm';

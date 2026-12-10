@@ -915,6 +915,7 @@
     },
     "view": {
       "day": "Tag",
+      "dayColumn": "Termine am {date}",
       "dayTitle": "Tagesansicht (3)",
       "label": "Kalenderansicht",
       "month": "Monat",

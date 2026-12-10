@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { defineAsyncComponent, ref, watch } from 'vue';
+import { defineAsyncComponent, nextTick, ref, watch } from 'vue';
 import BottomSheet from '@/components/ui/BottomSheet.vue';
 import { useUiStore } from '@/stores/ui';
 import SidebarMailNav from './SidebarMailNav.vue';
@@ -24,6 +24,16 @@ function close() {
   ui.closeMailboxSwitcher();
 }
 
+const content = ref<HTMLElement | null>(null);
+/** The swap removed what opened the folders; its newly rendered twin takes focus. */
+async function closeFolders() {
+  foldersOpen.value = false;
+  await nextTick();
+  const active = document.activeElement;
+  if (active && active !== document.body && !content.value?.contains(active)) return;
+  content.value?.querySelector<HTMLElement>('[data-folders-trigger]')?.focus({ preventScroll: true });
+}
+
 watch(() => ui.mailboxSwitcherOpen, (open) => {
   if (!open) foldersOpen.value = false;
 });
@@ -31,12 +41,12 @@ watch(() => ui.mailboxSwitcherOpen, (open) => {
 
 <template>
   <BottomSheet :label="$t('nav.mailboxes.title')" :open="ui.mailboxSwitcherOpen" @dismiss="close">
-    <div class="mailbox-sheet">
+    <div ref="content" class="mailbox-sheet">
       <FolderBrowserPanel
         v-if="foldersOpen"
         inline
         :open="foldersOpen"
-        @close="foldersOpen = false"
+        @close="closeFolders"
         @navigate="close"
       />
       <template v-else>

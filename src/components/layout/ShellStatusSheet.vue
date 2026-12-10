@@ -42,15 +42,11 @@ const lastSynced = computed(() => {
   return t('app.sync.status.lastSynced', { time: formatListTime(connection.lastSyncAt) });
 });
 
-let trigger: HTMLElement | null = null;
+// Entry only: the sheet hands focus back.
 watch(() => props.open, async (open) => {
-  if (open) {
-    trigger = document.activeElement as HTMLElement | null;
-    await nextTick();
-    content.value?.querySelector<HTMLElement>('button')?.focus();
-  } else {
-    trigger?.focus({ preventScroll: true });
-  }
+  if (!open) return;
+  await nextTick();
+  content.value?.querySelector<HTMLElement>('button')?.focus();
 }, { immediate: true });
 </script>
 

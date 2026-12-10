@@ -25,7 +25,7 @@
  * host: it keeps the drawer dot current and owns the certificate dialog,
  * whether or not it draws a notice itself.
  */
-import { computed, defineAsyncComponent, onBeforeUnmount, ref, watchEffect } from 'vue';
+import { computed, onBeforeUnmount, ref, watchEffect } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
 import { useAccountsStore } from '@/stores/accounts';
@@ -43,11 +43,12 @@ import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import { X } from 'lucide';
 import IconButton from '@/components/ui/IconButton.vue';
+import { defineAsyncSurface } from '@/composables/useFocusReturn';
 
 // Mounted here rather than in App: this banner already loads on demand and is
 // always present, and the certificate code stays out of the startup bundle.
 // The sidebar marker and the account settings open the same dialog.
-const CertificateDialog = defineAsyncComponent(() => import('./CertificateDialog.vue'));
+const CertificateDialog = defineAsyncSurface(() => import('./CertificateDialog.vue'));
 
 const props = withDefaults(defineProps<{
   variant?: 'strip' | 'card';

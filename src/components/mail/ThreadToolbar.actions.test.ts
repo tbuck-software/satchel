@@ -162,6 +162,16 @@ describe('thread toolbar menu actions', () => {
     ['Export to', 'Latest email', 'export', ['eml']],
   ];
 
+  it('holds the opener of a flyout weakly', async () => {
+    const wrapper = render();
+
+    await openMenu(wrapper);
+    await menuItem(wrapper, 'Print')!.trigger('click');
+    await settle();
+
+    expect(wrapper.findAllComponents({ name: 'ContextMenu' }).at(-1)!.props('returnTo')).toBeInstanceOf(WeakRef);
+  });
+
   it('offers no tag editing and no separate Move flyout', async () => {
     const wrapper = render();
 

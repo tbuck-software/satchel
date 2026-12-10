@@ -10,11 +10,15 @@ const harness = vi.hoisted(() => ({
 vi.mock('@/stores/threads', () => ({ useThreadsStore: () => ({
   selectedThreadIds: harness.ids,
   selectedThreads: harness.ids.map(id => ({ id, unreadCount: id === 'one' ? 1 : 0 })),
+  find: () => undefined,
 }) }));
-vi.mock('@/stores/ui', () => ({ useUiStore: () => ({ openReminder: harness.openReminder }) }));
+vi.mock('@/stores/ui', () => ({ useUiStore: () => ({
+  openReminder: harness.openReminder, registerOverlay: () => () => {},
+}) }));
 vi.mock('@/stores/topics', () => ({ useTopicsStore: () => ({ openPicker: harness.openPicker }) }));
 vi.mock('@/composables/useThreadActions', () => ({ useThreadActions: () => harness }));
 vi.mock('@/composables/useShortcutHints', () => ({ useShortcutHints: () => ({ hint: () => null }) }));
+import ContextMenu from '@/components/ui/ContextMenu.vue';
 import SelectionToolbar from './SelectionToolbar.vue';
 
 beforeEach(() => {
@@ -45,6 +49,15 @@ describe('selection toolbar', () => {
     expect(harness.trash).toHaveBeenCalledWith(harness.ids);
     expect(harness.setRead).toHaveBeenCalledWith(harness.ids, true, { undo: true });
     expect(harness.openPicker).toHaveBeenCalledWith({ itemType: 'thread', itemIds: harness.ids });
+    wrapper.unmount();
+  });
+
+  it('holds the opener of its menu weakly', async () => {
+    const wrapper = mount(SelectionToolbar, { props: { busy: false } });
+    await wrapper.get('button[aria-label="More actions"]').trigger('click');
+    await vi.dynamicImportSettled();
+    await flushPromises();
+    expect(wrapper.findComponent(ContextMenu).props('returnTo')).toBeInstanceOf(WeakRef);
     wrapper.unmount();
   });
 

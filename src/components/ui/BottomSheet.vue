@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { useFocusReturn } from '@/composables/useFocusReturn';
 import { useUiStore } from '@/stores/ui';
 
 /**
@@ -29,6 +30,8 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ dismiss: [] }>();
 const ui = useUiStore();
 const panel = ref<HTMLElement | null>(null);
+// Focus goes back where it came from, but Tab stays free: a sheet is not a trap.
+const focusReturn = useFocusReturn(() => panel.value);
 const dragOffset = ref(0);
 const dragging = ref(false);
 const settling = ref(false);
@@ -175,12 +178,14 @@ watch(() => props.open, (open) => {
   removeOverlayRegistration?.();
   removeOverlayRegistration = null;
   if (open) {
+    focusReturn.remember();
     removeOverlayRegistration = ui.registerOverlay({
       isOpen: () => props.open,
       dismiss,
     });
     return;
   }
+  focusReturn.restore();
   cancelDrag();
 }, { immediate: true });
 

@@ -104,6 +104,7 @@ function createOn(day: Date, event: MouseEvent) {
         class="month__cell"
         :class="{ 'month__cell--muted': !cell.inMonth, 'month__cell--today': cell.isToday }"
         role="gridcell"
+        tabindex="-1"
         @click.self="createOn(cell.day, $event)"
       >
         <CardButton

@@ -17,7 +17,7 @@ import { ACCOUNT_COLORS } from '@/config/accountColors';
 import { useAccountsStore } from '@/stores/accounts';
 import type { AnchorBox } from '@/utils/popoverPlacement';
 
-const props = defineProps<{ accountId: string; anchor: AnchorBox | null }>();
+const props = defineProps<{ accountId: string; anchor: AnchorBox | null; returnTo?: WeakRef<HTMLElement> | null }>();
 const emit = defineEmits<{ close: [] }>();
 
 const { t } = useI18n();
@@ -70,7 +70,7 @@ function openSettings() {
 </script>
 
 <template>
-  <ContextMenu :open="Boolean(anchor && account)" :anchor="anchor" :label="account?.displayName ?? ''" :width="248" @close="emit('close')">
+  <ContextMenu :open="Boolean(anchor && account)" :anchor="anchor" :return-to="returnTo" :label="account?.displayName ?? ''" :width="248" @close="emit('close')">
     <!-- Whose menu, and in which state: the row it opened from may be under it. -->
     <div v-if="account" class="account-menu__head">
       <span class="account-menu__name">{{ account.displayName }}</span>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import ListRowButton from '@/components/ui/ListRowButton.vue';
 import SectionHeading from '@/components/ui/SectionHeading.vue';
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { ArrowDownUp, Pin, Settings, Tags, UserPlus, Users } from 'lucide';
 import { useRoute, useRouter } from 'vue-router';
 import Avatar from '@/components/common/Avatar.vue';
@@ -34,10 +34,11 @@ import { startContactDrag } from '@/utils/contactDrag';
 import { cardPrimaryEmail, cardTitle } from '@/utils/contactCardTitle';
 import { contactFallbackName, contactLabel, isContactEmail } from '@/utils/contactIdentity';
 import { cardInGroup, contactGroupKey } from '@/utils/contactGroups';
+import { defineAsyncSurface } from '@/composables/useFocusReturn';
 
-const ContactEditorDialog = defineAsyncComponent(() => import('@/components/contacts/ContactEditorDialog.vue'));
-const ContactTransferDialog = defineAsyncComponent(() => import('@/components/contacts/ContactTransferDialog.vue'));
-const ContactGroupsDialog = defineAsyncComponent(() => import('@/components/contacts/ContactGroupsDialog.vue'));
+const ContactEditorDialog = defineAsyncSurface(() => import('@/components/contacts/ContactEditorDialog.vue'));
+const ContactTransferDialog = defineAsyncSurface(() => import('@/components/contacts/ContactTransferDialog.vue'));
+const ContactGroupsDialog = defineAsyncSurface(() => import('@/components/contacts/ContactGroupsDialog.vue'));
 
 /** One person: a card, or a correspondent without one. Rows are keyed by `id`, never by address. */
 interface ContactRow {
@@ -323,11 +324,9 @@ const scrollRef = ref<HTMLElement | null>(null);
 const profilePerson = ref<Participant | null>(null);
 const profileCardId = ref<string | null>(null);
 /** Enter opens the person's profile, whose actions include the inbox filter a click goes to. */
-let profileOpener: HTMLElement | null = null;
 function openProfile(id: string) {
   const row = rowsById.value.get(id);
   if (!row) return;
-  profileOpener = document.activeElement as HTMLElement | null;
   profilePerson.value = { name: row.name, email: row.email ?? '' };
   profileCardId.value = row.cardId;
   // The sheet does not trap focus; without this the next key still lands on the row behind it.
@@ -336,9 +335,6 @@ function openProfile(id: string) {
 function closeProfile() {
   profilePerson.value = null;
   profileCardId.value = null;
-  const opener = profileOpener;
-  profileOpener = null;
-  if (opener?.isConnected) opener.focus({ preventScroll: true });
 }
 usePageListKeys({ container: scrollRef, open: openProfile, remove: (id) => void deleteRow(id) });
 </script>
