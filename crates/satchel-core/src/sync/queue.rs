@@ -89,6 +89,9 @@ pub struct QueuedAction {
     /// not consume — see migration 0075.
     #[serde(default)]
     pub rate_limit_rounds: u32,
+    /// [`SyncQueue::unlocks`] when this attempt was claimed.
+    #[serde(skip)]
+    pub unlocks_at_claim: u64,
 }
 
 impl QueuedAction {
@@ -113,6 +116,7 @@ impl QueuedAction {
             scheduled_for: None,
             submission_started_at: None,
             rate_limit_rounds: 0,
+            unlocks_at_claim: 0,
         }
     }
 
@@ -159,6 +163,7 @@ impl QueueRow {
             scheduled_for: self.scheduled_for,
             submission_started_at: self.submission_started_at,
             rate_limit_rounds: self.rate_limit_rounds.max(0) as u32,
+            unlocks_at_claim: 0,
         }
     }
 }
@@ -192,6 +197,8 @@ pub struct SyncQueue {
     /// Wakes the outbox worker as soon as an action is enqueued/requeued, so a
     /// send doesn't sit in the queue until the worker's next poll (up to 60 s).
     notify: std::sync::Arc<tokio::sync::Notify>,
+    /// How often the credential key was unlocked in this process.
+    unlocks: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl SyncQueue {
@@ -457,6 +464,8 @@ impl SyncQueue {
         pool: &SqlitePool,
         id: &str,
     ) -> Result<Option<QueuedAction>, String> {
+        // Before the attempt: an unlock from here on may not find the parked row.
+        let unlocks = self.unlocks();
         let now = Utc::now().to_rfc3339();
         let now_ms = Utc::now().timestamp_millis();
         let mut tx = pool
@@ -515,6 +524,7 @@ impl SyncQueue {
         let mut action = row.into_action();
         action.status = "sending".into();
         action.submission_started_at = None;
+        action.unlocks_at_claim = unlocks;
         Ok(Some(action))
     }
 
@@ -1166,8 +1176,19 @@ impl SyncQueue {
         Ok(woken)
     }
 
-    /// Retry now everything parked while the credential key was locked.
+    pub(crate) fn unlocks(&self) -> u64 {
+        self.unlocks.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The key was unlocked: retry now everything parked while it was not.
     pub async fn wake_held_for_key(&self, pool: &SqlitePool) -> Result<u64, String> {
+        // Counted first, so a row parked after the update below sees it.
+        self.unlocks
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.retry_held_for_key(pool).await
+    }
+
+    pub(crate) async fn retry_held_for_key(&self, pool: &SqlitePool) -> Result<u64, String> {
         let now = Utc::now();
         let markers = serde_json::to_string(&crate::utils::keychain_gate::KEY_UNAVAILABLE_MARKERS)
             .map_err(|err| err.to_string())?;
