@@ -103,7 +103,11 @@ export interface ThreadFilterBucketsSurface {
   smartListEntries: ComputedRef<ThreadListEntry[]>;
   scopedVisibleThreads: ComputedRef<Thread[]>;
   listEntries: ComputedRef<ThreadListEntry[]>;
+  /** The entries the Inbox list draws: smart or plain, by setting and scope. */
+  listedEntries: ComputedRef<ThreadListEntry[]>;
   visibleThreadOrder: ComputedRef<string[]>;
+  /** Threads drawn as rows, top to bottom; folded buckets and groups hide theirs. */
+  listedThreadOrder: ComputedRef<string[]>;
   openSimilarGroup(groupId: string): void;
   closeSimilarGroup(): void;
   openSmartBucket(bucketId: string): void;
@@ -504,6 +508,19 @@ export function createThreadFilterBuckets({
 
   const visibleThreadOrder = computed(() => scopedVisibleThreads.value.map((thread) => thread.id));
 
+  const listedEntries = computed(() =>
+    inboxGroupingAllowed.value && (inboxGroupingMode() === 'smart' || activeSmartBucket.value)
+      ? smartListEntries.value
+      : listEntries.value,
+  );
+  const listedThreadOrder = computed(() =>
+    listedEntries.value.flatMap((entry) => {
+      if (entry.kind === 'thread') return [entry.thread.id];
+      if (entry.kind === 'priority-card') return entry.threads.map((thread) => thread.id);
+      return [];
+    }),
+  );
+
   function openSimilarGroup(groupId: string) {
     const group = availableSimilarGroups.value.find((entry) => entry.id === groupId);
     if (!group) {
@@ -683,6 +700,7 @@ export function createThreadFilterBuckets({
 
   projection.scopedVisibleThreads = () => scopedVisibleThreads.value;
   projection.visibleThreadOrder = () => visibleThreadOrder.value;
+  projection.listedThreadOrder = () => listedThreadOrder.value;
 
   const surface: ThreadFilterBucketsSurface = {
     activeSimilarGroupId,
@@ -709,7 +727,9 @@ export function createThreadFilterBuckets({
     smartListEntries,
     scopedVisibleThreads,
     listEntries,
+    listedEntries,
     visibleThreadOrder,
+    listedThreadOrder,
     openSimilarGroup,
     closeSimilarGroup,
     openSmartBucket,

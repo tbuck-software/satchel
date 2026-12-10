@@ -58,12 +58,15 @@ export interface ThreadSelection {
 export interface VisibleThreadProjection {
   scopedVisibleThreads(): Thread[];
   visibleThreadOrder(): string[];
+  /** Only the rows drawn on screen: where the open thread may move to. */
+  listedThreadOrder(): string[];
 }
 
 export function createVisibleThreadProjection(): VisibleThreadProjection {
   return {
     scopedVisibleThreads: () => [],
     visibleThreadOrder: () => [],
+    listedThreadOrder: () => [],
   };
 }
 
@@ -104,6 +107,11 @@ export function createThreadSelection({
   /** The order selection follows: the list drawn on screen. */
   function selectionOrder(): string[] {
     return selectionListOrder.value ?? projection.visibleThreadOrder();
+  }
+
+  /** Where the open thread moves: rows on screen, never one inside a folded bucket. */
+  function navigationOrder(): string[] {
+    return selectionListOrder.value ?? projection.listedThreadOrder();
   }
 
   function setSelectionList(rows: readonly Thread[] | null) {
@@ -243,7 +251,7 @@ export function createThreadSelection({
     }
 
     // One landing spot for the whole batch, in the order the list is drawn.
-    const order = selectionOrder();
+    const order = navigationOrder();
     if (!order.includes(activeThreadId.value)) {
       return;
     }
@@ -253,25 +261,25 @@ export function createThreadSelection({
   }
 
   function nextThread() {
-    const visible = projection.scopedVisibleThreads();
-    if (visible.length === 0) {
+    const order = navigationOrder();
+    if (order.length === 0) {
       return;
     }
 
-    const currentIndex = visible.findIndex((thread) => thread.id === activeThreadId.value);
-    const nextIndex = currentIndex < 0 ? 0 : Math.min(currentIndex + 1, visible.length - 1);
-    activeThreadId.value = visible[nextIndex]?.id ?? '';
+    const currentIndex = order.indexOf(activeThreadId.value);
+    const nextIndex = currentIndex < 0 ? 0 : Math.min(currentIndex + 1, order.length - 1);
+    activeThreadId.value = order[nextIndex] ?? '';
   }
 
   function prevThread() {
-    const visible = projection.scopedVisibleThreads();
-    if (visible.length === 0) {
+    const order = navigationOrder();
+    if (order.length === 0) {
       return;
     }
 
-    const currentIndex = visible.findIndex((thread) => thread.id === activeThreadId.value);
+    const currentIndex = order.indexOf(activeThreadId.value);
     const prevIndex = currentIndex < 0 ? 0 : Math.max(currentIndex - 1, 0);
-    activeThreadId.value = visible[prevIndex]?.id ?? '';
+    activeThreadId.value = order[prevIndex] ?? '';
   }
 
   function reconcileRemovedThread(threadId: string) {
@@ -279,7 +287,7 @@ export function createThreadSelection({
     leavingThreadIds.value = leavingThreadIds.value.filter((id) => id !== threadId);
     delete leavingThreadStates.value[threadId];
     if (activeThreadId.value === threadId) {
-      activeThreadId.value = projection.scopedVisibleThreads()[0]?.id ?? '';
+      activeThreadId.value = projection.listedThreadOrder()[0] ?? '';
     }
   }
 
@@ -297,7 +305,7 @@ export function createThreadSelection({
         }
 
         if (!nextThreads.some((thread) => thread.id === activeThreadId.value)) {
-          activeThreadId.value = nextThreads[0]?.id ?? '';
+          activeThreadId.value = projection.listedThreadOrder()[0] ?? '';
         }
       },
       { immediate: true },

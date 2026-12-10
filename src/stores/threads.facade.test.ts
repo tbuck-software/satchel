@@ -19,7 +19,7 @@ const STORE_KEYS = [
   'categoryFilter', 'clearSelection', 'closeReader', 'closeSimilarGroup', 'closeSmartBucket',
   'contactSummaries', 'deselectThreads', 'discardThread', 'endThreadLeave', 'ensureThreadLoaded', 'ensureThreadsLoaded', 'find',
   'focusNeighborThread', 'frequentContactSummaries', 'getSenderPreference', 'hasPreviousThreads', 'hasMoreThreads', 'leavingThreadIds',
-  'leavingThreadStates', 'listEntries', 'load', 'loadPrevious', 'loadPreviousFailed', 'loadMore', 'loadMoreFailed', 'loadingMoreThreads',
+  'leavingThreadStates', 'listEntries', 'listedEntries', 'listedThreadOrder', 'load', 'loadPrevious', 'loadPreviousFailed', 'loadMore', 'loadMoreFailed', 'loadingMoreThreads',
   'mailboxFilter', 'markThreadsNotSpam', 'markThreadsSpam', 'newSenderStack', 'nextThread', 'openContact',
   'openSimilarGroup', 'openSmartBucket', 'pinnedContactSummaries',
   'prevThread', 'refreshHead', 'refreshThreads', 'releaseRetainedThread', 'retryLoadMore',
