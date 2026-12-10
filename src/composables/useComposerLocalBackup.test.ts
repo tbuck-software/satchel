@@ -203,6 +203,20 @@ it('names a file whose staged copy is gone', async () => {
   } finally { next.wrapper.unmount(); }
 });
 
+it('names a file whose staged copy changed on disk', async () => {
+  const first = editor();
+  first.attachments.value = [file('report.pdf', 'UmVwb3J0')];
+  await settle();
+  first.wrapper.unmount();
+  for (const path of disk.keys()) disk.set(path, 'UmVw');
+
+  const next = editor();
+  try {
+    await expect(next.backup.readAttachments(orphan()))
+      .resolves.toEqual({ restored: [], missing: ['report.pdf'] });
+  } finally { next.wrapper.unmount(); }
+});
+
 it('stages each file once, keeps it across saves and releases it with the composer', async () => {
   const { wrapper, content, attachments, backup } = editor();
   try {
