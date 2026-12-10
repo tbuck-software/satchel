@@ -59,6 +59,7 @@ vi.mock('@/stores/threads', () => ({
       return this.threads.find((thread) => thread.id === id);
     },
     scopedVisibleThreads: [],
+    listedThreadOrder: [],
     focusNeighborThread: vi.fn(),
     setThreadsRead: vi.fn(),
     load: vi.fn(),
