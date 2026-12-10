@@ -6,15 +6,19 @@
 //!
 //! An export carries no secret: redacted columns are never selected.
 //! `accounts.config` stays out of both generic statement builders. An import
-//! writes it only as a [`SealedConfig`], from a ciphertext this profile's key
-//! opens for that account.
+//! writes it only as a [`SealedConfig`], from an `enc:v2` ciphertext this
+//! profile's key opens for that account. All of that crypto happens before the
+//! write lock: loading the key can wait for the profile key lock, which a
+//! credential reset holds while it waits for the writer.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
 
 use sqlx::{Executor, Row, Sqlite, SqliteConnection, SqlitePool, Transaction};
 
 use super::webhooks::WebhookRepository;
-use crate::accounts::{decrypt_account_config, SealedConfig};
+use crate::accounts::SealedConfig;
+use crate::utils::crypto::{self, SecretContext};
 
 /// One exported row: column name to its value as text.
 pub type PortableRow = BTreeMap<String, Option<String>>;
@@ -395,14 +399,63 @@ async fn execute(
     Ok(result.rows_affected())
 }
 
+fn config_rejected(account: &str) -> String {
+    serde_json::json!({ "key": CONFIG_REJECTED, "params": { "account": account } }).to_string()
+}
+
+/// The ciphertext a row asks to store; `None` keeps what is here.
+fn supplied_config(row: &PortableRow) -> Option<&str> {
+    value(row, SEALED_COLUMN).filter(|stored| *stored != REDACTED_MARKER)
+}
+
 /// Opens a config from an import file for `account_id` and seals it again.
-/// Plaintext and ciphertext under another key or account are refused.
-fn reseal(account_id: &str, row: &PortableRow, stored: &str) -> Result<SealedConfig, String> {
-    let config = decrypt_account_config(account_id, stored).map_err(|_| {
-        let account = value(row, "email").unwrap_or(account_id);
-        serde_json::json!({ "key": CONFIG_REJECTED, "params": { "account": account } }).to_string()
-    })?;
-    SealedConfig::seal(account_id, config.as_str())
+/// `enc:v1` is not bound to an account, so only `enc:v2` is accepted.
+fn reseal(
+    key: &[u8; 32],
+    account_id: &str,
+    row: &PortableRow,
+    stored: &str,
+) -> Result<SealedConfig, String> {
+    let rejected = || config_rejected(value(row, "email").unwrap_or(account_id));
+    if crypto::is_legacy_encrypted(stored) {
+        return Err(rejected());
+    }
+    let config = crypto::decrypt_with_key(stored, key, SecretContext::account_config(account_id))
+        .map_err(|_| rejected())?;
+    SealedConfig::seal_with(account_id, &config, key)
+}
+
+/// What the import may put into `accounts.config`, sealed before it begins.
+#[derive(Default)]
+struct PreparedConfigs {
+    /// By account id and the value the file carries.
+    supplied: HashMap<(String, String), SealedConfig>,
+    /// For an account that arrives without a login. A missing key only fails
+    /// the import where such an account turns out to be new.
+    empty: HashMap<String, Result<SealedConfig, String>>,
+}
+
+impl PreparedConfigs {
+    /// Checks every config the file supplies, also in rows skipped later.
+    fn new(accounts: &[PortableRow], key: Result<[u8; 32], String>) -> Result<Self, String> {
+        let mut configs = Self::default();
+        for row in accounts {
+            let id = value(row, "id");
+            if let Some(stored) = supplied_config(row) {
+                let id = id.ok_or("import accounts: row without id")?;
+                let key = key.as_ref().map_err(Clone::clone)?;
+                let sealed = reseal(key, id, row, stored)?;
+                configs.supplied.insert((id.into(), stored.into()), sealed);
+            } else if let Some(id) = id {
+                let sealed = key
+                    .as_ref()
+                    .map_err(Clone::clone)
+                    .and_then(|key| SealedConfig::seal_with(id, "{}", key));
+                configs.empty.insert(id.into(), sealed);
+            }
+        }
+        Ok(configs)
+    }
 }
 
 async fn insert_account(
@@ -447,14 +500,19 @@ async fn write_account(
     conn: &mut SqliteConnection,
     columns: &PortableColumns,
     row: &PortableRow,
+    configs: &PreparedConfigs,
 ) -> Result<u64, String> {
     let table = columns.table;
     let update = update_statement(columns, row)?;
     let id = value(row, "id").ok_or("import accounts: row without id")?;
+    let unprepared = || format!("import accounts: {id} was not part of the checked rows");
     // A missing or redacted config keeps the one that is here.
-    let supplied = match value(row, SEALED_COLUMN) {
-        None | Some(REDACTED_MARKER) => None,
-        Some(stored) => Some(reseal(id, row, stored)?),
+    let supplied = match supplied_config(row) {
+        Some(stored) => {
+            let key = (id.to_string(), stored.to_string());
+            Some(configs.supplied.get(&key).ok_or_else(unprepared)?)
+        }
+        None => None,
     };
     let failed = |err: sqlx::Error| format!("import {}: {err}", table.name);
     let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?)")
@@ -466,16 +524,19 @@ async fn write_account(
     if !exists {
         let config = match supplied {
             Some(config) => config,
-            None => SealedConfig::seal(id, "{}")?,
+            None => configs
+                .empty
+                .get(id)
+                .ok_or_else(unprepared)?
+                .as_ref()
+                .map_err(Clone::clone)?,
         };
-        insert_account(conn, id, row, table, &config)
+        insert_account(conn, id, row, table, config)
             .await
             .map_err(failed)?;
         written = 1;
     } else if let Some(config) = supplied {
-        set_account_config(conn, id, &config)
-            .await
-            .map_err(failed)?;
+        set_account_config(conn, id, config).await.map_err(failed)?;
         written = 1;
     }
     if let Some(statement) = update {
@@ -496,15 +557,27 @@ async fn write_account(
 /// Dropping it rolls everything back.
 pub struct PortableImport {
     tx: Transaction<'static, Sqlite>,
+    configs: PreparedConfigs,
 }
 
 impl PortableImport {
-    pub async fn begin(pool: &SqlitePool) -> Result<Self, String> {
+    /// `accounts` are the account rows of the file. Every config they supply is
+    /// checked here, and only these rows can be written later.
+    pub async fn begin(pool: &SqlitePool, accounts: &[PortableRow]) -> Result<Self, String> {
+        Self::begin_with_key(pool, accounts, crypto::master_key()).await
+    }
+
+    async fn begin_with_key(
+        pool: &SqlitePool,
+        accounts: &[PortableRow],
+        key: impl Future<Output = Result<[u8; 32], String>>,
+    ) -> Result<Self, String> {
+        let configs = PreparedConfigs::new(accounts, key.await)?;
         let tx = pool
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(|err| err.to_string())?;
-        Ok(Self { tx })
+        Ok(Self { tx, configs })
     }
 
     /// For the caller's checks, which have to see what the import writes to.
@@ -538,7 +611,7 @@ impl PortableImport {
             None => None,
         };
         let written = if table.name == "accounts" {
-            write_account(&mut self.tx, columns, row).await?
+            write_account(&mut self.tx, columns, row, &self.configs).await?
         } else {
             execute(&mut self.tx, table, upsert_statement(columns, row)?).await?
         };
@@ -562,7 +635,8 @@ impl PortableImport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::utils::crypto::{encrypt_aead_with_key, seed_master_key_for_tests, SecretContext};
+    use crate::accounts::decrypt_account_config;
+    use crate::utils::crypto::{encrypt_aead_with_key, seed_master_key_for_tests};
     use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 
     const LOGIN: &str = r#"{"imap":{"password":"hunter2"}}"#;
@@ -610,7 +684,7 @@ mod tests {
     }
 
     async fn import_accounts(pool: &SqlitePool, rows: &[PortableRow]) -> Result<(), String> {
-        let mut import = PortableImport::begin(pool).await?;
+        let mut import = PortableImport::begin(pool, rows).await?;
         let columns = import.columns(table("accounts")).await?;
         for item in rows {
             import.write_row(&columns, item).await?;
@@ -755,6 +829,108 @@ mod tests {
         }
     }
 
+    /// `enc:v1` as written before ciphertexts were bound to their row.
+    fn seal_v1(plain: &str) -> String {
+        use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit, Nonce};
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let nonce = *b"satchel-nonc";
+        let ciphertext = Aes256Gcm::new_from_slice(&[7; 32])
+            .unwrap()
+            .encrypt(&Nonce::from(nonce), plain.as_bytes())
+            .unwrap();
+        format!(
+            "enc:v1:{}:{}",
+            STANDARD.encode(nonce),
+            STANDARD.encode(ciphertext)
+        )
+    }
+
+    /// Nothing says which account an `enc:v1` value was written for.
+    #[tokio::test]
+    async fn a_legacy_config_is_refused_for_any_account() {
+        let pool = migrated_pool().await;
+        let before = seed_login(&pool).await;
+        let legacy = seal_v1(LOGIN);
+        // It does open with this profile's key, under whichever id is asked.
+        for id in ["account", "another-account"] {
+            assert_eq!(opened(id, &legacy), LOGIN);
+        }
+        for id in ["account", "another-account"] {
+            let rows = [
+                account_row("fresh", &[]),
+                account_row(id, &[("config", legacy.as_str())]),
+            ];
+            let error = import_accounts(&pool, &rows).await.unwrap_err();
+            assert!(error.contains(CONFIG_REJECTED), "{id}: {error}");
+            let accounts: Vec<(String, String, String)> =
+                sqlx::query_as("SELECT id, config, display_name FROM accounts")
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(
+                accounts,
+                [("account".into(), before.clone(), "Local".into())],
+                "{id}"
+            );
+        }
+    }
+
+    /// The key may need the profile lock, whose holder may want the writer.
+    /// What it returns is the only key the import uses.
+    #[tokio::test]
+    async fn the_key_is_resolved_before_the_write_lock_and_used_for_all_of_it() {
+        let profile = tempfile::tempdir().unwrap();
+        let options = SqliteConnectOptions::new()
+            .filename(profile.path().join("satchel.db"))
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .busy_timeout(std::time::Duration::from_millis(100));
+        let connect = || {
+            SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect_with(options.clone())
+        };
+        seed_master_key_for_tests();
+        let pool = connect().await.unwrap();
+        sqlx::migrate!("./src/db/migrations")
+            .run(&pool)
+            .await
+            .unwrap();
+        let reset = connect().await.unwrap();
+        const KEY: [u8; 32] = [9; 32];
+        let resolve = async {
+            let writer = reset.begin_with("BEGIN IMMEDIATE").await;
+            writer
+                .map_err(|err| format!("the import already writes: {err}"))?
+                .rollback()
+                .await
+                .map_err(|err| err.to_string())?;
+            Ok(KEY)
+        };
+        let supplied =
+            SealedConfig::seal_with("supplied", LOGIN, &KEY).expect("seal under the other key");
+        let rows = [
+            account_row("supplied", &[("config", supplied.as_str())]),
+            account_row("empty", &[]),
+        ];
+
+        let mut import = PortableImport::begin_with_key(&pool, &rows, resolve)
+            .await
+            .unwrap();
+        let columns = import.columns(table("accounts")).await.unwrap();
+        for item in &rows {
+            import.write_row(&columns, item).await.unwrap();
+        }
+        import.commit().await.unwrap();
+
+        for (id, expected) in [("supplied", LOGIN), ("empty", "{}")] {
+            let (config, _, _) = stored(&pool, id).await;
+            let plain =
+                crypto::decrypt_with_key(&config, &KEY, SecretContext::account_config(id)).unwrap();
+            assert_eq!(plain, expected, "{id}");
+        }
+    }
+
     /// Checks made through the import stay true until it commits.
     #[tokio::test]
     async fn no_other_writer_commits_between_the_first_read_and_the_import() {
@@ -783,7 +959,7 @@ mod tests {
             .execute(&competitor)
         };
 
-        let mut import = PortableImport::begin(&pool).await.unwrap();
+        let mut import = PortableImport::begin(&pool, &[]).await.unwrap();
         let columns = import.columns(table("local_webhooks")).await.unwrap();
         let seen: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM local_webhooks")
             .fetch_one(import.connection())
@@ -868,7 +1044,7 @@ mod tests {
         .await
         .unwrap();
         let webhooks = table("local_webhooks");
-        let mut import = PortableImport::begin(&pool).await.unwrap();
+        let mut import = PortableImport::begin(&pool, &[]).await.unwrap();
         let columns = import.columns(webhooks).await.unwrap();
         let mut incoming = row(&[
             ("id", "hook"),

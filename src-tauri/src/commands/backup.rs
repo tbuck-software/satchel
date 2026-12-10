@@ -904,19 +904,24 @@ async fn apply_platform_export(
     pool: &SqlitePool,
     parsed: &PlatformDataExport,
 ) -> Result<ImportOutcome, String> {
-    apply_platform_export_unless(app, pool, parsed, || {
-        IMPORT_CANCELLED.swap(false, Ordering::SeqCst)
-    })
+    apply_platform_export_unless(
+        pool,
+        parsed,
+        || IMPORT_CANCELLED.swap(false, Ordering::SeqCst),
+        |progress| emit_import_progress(app, progress),
+    )
     .await
 }
 
-/// [`apply_platform_export`] with the cancel request as a parameter. It is asked
-/// before every table and once more before the commit.
+const IMPORT_CANCELLED_ERROR: &str = "backend.errors.importCancelled";
+
+/// [`apply_platform_export`] with the cancel request and the progress events as
+/// parameters. The last event says how the run ended, whichever way it did.
 async fn apply_platform_export_unless(
-    app: Option<&tauri::AppHandle>,
     pool: &SqlitePool,
     parsed: &PlatformDataExport,
-    mut cancelled: impl FnMut() -> bool + Send,
+    cancelled: impl FnMut() -> bool + Send,
+    mut emit: impl FnMut(&ImportProgress) + Send,
 ) -> Result<ImportOutcome, String> {
     let mut progress = ImportProgress {
         kind: "platform".into(),
@@ -924,25 +929,46 @@ async fn apply_platform_export_unless(
         running: true,
         ..ImportProgress::default()
     };
-    emit_import_progress(app, &progress);
+    emit(&progress);
 
-    let mut import = PortableImport::begin(pool).await?;
+    let result = write_platform_export(pool, parsed, cancelled, || {
+        progress.done += 1;
+        emit(&progress);
+    })
+    .await;
+
+    let reason = match &result {
+        Ok(_) => "completed",
+        Err(error) if error == IMPORT_CANCELLED_ERROR => "cancelled",
+        Err(_) => "error",
+    };
+    progress.running = false;
+    progress.finished_reason = Some(reason.into());
+    emit(&progress);
+    result
+}
+
+/// `cancelled` is asked before every table and once more before the commit.
+async fn write_platform_export(
+    pool: &SqlitePool,
+    parsed: &PlatformDataExport,
+    mut cancelled: impl FnMut() -> bool + Send,
+    mut next_table: impl FnMut() + Send,
+) -> Result<ImportOutcome, String> {
+    let accounts = parsed.tables.get("accounts").map_or(&[][..], Vec::as_slice);
+    let mut import = PortableImport::begin(pool, accounts).await?;
     let mut outcome = ImportOutcome::default();
     let mut skipped = SkippedParents::default();
     let mut tables = PORTABLE_TABLES.iter();
     loop {
         if cancelled() {
             import.rollback().await?;
-            progress.running = false;
-            progress.finished_reason = Some("cancelled".into());
-            emit_import_progress(app, &progress);
-            return Err("backend.errors.importCancelled".to_string());
+            return Err(IMPORT_CANCELLED_ERROR.to_string());
         }
         let Some(table) = tables.next() else {
             break;
         };
-        progress.done += 1;
-        emit_import_progress(app, &progress);
+        next_table();
         let Some(rows) = parsed.tables.get(table.name) else {
             continue;
         };
@@ -961,10 +987,6 @@ async fn apply_platform_export_unless(
         }
     }
     import.commit().await?;
-
-    progress.running = false;
-    progress.finished_reason = Some("completed".into());
-    emit_import_progress(app, &progress);
     Ok(outcome)
 }
 
@@ -3367,6 +3389,59 @@ mod tests {
         assert_eq!(names, ("Account".into(), "Sig".into()));
     }
 
+    /// A row the import would skip is still checked first.
+    #[tokio::test]
+    async fn a_skipped_feed_with_a_plaintext_config_rejects_the_whole_file() {
+        let source = migrated_pool().await;
+        seed_account_with_children(&source).await;
+        let (mut export, _) = collect_platform_export(&source).await.expect("export");
+        let accounts = export.tables.get_mut("accounts").expect("accounts");
+        let mut feed = accounts[0].clone();
+        for (column, value) in [
+            ("id", "feed"),
+            ("kind", "rss"),
+            ("provider", "rss"),
+            ("email", "http://169.254.169.254/latest"),
+            ("config", r#"{"imap":{"password":"x"}}"#),
+        ] {
+            feed.insert(column.into(), Some(value.into()));
+        }
+        accounts.push(feed);
+        let target = migrated_pool().await;
+
+        let error = apply_platform_export(None, &target, &export)
+            .await
+            .expect_err("a plaintext config");
+
+        assert_eq!(
+            CommandError::from(error).key,
+            "backend.errors.importAccountConfigRejected"
+        );
+        assert_eq!(row_count(&target, "accounts").await, 0);
+    }
+
+    /// Without a last event the progress bar and Cancel stay on screen.
+    #[tokio::test]
+    async fn a_rejected_import_reports_that_it_ended() {
+        let pool = migrated_pool().await;
+        seed_account_with_children(&pool).await;
+        let (mut export, _) = collect_platform_export(&pool).await.expect("export");
+        export.tables.get_mut("accounts").expect("accounts")[0]
+            .insert("config".into(), Some("plaintext".into()));
+        let mut events = Vec::new();
+
+        apply_platform_export_unless(
+            &pool,
+            &export,
+            || false,
+            |progress| events.push((progress.running, progress.finished_reason.clone())),
+        )
+        .await
+        .expect_err("a plaintext config");
+
+        assert_eq!(events, [(true, None), (false, Some("error".into()))]);
+    }
+
     /// A cancel that arrives while the last table is written still counts.
     #[tokio::test]
     async fn a_cancel_before_the_commit_rolls_the_whole_import_back() {
@@ -3376,14 +3451,22 @@ mod tests {
         let target = migrated_pool().await;
         let mut asked = 0;
 
-        let error = apply_platform_export_unless(None, &target, &export, || {
-            asked += 1;
-            asked > PORTABLE_TABLES.len()
-        })
+        let mut last = None;
+
+        let error = apply_platform_export_unless(
+            &target,
+            &export,
+            || {
+                asked += 1;
+                asked > PORTABLE_TABLES.len()
+            },
+            |progress| last = progress.finished_reason.clone(),
+        )
         .await
         .expect_err("cancelled");
 
         assert_eq!(error, "backend.errors.importCancelled");
+        assert_eq!(last.as_deref(), Some("cancelled"));
         for table in ["accounts", "signatures", "local_webhooks"] {
             assert_eq!(row_count(&target, table).await, 0, "{table}");
         }

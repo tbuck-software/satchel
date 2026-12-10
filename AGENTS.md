@@ -237,7 +237,7 @@ im App-Crate lautet der Pfad `"../crates/satchel-core/src/db/migrations"`.
   (`src-tauri/tests/credential_choke_point.rs`, je Funktion und je SQL-Statement
   geprüft, `const`-SQL-Strings eingeschlossen). Repositories
   schreiben die Spalte nur mit einem `SealedConfig` (nur `SealedConfig::seal`
-  erzeugt eines); Funktionen, die sie noch versiegelt zurückgeben, stehen
+  und `seal_with` erzeugen eines, beide verschlüsseln); Funktionen, die sie noch versiegelt zurückgeben, stehen
   einzeln in `SEALED_READERS`, die Zahl darf nur fallen.
 - Jeder neue `#[tauri::command]` braucht einen Aufrufer in
   `src/services/backend.ts` — `backend.ipc-coverage.test.ts` schlägt sonst fehl.

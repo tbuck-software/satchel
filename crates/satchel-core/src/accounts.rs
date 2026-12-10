@@ -161,6 +161,16 @@ impl SealedConfig {
         encrypt_account_config(account_id, config_json).map(Self)
     }
 
+    /// [`SealedConfig::seal`] with a key the caller resolved earlier.
+    pub fn seal_with(account_id: &str, config_json: &str, key: &[u8; 32]) -> Result<Self, String> {
+        crate::utils::crypto::encrypt_aead_with_key(
+            config_json,
+            key,
+            crate::utils::crypto::SecretContext::account_config(account_id),
+        )
+        .map(Self)
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
