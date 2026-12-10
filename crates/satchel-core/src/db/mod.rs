@@ -145,13 +145,8 @@ pub async fn apply_pending_restore(profile_dir: &std::path::Path) -> Result<bool
     if !crate::backup::restore_staged(profile_dir) {
         return Ok(false);
     }
-    let mut loaded = crate::utils::crypto::load_or_create_master_key(profile_dir);
-    // The restore cannot wait for a window that would explain the system's question.
-    if matches!(&loaded, Err(error) if error == crate::utils::crypto::KEYCHAIN_PROMPT_PENDING) {
-        crate::utils::crypto::consent_to_keychain_prompts();
-        loaded = crate::utils::crypto::load_or_create_master_key(profile_dir);
-    }
-    let live = LiveKey::from_load(loaded);
+    // Silent: an entry macOS would ask about leaves the staging for later.
+    let live = LiveKey::from_load(crate::utils::crypto::load_or_create_master_key(profile_dir));
     apply_pending_restore_with(profile_dir, live, &crate::utils::crypto::OsKeyEntries).await
 }
 

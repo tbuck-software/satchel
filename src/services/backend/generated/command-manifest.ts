@@ -7347,6 +7347,24 @@ export default {
                         "kind": "value"
                     }
                 },
+                "keychain_restore_continue": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "keychain_restore_message": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "keychain_restore_title": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
                 "lang": {
                     "required": false,
                     "shape": {

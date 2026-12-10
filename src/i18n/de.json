@@ -2368,6 +2368,11 @@
       "message": "Änderungen und Anhänge können verloren gehen.",
       "wait": "Weiter warten"
     },
+    "keychainRestore": {
+      "continue": "Fortfahren",
+      "message": "Satchel muss dafür seinen Schlüssel aus dem Schlüsselbund lesen; macOS fragt dabei nach deinem Passwort. Bei Abbrechen bleiben deine jetzigen Daten, und Satchel fragt beim nächsten Start wieder.",
+      "title": "Wiederherstellung abschließen"
+    },
     "notifications": {
       "actionFailedMessage": "{action} wurde lokal gespeichert. Der Serverabgleich wird weiter versucht.",
       "actionFailedTitle": "Aktion konnte nicht ausgeführt werden",

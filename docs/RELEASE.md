@@ -104,7 +104,9 @@ they say so before it does. In-app updates do not.
 Every keychain call is silent first, and all of them take turns. If macOS would
 have to ask, a banner says why; **Continue** lets that one entry ask once. A
 refusal leaves the sign-ins locked and is not repeated until **Try again**. If
-the system's question cannot be switched off, the entry is not touched.
+the system's question cannot be switched off, the entry is not touched. A staged
+restore is applied before any window exists, so it explains in a native dialog;
+**Cancel** keeps the staged backup and its key.
 
 ### Acceptance test for the keychain questions
 
@@ -130,7 +132,12 @@ VM with a throwaway user account, never a machine that holds real Satchel data.
 7. **Concurrent access.** Start B afresh, click **Continue**, and while the
    question is open start a sync and a backup. No second question appears before
    the first is answered, and none without an explanation.
-8. Delete the account's keychain: `security delete-keychain fixture.keychain`.
+8. **Staged restore.** In fixture A stage a restore from a backup, quit, and
+   start fixture B. A Satchel dialog explains before any macOS question;
+   **Cancel** starts with the old data and keeps the restore pending, and the
+   next start asks again. With **Start minimized** and a login start, nothing is
+   asked until the window is opened.
+9. Delete the account's keychain: `security delete-keychain fixture.keychain`.
 
 ### Signing local installs
 

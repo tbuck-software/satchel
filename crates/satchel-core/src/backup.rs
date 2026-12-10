@@ -225,9 +225,55 @@ pub fn recovery_in_progress(profile: &Path) -> bool {
     profile.join(APPLYING).exists()
 }
 
+/// Keychain accounts holding a restored key that may not be the profile's yet.
+pub(crate) fn pending_recovery_accounts(profile: &Path) -> Vec<String> {
+    let staged = [READY, APPLYING]
+        .into_iter()
+        .filter_map(|name| read_manifest(&profile.join(name)).ok()?.staged_key);
+    let adopted = fs::read(profile.join(KEY_CHECK))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<AdoptedKey>(&bytes).ok())
+        .map(|adopted| adopted.staged_key);
+    let mut accounts: Vec<String> = staged.chain(adopted).collect();
+    accounts.dedup();
+    accounts
+}
+
+/// Whether applying the staged restore needs an entry the system has to ask about.
+fn restore_awaits_keychain(
+    profile: &Path,
+    entries: &dyn KeyEntries,
+    live: &dyn Fn() -> Result<[u8; 32], String>,
+) -> bool {
+    let asks = |error: String| crate::utils::keychain_gate::is_keychain_access_error(&error);
+    restore_staged(profile)
+        && (live().err().is_some_and(asks)
+            || pending_recovery_accounts(profile)
+                .iter()
+                .any(|account| entries.read(account).err().is_some_and(asks)))
+}
+
+/// Has `ask` explain and agree until the staged restore can read its keys.
+/// `false` when the user declines: the staging and its key stay for later.
+pub fn consent_for_restore(
+    profile: &Path,
+    entries: &dyn KeyEntries,
+    live: &dyn Fn() -> Result<[u8; 32], String>,
+    ask: &mut dyn FnMut() -> bool,
+    consent: &dyn Fn(),
+) -> bool {
+    while restore_awaits_keychain(profile, entries, live) {
+        if !ask() {
+            return false;
+        }
+        consent();
+    }
+    true
+}
+
 /// Whether an unfinished recovery still owns the live database. It does not if
 /// the swap never happened and no sidecar is left to move back.
-pub(crate) fn blocks_open(profile: &Path) -> bool {
+pub fn blocks_open(profile: &Path) -> bool {
     let path = profile.join(APPLYING);
     if !path.exists() {
         return false;
@@ -1430,6 +1476,66 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(evidence.authenticates(&BACKUP_KEY));
+    }
+
+    #[tokio::test]
+    async fn a_staged_key_that_needs_permission_is_asked_for_and_never_dropped() {
+        const PENDING: &str = crate::utils::keychain_gate::KEYCHAIN_PROMPT_PENDING;
+        let directory = tempfile::tempdir().unwrap();
+        let (profile, entries, live) = staged_adoption(directory.path()).await;
+        let staged = pending_recovery_accounts(&profile);
+        assert_eq!(staged.len(), 1);
+        *entries.asks.lock().unwrap() = Some(staged[0].clone());
+        // The live key is gone, not waiting for permission.
+        let no_key = || Err(master_key_guard::CREDENTIAL_KEY_MISSING.to_string());
+
+        assert!(!start(&profile, &entries).await.unwrap());
+        let mut asked = 0;
+        let declined = !consent_for_restore(
+            &profile,
+            &entries,
+            &no_key,
+            &mut || {
+                asked += 1;
+                false
+            },
+            &|| panic!("declined"),
+        );
+        assert!(declined && asked == 1);
+        assert_untouched(&profile, &entries, &live);
+        assert_eq!(staged_keys(&entries), [BACKUP_KEY]);
+
+        assert!(consent_for_restore(
+            &profile,
+            &entries,
+            &no_key,
+            &mut || true,
+            &|| *entries.asks.lock().unwrap() = None,
+        ));
+        assert!(start(&profile, &entries).await.unwrap());
+        assert_eq!(profile_key(&entries, &profile), Some(BACKUP_KEY));
+        // Adopted but unconfirmed: still somewhere to look before "lost".
+        assert_eq!(pending_recovery_accounts(&profile), staged);
+
+        // A live key waiting for permission is asked about too.
+        let directory = tempfile::tempdir().unwrap();
+        let (profile, entries, _) = staged_adoption(directory.path()).await;
+        let waiting = std::cell::Cell::new(true);
+        let live_key = || {
+            if waiting.get() {
+                Err(PENDING.to_string())
+            } else {
+                no_key()
+            }
+        };
+        assert!(consent_for_restore(
+            &profile,
+            &entries,
+            &live_key,
+            &mut || true,
+            &|| waiting.set(false),
+        ));
+        assert!(!waiting.get());
     }
 
     #[tokio::test]

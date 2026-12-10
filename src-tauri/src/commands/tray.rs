@@ -237,6 +237,8 @@ pub fn install_tray(app: &AppHandle, pending_thread_ids: Vec<String>) -> Result<
 }
 
 pub(crate) fn show_main(app: &AppHandle) {
+    #[cfg(target_os = "macos")]
+    crate::utils::restore_permission::window_opened(app);
     clear_new_mail(app);
     hide_tray_popover(app);
     if let Some(window) = app.get_webview_window("main") {

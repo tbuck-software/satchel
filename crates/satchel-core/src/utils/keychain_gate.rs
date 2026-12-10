@@ -134,6 +134,8 @@ mod gate {
         /// Explained: the next call may ask.
         consented: Vec<String>,
         denied: Vec<String>,
+        /// Keys read after the user was asked.
+        answered: Vec<(String, [u8; 32])>,
     }
 
     pub(crate) struct PromptGate {
@@ -173,6 +175,7 @@ mod gate {
                     pending: Vec::new(),
                     consented: Vec::new(),
                     denied: Vec::new(),
+                    answered: Vec::new(),
                 }),
                 turn: Mutex::new(()),
                 switch,
@@ -192,6 +195,42 @@ mod gate {
             for account in asked {
                 remember(&mut entries.consented, &account);
             }
+        }
+
+        /// Reads a key entry. One the user was asked for is kept for the
+        /// process: after "Allow" once, the next read would ask again.
+        pub(crate) fn read_key(
+            &self,
+            account: &str,
+            read: impl FnOnce() -> Result<Option<[u8; 32]>, KeychainFailure>,
+        ) -> Result<Option<[u8; 32]>, String> {
+            let asking = {
+                let entries = self.entries();
+                if let Some((_, key)) = entries.answered.iter().find(|(name, _)| name == account) {
+                    return Ok(Some(*key));
+                }
+                entries.consented.iter().any(|entry| entry == account)
+            };
+            let key = self.run(account, read)?;
+            if let (true, Some(key)) = (asking, key) {
+                self.entries().answered.push((account.to_string(), key));
+            }
+            Ok(key)
+        }
+
+        /// Writes or deletes an entry.
+        pub(crate) fn change<T>(
+            &self,
+            account: &str,
+            call: impl FnOnce() -> Result<T, KeychainFailure>,
+        ) -> Result<T, String> {
+            self.entries().answered.retain(|(name, _)| name != account);
+            self.run(account, call)
+        }
+
+        /// The kept keys turned out wrong: read the keychain again.
+        pub(crate) fn forget_keys(&self) {
+            self.entries().answered.clear();
         }
 
         /// Runs one keychain call on `account`, asking the user only with consent.
@@ -360,6 +399,24 @@ mod gate {
                 );
             }
             assert!(gate.run("a", || Ok(())).is_ok());
+        }
+
+        #[test]
+        fn a_key_allowed_once_is_not_asked_for_twice() {
+            let gate = PromptGate::new(switch(true, false));
+            let asks = || -> Result<Option<[u8; 32]>, KeychainFailure> {
+                status(INTERACTION_NOT_ALLOWED).map(|()| None)
+            };
+            gate.read_key("a", asks).unwrap_err();
+            gate.consent();
+            assert_eq!(gate.read_key("a", || Ok(Some([1; 32]))), Ok(Some([1; 32])));
+            assert_eq!(gate.read_key("a", || panic!("kept")), Ok(Some([1; 32])));
+            // A write replaces what was kept.
+            gate.change("a", || Ok(())).unwrap();
+            assert_eq!(gate.read_key("a", || Ok(None)), Ok(None));
+            // A silent read is not kept: the entry may change under us.
+            assert_eq!(gate.read_key("b", || Ok(Some([2; 32]))), Ok(Some([2; 32])));
+            assert_eq!(gate.read_key("b", || Ok(None)), Ok(None));
         }
 
         #[test]

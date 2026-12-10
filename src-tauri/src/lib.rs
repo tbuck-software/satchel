@@ -228,6 +228,12 @@ pub fn run() {
                 .set_plugin_dirs(vec![profile_dir.join("plugins")]);
             commands::mobile_notifications::initialize_mobile_notification_bridge(app.handle());
 
+            // A staged restore is applied by connect_pools; ask for its keys first.
+            #[cfg(target_os = "macos")]
+            let asked_for_window = utils::restore_permission::before_database(&profile_dir);
+            #[cfg(all(desktop, not(target_os = "macos")))]
+            let asked_for_window = false;
+
             // Pool MUST be initialized before the queue worker spawns.
             let pool = tauri::async_runtime::block_on(db::connect_pools(profile_dir.join("satchel.db")))
                 .map_err(std::io::Error::other)?;
@@ -270,7 +276,8 @@ pub fn run() {
             app.manage(read_pool);
             // Checked once the pool exists; the window may show for a frame.
             #[cfg(desktop)]
-            if commands::tray::launched_by_autostart(std::env::args())
+            if !asked_for_window
+                && commands::tray::launched_by_autostart(std::env::args())
                 && tauri::async_runtime::block_on(commands::tray::start_minimized_enabled(&pool))
             {
                 if let Some(window) = app.get_webview_window("main") {

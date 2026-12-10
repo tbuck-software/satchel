@@ -228,6 +228,8 @@ pub async fn verify_master_key_against(
         .map_err(|err| err.to_string())?;
     if check == master_key_guard::KeyCheck::Mismatch {
         MASTER_KEY.forget();
+        #[cfg(desktop)]
+        GATE.forget_keys();
     }
     Ok(check)
 }
@@ -689,7 +691,8 @@ pub fn stored_candidate_keys(profile_dir: &Path) -> (Vec<[u8; 32]>, Option<Strin
     {
         let account = profile_keyring_account(profile_dir);
         let accounts = std::iter::once(account.clone())
-            .chain(canonical_keyring_account(profile_dir).filter(|alias| *alias != account));
+            .chain(canonical_keyring_account(profile_dir).filter(|alias| *alias != account))
+            .chain(crate::backup::pending_recovery_accounts(profile_dir));
         let mut results = profile_key_files(profile_dir);
         results.extend(accounts.map(|account| load_keychain_account(&account)));
         results.push(load_master_key_from_keychain());
@@ -725,6 +728,8 @@ pub fn load_master_key_locked(profile_dir: &Path) -> Result<[u8; 32], String> {
     {
         let account = profile_keyring_account(profile_dir);
         let alias = canonical_keyring_account(profile_dir).filter(|alias| *alias != account);
+        let staged = crate::backup::pending_recovery_accounts(profile_dir);
+        let guard = |candidate: Option<&[u8; 32]>| master_key_guard::admit(profile_dir, candidate);
         let key = load_desktop_master_key(
             profile_dir,
             || load_keychain_account(&account),
@@ -737,9 +742,16 @@ pub fn load_master_key_locked(profile_dir: &Path) -> Result<[u8; 32], String> {
             },
             // Another spelling of this profile's own path.
             || alias.as_deref().map_or(Ok(None), load_keychain_account),
-            load_master_key_from_keychain,
+            || {
+                staged_or_shared(
+                    &staged,
+                    load_keychain_account,
+                    &guard,
+                    load_master_key_from_keychain,
+                )
+            },
             plaintext_fallback_allowed(),
-            |candidate| master_key_guard::admit(profile_dir, candidate),
+            &guard,
         )?;
         // Only an authenticated key reaches this point; best effort for a
         // changed path spelling.
@@ -1031,6 +1043,8 @@ pub(crate) mod memory {
     pub(crate) struct MemoryEntries {
         pub(crate) entries: Mutex<HashMap<String, [u8; 32]>>,
         pub(crate) broken: Mutex<Option<String>>,
+        /// An account the system would have to ask about.
+        pub(crate) asks: Mutex<Option<String>>,
         pub(crate) read_only: std::sync::atomic::AtomicBool,
         pub(crate) after_write: Mutex<Option<WriteHook>>,
         pub(crate) keep_on_delete: std::sync::atomic::AtomicBool,
@@ -1058,6 +1072,9 @@ pub(crate) mod memory {
         fn read(&self, account: &str) -> Result<Option<[u8; 32]>, String> {
             if self.broken.lock().unwrap().as_deref() == Some(account) {
                 return Err("unreadable".into());
+            }
+            if self.asks.lock().unwrap().as_deref() == Some(account) {
+                return Err(crate::utils::keychain_gate::KEYCHAIN_PROMPT_PENDING.into());
             }
             Ok(self.entries.lock().unwrap().get(account).copied())
         }
@@ -1255,7 +1272,26 @@ fn profile_keyring_account(profile_dir: &Path) -> String {
 
 #[cfg(desktop)]
 fn load_keychain_account(account: &str) -> Result<Option<[u8; 32]>, String> {
-    GATE.run(account, || read_os_entry(account))
+    GATE.read_key(account, || read_os_entry(account))
+}
+
+/// A restored key that has not reached the profile's entry may be the only one
+/// left, so it is tried before the shared entry.
+#[cfg(desktop)]
+fn staged_or_shared(
+    staged: &[String],
+    read: impl Fn(&str) -> Result<Option<[u8; 32]>, String>,
+    guard: &impl Fn(Option<&[u8; 32]>) -> Result<(), String>,
+    shared: impl FnOnce() -> Result<Option<[u8; 32]>, String>,
+) -> Result<Option<[u8; 32]>, String> {
+    for account in staged {
+        if let Some(key) = read(account)? {
+            if admits(guard, &key, &mut false)? {
+                return Ok(Some(key));
+            }
+        }
+    }
+    shared()
 }
 
 #[cfg(desktop)]
@@ -1302,7 +1338,7 @@ fn migrate_into_keychain(
 
 #[cfg(desktop)]
 fn store_keychain_account(account: &str, key: &[u8; 32]) -> Result<(), String> {
-    GATE.run(account, || {
+    GATE.change(account, || {
         keyring::Entry::new(KEYRING_SERVICE, account)
             .and_then(|entry| entry.set_password(&STANDARD.encode(key)))
             .map_err(|err| KeychainFailure::keyring(&err))
@@ -1311,7 +1347,7 @@ fn store_keychain_account(account: &str, key: &[u8; 32]) -> Result<(), String> {
 
 #[cfg(desktop)]
 fn delete_keychain_account(account: &str) -> Result<(), String> {
-    GATE.run(account, || {
+    GATE.change(account, || {
         let entry =
             keyring::Entry::new(KEYRING_SERVICE, account).map_err(KeychainFailure::other)?;
         match entry.delete_credential() {
@@ -2644,6 +2680,37 @@ mod desktop_migration_tests {
                 refusal
             );
         }
+    }
+
+    /// After a restore adopted a key, the staged entry may be the only copy.
+    #[test]
+    fn a_staged_copy_that_needs_permission_is_not_a_lost_key() {
+        let profile = tempfile::tempdir().unwrap();
+        seal_database(profile.path(), &[3; 32]);
+        let staged = ["staged".to_string()];
+        let load = |read: Result<Option<[u8; 32]>, String>| {
+            let guard = real_guard(profile.path());
+            load_desktop_master_key(
+                profile.path(),
+                || Ok(None),
+                |_| Ok(()),
+                || Ok(None),
+                || staged_or_shared(&staged, |_| read.clone(), &guard, || Ok(None)),
+                true,
+                real_guard(profile.path()),
+            )
+        };
+
+        assert_eq!(
+            load(Err(KEYCHAIN_PROMPT_PENDING.into())).unwrap_err(),
+            KEYCHAIN_PROMPT_PENDING
+        );
+        assert_eq!(load(Ok(Some([3; 32]))), Ok([3; 32]));
+        // A staged key that opens nothing is passed over.
+        assert_eq!(
+            load(Ok(Some([4; 32]))).unwrap_err(),
+            master_key_guard::CREDENTIAL_KEY_MISSING
+        );
     }
 
     #[test]

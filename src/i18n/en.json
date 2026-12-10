@@ -2368,6 +2368,11 @@
       "message": "Quitting now may lose unsaved drafts and attachments.",
       "wait": "Keep Waiting"
     },
+    "keychainRestore": {
+      "continue": "Continue",
+      "message": "Satchel needs to read its key from the keychain to finish, so macOS will ask for your password. If you cancel, your current data stays and Satchel asks again at the next start.",
+      "title": "Finish restoring your backup"
+    },
     "notifications": {
       "actionFailedMessage": "{action} was saved locally. Server sync will keep trying.",
       "actionFailedTitle": "Action could not be completed",
