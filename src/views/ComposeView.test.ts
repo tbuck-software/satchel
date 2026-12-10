@@ -396,14 +396,23 @@ describe('composer fields and actions', () => {
     }
   });
 
-  it.each([
+  const pdf = (filename: string, content_base64: string) => ({
+    filename, mime_type: 'application/pdf', content_base64, content_id: null, inline: false,
+  });
+  const openings = [
     { opened: 'a blank composer', initialDraftId: undefined },
     { opened: 'the draft itself', initialDraftId: 'draft-1' },
-  ])('restores a conflicting copy into a new draft, from $opened', async ({ initialDraftId }) => {
-    const pdf = (filename: string, content_base64: string) => ({
-      filename, mime_type: 'application/pdf', content_base64, content_id: null, inline: false,
-    });
-    // This window had revision 1; elsewhere the draft got another file since.
+  ];
+
+  /**
+   * Restores a copy of `draft-1`, which is at revision 2 and holds a file this
+   * composer never had, then waits past the next autosave.
+   */
+  async function restoreOverDraft(
+    initialDraftId: string | undefined,
+    base: { baseRevision?: number | null; conflict?: boolean },
+    options: { attachments?: boolean } = {},
+  ) {
     const rows = new Map<string, Record<string, unknown> & { revision: number }>([['draft-1', {
       id: 'draft-1', revision: 2, account_id: 'account-1', subject: 'Theirs', body: 'Their text',
       to: ['someone@example.com'], cc: [], bcc: [], attachments: [pdf('theirs.pdf', 'VGhlaXJz')],
@@ -420,7 +429,7 @@ describe('composer fields and actions', () => {
     });
     harness.realPersistence = true;
     composerBackupPersistence.write({
-      key: 'conflicting-copy', draftId: 'draft-1', baseRevision: 1, conflict: true,
+      key: 'copy-of-draft', draftId: 'draft-1', ...base,
       savedAt: new Date().toISOString(), aliveAt: 0,
       content: {
         accountId: 'account-1', fromAddress: 'me@example.com', fromName: null,
@@ -429,25 +438,48 @@ describe('composer fields and actions', () => {
         signatureId: null, signatureVariant: 'none' as const,
         signatureOverrideText: null, signatureOverrideHtml: null,
       },
-      attachments: [{ id: 'report', filename: 'report.pdf', mime_type: 'application/pdf', content_id: null, inline: false }],
+      ...(options.attachments === false ? {} : {
+        attachments: [{ id: 'report', filename: 'report.pdf', mime_type: 'application/pdf', content_id: null, inline: false }],
+      }),
     });
     vi.useFakeTimers();
     const wrapper = render([], false, { initialBody: '', initialDraftId });
-    try {
-      await vi.advanceTimersByTimeAsync(100);
-      await wrapper.findAll('button').find((button) => button.text() === 'Restore')!.trigger('click');
-      // Past the next autosave.
-      await vi.advanceTimersByTimeAsync(25_000);
-
-      expect(rows.get('draft-1')).toMatchObject({ revision: 2, attachments: [pdf('theirs.pdf', 'VGhlaXJz')] });
-      const mine = [...rows.values()].filter((row) => row !== rows.get('draft-1'));
-      expect(mine).toMatchObject([{ subject: 'Mine', attachments: [pdf('report.pdf', 'UmVwb3J0')] }]);
-      expect(wrapper.text()).toContain('restored as a new draft');
-    } finally {
+    await vi.advanceTimersByTimeAsync(100);
+    await wrapper.findAll('button').find((button) => button.text() === 'Restore')!.trigger('click');
+    await vi.advanceTimersByTimeAsync(25_000);
+    const done = () => {
       wrapper.unmount();
       vi.useRealTimers();
       localStorage.clear();
-    }
+    };
+    return { wrapper, rows, done };
+  }
+
+  it.each([
+    { copy: 'a conflicting copy', base: { baseRevision: 2, conflict: true } },
+    { copy: 'a copy of an older revision', base: { baseRevision: 1 } },
+    { copy: 'a copy written during the first save', base: { baseRevision: null } },
+    { copy: 'a copy of an earlier version', base: {} },
+  ].flatMap((row) => openings.map((opening) => ({ ...row, ...opening }))))(
+    'restores $copy into a new draft, from $opened',
+    async ({ base, initialDraftId }) => {
+      const { wrapper, rows, done } = await restoreOverDraft(initialDraftId, base);
+      try {
+        expect(rows.get('draft-1')).toMatchObject({ revision: 2, attachments: [pdf('theirs.pdf', 'VGhlaXJz')] });
+        const mine = [...rows.values()].filter((row) => row !== rows.get('draft-1'));
+        expect(mine).toMatchObject([{ subject: 'Mine', attachments: [pdf('report.pdf', 'UmVwb3J0')] }]);
+        expect(wrapper.text()).toContain('restored as a new draft');
+      } finally { done(); }
+    },
+  );
+
+  it.each(openings)('restores into the draft a copy that still builds on it, from $opened', async ({ initialDraftId }) => {
+    const { wrapper, rows, done } = await restoreOverDraft(initialDraftId, { baseRevision: 2 });
+    try {
+      expect([...rows.keys()]).toEqual(['draft-1']);
+      expect(rows.get('draft-1')).toMatchObject({ subject: 'Mine', attachments: [pdf('report.pdf', 'UmVwb3J0')] });
+      expect(wrapper.text()).not.toContain('restored as a new draft');
+    } finally { done(); }
   });
 
   it('does not offer an unrelated orphan draft to a composer that opened with a shared file', async () => {

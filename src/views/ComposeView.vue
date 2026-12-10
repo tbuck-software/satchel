@@ -1057,14 +1057,15 @@ async function restoreBackup() {
   if (!offer) return;
   backupOffer.value = null;
   // A blank composer takes over the draft the copy belongs to, if it still exists.
-  // A draft that moved on since is left alone: the copy becomes a draft of its own.
+  // Unless the draft is known to be the one the copy built on, it is left alone
+  // and the copy becomes a draft of its own.
   let asNewDraft = false;
   if (offer.draftId) {
     const loaded = offer.draftId === draftId.value;
     const draft = loaded ? null : await draftsStore.fetchOne(offer.draftId).catch(() => null);
     const revision = loaded ? draftRevision.value : draft?.revision ?? 0;
     asNewDraft = (loaded || Boolean(draft)) && (offer.conflict === true
-      || (offer.baseRevision != null && offer.baseRevision !== revision));
+      || offer.baseRevision == null || offer.baseRevision !== revision);
     if (draft && !asNewDraft) await applyDraft(draft);
   }
   // After the draft, which may already hold some of the files.

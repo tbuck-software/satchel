@@ -43,9 +43,10 @@ das Druck-Sheet.
 (`composer-recovery/<Kopie>/`), sobald der Composer sie annimmt. Die Kopie in
 `localStorage` nennt den ganzen Satz und die Revision, auf der er aufbaut.
 Wiederherstellen hängt die Dateien wieder an; fehlt eine, wird sie genannt und
-die Kopie bleibt. Ist der Entwurf inzwischen weiter (oder war die Kopie in
-einem Konflikt), entsteht ein neuer Entwurf, damit die Anhänge des anderen
-Fensters bleiben.
+die Kopie bleibt. Gibt es den Entwurf noch, wird nur dann in ihn geschrieben,
+wenn die Kopie nachweislich auf seinem Stand aufbaut. Ist er weiter, war die
+Kopie in einem Konflikt oder ist ihr Stand unbekannt (erste Speicherung,
+ältere Kopien), entsteht ein neuer Entwurf.
 
 Ein Konflikt hält das Beenden deshalb nicht mehr auf, sobald die Kopie
 vollständig auf der Platte liegt. Abgelehnt wird nur, wenn das Stagen
