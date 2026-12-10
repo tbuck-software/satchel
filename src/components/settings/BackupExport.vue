@@ -441,7 +441,7 @@ async function exportPlatformNow() {
       busy.value = false;
       return;
     }
-    const result = await backendExportPlatformData({ path, redactSensitive: true });
+    const result = await backendExportPlatformData({ path });
     status.value = t('settings.backup.platformExported', {
       rows: result.row_count,
       tables: result.table_count,

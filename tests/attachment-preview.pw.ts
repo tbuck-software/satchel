@@ -81,13 +81,11 @@ test('shows the external-open fallback for an invalid PDF', async ({ page }) => 
   await expect(dialog.locator('canvas')).toHaveCount(0);
 });
 
-test('activating a PDF card opens a modal above the reader and closes back to the card', async ({ page }) => {
+test('clicking a PDF card opens a modal above the reader and closes back to the card', async ({ page }) => {
   await page.goto('/');
   await mountPreview(page, true);
   const card = page.locator('[data-attachment-modal-host] .attachment-card__open');
-  // Enter, not a click: WebKit on macOS leaves a clicked button unfocused, so the dialog has no opener to hand focus back to.
-  await card.focus();
-  await page.keyboard.press('Enter');
+  await card.click();
   const dialog = page.getByRole('dialog', { name: 'Attachment preview' });
   await expect(dialog).toBeVisible();
   const backdrop = page.locator('.shell-backdrop').filter({ has: dialog });
@@ -99,6 +97,19 @@ test('activating a PDF card opens a modal above the reader and closes back to th
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await expect(card).toBeFocused();
+});
+
+test('a dialog opened from a menu with the mouse closes back to the menu button', async ({ page }) => {
+  await page.goto('/thread/th-done-1');
+  const avatar = page.getByRole('button', { name: /^Sort .+ into/ }).first();
+  await avatar.click();
+  await page.getByRole('menuitem', { name: /Clean up mail from sender/ }).click();
+  const dialog = page.getByRole('dialog', { name: /Clean up/ });
+  await expect(dialog).toBeVisible();
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(avatar).toBeFocused();
 });
 
 test('lists a ZIP and opens a file from it without unpacking', async ({ page }) => {

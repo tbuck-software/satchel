@@ -412,6 +412,7 @@
       "imapUidExpungeUnsupported": "Dieser Server kann ausgewählte Nachrichten nicht sicher löschen. Nutze Webmail oder frage deinen Anbieter nach UIDPLUS oder IMAP4rev2.",
       "imapUidValidityChanged": "Ordner „{folder}“ wurde auf dem Server geändert. Synchronisiere ihn vor dem nächsten Versuch.",
       "imapUidValidityMissing": "Die Kennung von „{folder}“ ist unbestätigt. Synchronisiere den Ordner vor dem nächsten Versuch.",
+      "importAccountConfigRejected": "Die in dieser Datei gespeicherte Anmeldung für {account} wurde nicht von diesem Profil verschlüsselt. Es wurde nichts importiert.",
       "importCancelled": "Der Import wurde abgebrochen. Es wurde nichts geschrieben.",
       "importFileTooLarge": "Diese Datei ist {megabytes} MB groß. Satchel liest eine Datei dieser Art am Stück und hört bei {limit} MB auf.",
       "inlineBackfillAlreadyRunning": "Der Abgleich der Inline-Bilder läuft bereits.",
@@ -914,6 +915,7 @@
     },
     "view": {
       "day": "Tag",
+      "dayColumn": "Termine am {date}",
       "dayTitle": "Tagesansicht (3)",
       "label": "Kalenderansicht",
       "month": "Monat",

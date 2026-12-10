@@ -6,6 +6,7 @@ import {
 } from '@/services/backend';
 import { backendErrorKey, translateBackendError } from '@/utils/backendErrors';
 import { useMessagesStore } from '@/stores/messages';
+import { holdOpener } from '@/utils/focusReturn';
 
 /** Which material the passphrase dialog is currently asking about. */
 export type SecurityScheme = 'pgp' | 'smime';
@@ -72,6 +73,7 @@ export function useMessageSecurityActions() {
   async function unlockPgp(threadId: string, messageId?: string): Promise<void> {
     if (pgpBusy.value) return;
 
+    const resumeOpener = holdOpener();
     pgpBusy.value = true;
     pgpStatus.value = '';
     try {
@@ -82,6 +84,7 @@ export function useMessageSecurityActions() {
           pgpStatus.value = t('mail.pgp.noKeyDescription');
           return;
         }
+        resumeOpener();
         const passphrase = await askForPassphrase('pgp');
         if (passphrase === null) return;
         try {
@@ -111,6 +114,7 @@ export function useMessageSecurityActions() {
   async function unlockSmime(threadId: string): Promise<void> {
     if (smimeBusy.value) return;
 
+    const resumeOpener = holdOpener();
     smimeBusy.value = true;
     smimeStatus.value = '';
     try {
@@ -120,6 +124,7 @@ export function useMessageSecurityActions() {
         // `unlock_smime_certificates` still answers with English prose instead
         // of a `backend.errors.*` key, so the two failures cannot be told
         // apart here the way the PGP ones can.
+        resumeOpener();
         const passphrase = await askForPassphrase('smime');
         if (passphrase === null) return;
         await backendUnlockSmimeCerts({ passphrase: passphrase.trim() || undefined });

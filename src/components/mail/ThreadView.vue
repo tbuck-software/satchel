@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import AppButton from '@/components/ui/AppButton.vue';
 import IconButton from '@/components/ui/IconButton.vue';
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { Check, ChevronLeft, ChevronsUpDown, Clock } from 'lucide';
 import { useAccountsStore } from '@/stores/accounts';
@@ -65,8 +65,9 @@ import { usePrompt } from '@/composables/usePrompt';
 import { useConfirm } from '@/composables/useConfirm';
 import type { Message } from '@/types/mail';
 import { inlineMessageMenuIds, THREAD_MESSAGE_MENU, type MessageMenu } from './threadMessageMenu';
+import { defineAsyncSurface } from '@/composables/useFocusReturn';
 
-const ThreadMenuSheet = defineAsyncComponent(() => import('./ThreadMenuSheet.vue'));
+const ThreadMenuSheet = defineAsyncSurface(() => import('./ThreadMenuSheet.vue'));
 
 const props = defineProps<{
   threadId?: string;

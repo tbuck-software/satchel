@@ -1165,15 +1165,6 @@ export default {
                     "shape": {
                         "kind": "value"
                     }
-                },
-                "redactSensitive": {
-                    "required": false,
-                    "shape": {
-                        "kind": "optional",
-                        "item": {
-                            "kind": "value"
-                        }
-                    }
                 }
             }
         },

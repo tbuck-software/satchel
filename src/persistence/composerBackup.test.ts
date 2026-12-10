@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setPersistenceStorageProvider, type StorageLike } from './index';
 import {
   BACKUP_HEARTBEAT_MS,
-  COMPOSER_BACKUP_STORAGE_KEY,
+  COMPOSER_BACKUP_KEY_PREFIX,
+  LEGACY_COMPOSER_BACKUPS_KEY,
   MAX_BACKUP_HTML_CHARS,
   composerBackupPersistence,
   type ComposerBackup,
@@ -14,6 +15,10 @@ function memoryStorage(initial: Record<string, string> = {}): StorageLike & {
   const values = new Map(Object.entries(initial));
   return {
     values,
+    get length() {
+      return values.size;
+    },
+    key: (index) => Array.from(values.keys())[index] ?? null,
     getItem: (key) => values.get(key) ?? null,
     setItem: (key, value) => values.set(key, value),
     removeItem: (key) => values.delete(key),
@@ -64,16 +69,91 @@ describe('composer backup persistence', () => {
     return storage;
   }
 
-  it('stores a versioned list and offers it only once its composer has stopped beating', () => {
+  const LATER = NOW + BACKUP_HEARTBEAT_MS * 4;
+
+  /** Runs `other` while the next change to storage is under way, as a second window would. */
+  function interleave(storage: StorageLike, other: () => void) {
+    const { setItem, removeItem } = storage;
+    let pending = true;
+    const run = () => {
+      if (!pending) return;
+      pending = false;
+      other();
+    };
+    storage.setItem = (key, value) => { run(); setItem(key, value); };
+    storage.removeItem = (key) => { run(); removeItem(key); };
+  }
+
+  function orphans(): string[] {
+    const keys: string[] = [];
+    for (let next = composerBackupPersistence.findOrphan({}, LATER); next;
+      next = composerBackupPersistence.findOrphan({}, LATER)) {
+      keys.push(next.key);
+      composerBackupPersistence.remove(next.key);
+    }
+    return keys.sort();
+  }
+
+  it('stores one key per composer and offers it only once it has stopped beating', () => {
     const storage = useStorage();
     expect(composerBackupPersistence.write(backup())).toBe(true);
-    expect(JSON.parse(storage.values.get(COMPOSER_BACKUP_STORAGE_KEY)!)).toMatchObject({ version: 1 });
+    expect([...storage.values.keys()]).toEqual([`${COMPOSER_BACKUP_KEY_PREFIX}composer-a`]);
 
     // Its composer is still open: another window must not offer the copy.
     expect(composerBackupPersistence.findOrphan({}, NOW + BACKUP_HEARTBEAT_MS)).toBeNull();
+    expect(composerBackupPersistence.findOrphan({}, LATER)?.content.body).toBe('Ten minutes of typing');
+  });
 
-    const later = NOW + BACKUP_HEARTBEAT_MS * 4;
-    expect(composerBackupPersistence.findOrphan({}, later)?.content.body).toBe('Ten minutes of typing');
+  it('keeps both copies when two composers write at once', () => {
+    const storage = useStorage();
+    interleave(storage, () => composerBackupPersistence.write(backup({ key: 'composer-b' })));
+    composerBackupPersistence.write(backup({ key: 'composer-a' }));
+
+    expect(orphans()).toEqual(['composer-a', 'composer-b']);
+  });
+
+  it('does not bring back a copy removed during another composer\'s heartbeat', () => {
+    const storage = useStorage();
+    composerBackupPersistence.write(backup({ key: 'composer-a' }));
+    composerBackupPersistence.write(backup({ key: 'composer-b' }));
+    interleave(storage, () => composerBackupPersistence.remove('composer-b'));
+    composerBackupPersistence.touch('composer-a', NOW);
+
+    expect(orphans()).toEqual(['composer-a']);
+  });
+
+  it('keeps what another composer wrote while one is removed', () => {
+    const storage = useStorage();
+    composerBackupPersistence.write(backup({ key: 'composer-a' }));
+    interleave(storage, () => composerBackupPersistence.write(backup({ key: 'composer-b' })));
+    composerBackupPersistence.remove('composer-a');
+
+    expect(orphans()).toEqual(['composer-b']);
+  });
+
+  it('recovers copies from the shared list of earlier versions and removes them singly', () => {
+    const storage = useStorage({
+      [LEGACY_COMPOSER_BACKUPS_KEY]: JSON.stringify({
+        version: 1,
+        backups: [backup({ key: 'old-a', aliveAt: 0 }), backup({ key: 'old-b', aliveAt: 0 })],
+      }),
+    });
+    composerBackupPersistence.write(backup({ key: 'composer-new' }));
+
+    composerBackupPersistence.remove('old-a');
+    expect(orphans()).toEqual(['composer-new', 'old-b']);
+    expect(storage.values.size).toBe(0);
+  });
+
+  it('caps the stored copies without dropping one a composer still holds', () => {
+    useStorage();
+    const minutesAgo = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
+    composerBackupPersistence.write(backup({ key: 'open', savedAt: minutesAgo(60), aliveAt: NOW }));
+    for (let index = 9; index >= 0; index -= 1) {
+      composerBackupPersistence.write(backup({ key: `closed-${index}`, savedAt: minutesAgo(index), aliveAt: 0 }));
+    }
+
+    expect(orphans()).toEqual([...Array.from({ length: 8 }, (_, index) => `closed-${index}`), 'open']);
   });
 
   it('matches a draft-bound copy only to that draft', () => {
@@ -110,7 +190,7 @@ describe('composer backup persistence', () => {
 
   it('ignores an unknown version and malformed entries', () => {
     useStorage({
-      [COMPOSER_BACKUP_STORAGE_KEY]: JSON.stringify({
+      [LEGACY_COMPOSER_BACKUPS_KEY]: JSON.stringify({
         version: 1,
         backups: [{ key: 'broken' }, backup({ key: 'composer-ok', aliveAt: 0 })],
       }),
@@ -118,14 +198,14 @@ describe('composer backup persistence', () => {
     expect(composerBackupPersistence.findOrphan({}, NOW)?.key).toBe('composer-ok');
 
     useStorage({
-      [COMPOSER_BACKUP_STORAGE_KEY]: JSON.stringify({ version: 2, backups: [backup({ aliveAt: 0 })] }),
+      [LEGACY_COMPOSER_BACKUPS_KEY]: JSON.stringify({ version: 2, backups: [backup({ aliveAt: 0 })] }),
     });
     expect(composerBackupPersistence.findOrphan({}, NOW)).toBeNull();
   });
 
   it('forgets copies older than two weeks', () => {
     useStorage({
-      [COMPOSER_BACKUP_STORAGE_KEY]: JSON.stringify({
+      [LEGACY_COMPOSER_BACKUPS_KEY]: JSON.stringify({
         version: 1,
         backups: [backup({ aliveAt: 0, savedAt: '2026-09-01T10:00:00Z' })],
       }),

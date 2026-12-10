@@ -284,7 +284,12 @@ function emitCheck(event: MouseEvent) {
   });
 }
 
+// Weak: a row outlives what its menus opened from.
+const contextMenuTrigger = shallowRef<WeakRef<HTMLElement> | null>(null);
+const senderMenuTrigger = shallowRef<WeakRef<HTMLElement> | null>(null);
+
 function openContextMenu(event: MouseEvent) {
+  contextMenuTrigger.value = new WeakRef(event.currentTarget as HTMLElement);
   contextMenuAnchor.value = {
     left: event.clientX,
     top: event.clientY,
@@ -302,7 +307,9 @@ function closeContextMenu() {
 }
 
 function openSenderMenu(event: MouseEvent) {
-  const trigger = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  const element = event.currentTarget as HTMLElement;
+  senderMenuTrigger.value = new WeakRef(element);
+  const trigger = element.getBoundingClientRect();
   senderMenuMounted.value = true;
   senderMenuAnchor.value = {
     left: trigger.left,
@@ -599,6 +606,7 @@ function onDragStart(event: DragEvent) {
     v-if="contextMenuMounted"
     :open="contextMenuOpen"
     :anchor="contextMenuAnchor"
+    :return-to="contextMenuTrigger"
     :label="$t('thread.row.menuLabel')"
     @close="closeContextMenu"
   >
@@ -671,6 +679,7 @@ function onDragStart(event: DragEvent) {
     v-if="senderMenuMounted"
     :open="contextMenuOpen && senderMenuAnchor !== null"
     :anchor="senderMenuAnchor"
+    :return-to="senderMenuTrigger"
     :label="$t('thread.row.senderMenuLabel', { email: primaryParticipantEmail })"
     nested
     :width="224"

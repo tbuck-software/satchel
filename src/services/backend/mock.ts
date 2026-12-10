@@ -2799,6 +2799,20 @@ const handlers: Record<string, Handler> = {
     return { name: entry.name, data_base64: entry.name.endsWith('.png') ? MOCK_PNG_BASE64 : entry.content };
   },
   export_message: () => null,
+  // Two fixed mail files, HTML and (`-plain.eml`) text, each with a link that asks before opening.
+  open_message_file: ({ path }) => ({
+    path: String(path),
+    subject: 'Statement attached',
+    from_address: 'billing@example.net',
+    from_name: 'Billing',
+    to_addresses: ['you@example.com'],
+    cc_addresses: [],
+    date_rfc3339: '2026-01-15T09:30:00Z',
+    body_html: String(path).endsWith('-plain.eml') ? null
+      : '<p>Your statement is ready.</p><p><a href="https://login.example.net/statement">https://bank.example.com</a></p>',
+    body_text: String(path).endsWith('-plain.eml') ? 'Your statement is ready: http://192.0.2.7:8080/statement' : null,
+    attachments: [],
+  }),
   get_message_source: (payload) => {
     const id = payload.messageId as string;
     const message = Object.values(messages).flat().find((entry) => entry.id === id);

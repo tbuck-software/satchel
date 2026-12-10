@@ -54,6 +54,7 @@ import ErrorState from '@/components/ui/ErrorState.vue';
 import IconButton from '@/components/ui/IconButton.vue';
 import SegmentedControl from '@/components/ui/SegmentedControl.vue';
 import { useI18n } from 'vue-i18n';
+import { holdOpener } from '@/utils/focusReturn';
 
 const { d, locale, t } = useI18n();
 
@@ -273,11 +274,13 @@ async function respond(item: CalendarItem, response: 'accepted' | 'declined' | '
 
 /** An answer that finds Google write access missing offers the consent, then retries once. */
 async function respondToEventWithGrant(id: string, response: 'accepted' | 'declined' | 'tentative') {
+  const resumeOpener = holdOpener();
   try {
     await invites.respondToEvent(id, response);
   } catch (err) {
     const accountId = invites.events.find((event) => event.id === id)?.account_id;
     if (backendErrorKey(err) !== WRITE_ACCESS_MISSING || !accountId) throw err;
+    resumeOpener();
     const confirmed = await ask({
       title: t('calendar.writeAccess.confirmTitle'),
       body: t('calendar.writeAccess.confirmBody'),
@@ -391,11 +394,13 @@ async function grantWriteAccess(accountId: string): Promise<boolean> {
 
 /** A delete that finds Google write access missing offers the consent, then retries once. */
 async function deleteWithGrant(item: CalendarItem, scope: RecurrenceScope | undefined) {
+  const resumeOpener = holdOpener();
   try {
     await invites.deleteEvent(item.id, scope);
   } catch (err) {
     const accountId = invites.events.find((event) => event.id === item.id)?.account_id;
     if (backendErrorKey(err) !== WRITE_ACCESS_MISSING || !accountId) throw err;
+    resumeOpener();
     const confirmed = await ask({
       title: t('calendar.writeAccess.confirmTitle'),
       body: t('calendar.writeAccess.confirmBody'),
@@ -514,6 +519,7 @@ async function saveEvent(payload: EventEditorPayload): Promise<boolean> {
   }
   saving.value = true;
   try {
+    const resumeOpener = holdOpener();
     const write = () => invites.createEvent({
       id: payload.id,
       expectedUpdatedAt: payload.expectedUpdatedAt,
@@ -537,6 +543,7 @@ async function saveEvent(payload: EventEditorPayload): Promise<boolean> {
       // The draft stays; with consent the same write is sent once more.
       if (backendErrorKey(err) !== WRITE_ACCESS_MISSING) throw err;
       writeGranted.value = { ...writeGranted.value, [accountId]: false };
+      resumeOpener();
       const confirmed = await ask({
         title: t('calendar.writeAccess.confirmTitle'),
         body: t('calendar.writeAccess.confirmBody'),

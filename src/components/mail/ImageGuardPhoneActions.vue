@@ -9,13 +9,14 @@
  * Its own chunk, loaded only on the phone: the message-file viewer renders
  * the same notice and stays inside its bundle budget without it.
  */
-import { computed, defineAsyncComponent, inject, onBeforeUnmount, ref, watchEffect } from 'vue';
+import { computed, inject, onBeforeUnmount, ref, watchEffect } from 'vue';
 import { ChevronDown } from 'lucide';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
+import { defineAsyncSurface } from '@/composables/useFocusReturn';
 import { IMAGE_GUARD_CHOICES } from './threadMessageMenu';
 
-const ImagePolicyChoices = defineAsyncComponent(() => import('./ImagePolicyChoices.vue'));
+const ImagePolicyChoices = defineAsyncSurface(() => import('./ImagePolicyChoices.vue'));
 
 const props = defineProps<{
   senderEmail: string;

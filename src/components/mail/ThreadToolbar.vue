@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, shallowRef } from 'vue';
 import { useI18n } from 'vue-i18n';
 import {
   ALargeSmall, Ban, Bell, BellOff, Bookmark, BrushCleaning, Check, ChevronDown, ChevronLeft,
@@ -112,6 +112,7 @@ const menuOpen = ref(false);
 const menuAnchor = ref<AnchorBox | null>(null);
 const activeSubmenu = ref<Submenu | null>(null);
 const submenuAnchor = ref<AnchorBox | null>(null);
+const submenuTrigger = shallowRef<WeakRef<HTMLElement> | null>(null);
 const submenuFocusFirst = ref(false);
 const moreRef = ref<HTMLElement | null>(null);
 
@@ -154,8 +155,10 @@ function toggleMenu() {
 
 /** Hover opens a flyout in place; Enter, Space or → also moves focus into it. */
 function openSubmenu(submenu: Submenu, event: Event) {
-  const trigger = (event.currentTarget as HTMLElement | null)?.getBoundingClientRect();
-  if (!trigger) return;
+  const element = event.currentTarget as HTMLElement | null;
+  if (!element) return;
+  submenuTrigger.value = new WeakRef(element);
+  const trigger = element.getBoundingClientRect();
   submenuAnchor.value = { left: trigger.left, top: trigger.top - 7, right: trigger.right, bottom: trigger.bottom };
   submenuFocusFirst.value = event.type === 'click' && (event as MouseEvent).detail === 0;
   activeSubmenu.value = submenu;
@@ -525,6 +528,7 @@ function runExport(format: ExportFormat) {
   <ContextMenu
     :open="menuOpen && activeSubmenu !== null"
     :anchor="submenuAnchor"
+    :return-to="submenuTrigger"
     :label="submenuLabel"
     :width="268"
     nested

@@ -178,11 +178,15 @@ struct AccountRow {
 pub enum IdleCommand {
     AddAccount(String),
     RemoveAccount(String),
+    /// Replace the supervisors a refused quit stopped.
+    Resume,
 }
 
 #[derive(Clone)]
 pub struct IdleControl {
     quit: Arc<std::sync::atomic::AtomicU8>,
+    /// Supervisors were asked to stop for a quit.
+    logged_out: Arc<std::sync::atomic::AtomicBool>,
     sender: mpsc::UnboundedSender<IdleCommand>,
     active: ActiveAccounts,
     connections: IdleGauge,
@@ -197,6 +201,7 @@ impl IdleControl {
         (
             Self {
                 quit: Default::default(),
+                logged_out: Default::default(),
                 sender,
                 active,
                 connections,
@@ -214,6 +219,7 @@ impl IdleControl {
         for entry in active.values() {
             let _ = entry.shutdown.send(true);
         }
+        self.logged_out.store(true, Ordering::SeqCst);
         true
     }
 
@@ -246,6 +252,18 @@ impl IdleControl {
         self.quit.store(2, Ordering::SeqCst);
     }
 
+    /// The quit was refused after the logout: start over, so mail and push
+    /// resume and the next quit logs out again.
+    pub fn resume_after_quit(&self) {
+        // A logout still running would stop the new supervisors too; it is
+        // followed by its own last look.
+        if self.quit.load(Ordering::SeqCst) == 1 || !self.logged_out.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        self.quit.store(0, Ordering::SeqCst);
+        let _ = self.sender.send(IdleCommand::Resume);
+    }
+
     pub fn add_account(&self, id: impl Into<String>) {
         let _ = self.sender.send(IdleCommand::AddAccount(id.into()));
     }
@@ -263,11 +281,13 @@ pub fn spawn_idle_supervisors(
     let (tx, mut rx) = mpsc::unbounded_channel::<IdleCommand>();
     let active: ActiveAccounts = Arc::new(Mutex::new(HashMap::new()));
     let connections = IdleGauge::default();
+    let logged_out: Arc<std::sync::atomic::AtomicBool> = Default::default();
     let control = IdleControl {
         sender: tx.clone(),
         active: active.clone(),
         connections: connections.clone(),
         quit: Default::default(),
+        logged_out: logged_out.clone(),
     };
 
     let pool_root = pool.clone();
@@ -278,27 +298,19 @@ pub fn spawn_idle_supervisors(
     tauri::async_runtime::spawn(async move {
         // A transient database/key-store failure during bootstrap must not
         // leave the process alive but permanently without any pollers.
-        loop {
-            match load_accounts(&pool_root).await {
-                Ok(accounts) => {
-                    for account in accounts {
-                        spawn_account_task(
-                            &active_root,
-                            pool_root.clone(),
-                            app_root.clone(),
-                            events_root.clone(),
-                            account,
-                            connections.clone(),
-                        )
-                        .await;
-                    }
-                    break;
-                }
-                Err(err) => {
-                    tracing::error!(%err, "idle: bootstrap account load failed; retrying");
-                    tokio::time::sleep(Duration::from_secs(10)).await;
-                }
-            }
+        let spawn = |account| {
+            spawn_account_task(
+                &active_root,
+                &logged_out,
+                pool_root.clone(),
+                app_root.clone(),
+                events_root.clone(),
+                account,
+                connections.clone(),
+            )
+        };
+        for account in load_accounts_retrying(&pool_root).await {
+            spawn(account).await;
         }
 
         // Listen for hot-reload commands.
@@ -312,15 +324,7 @@ pub fn spawn_idle_supervisors(
                             if let Some(previous) = previous {
                                 stop_account(previous).await;
                             }
-                            spawn_account_task(
-                                &active_root,
-                                pool_root.clone(),
-                                app_root.clone(),
-                                events_root.clone(),
-                                account,
-                                connections.clone(),
-                            )
-                            .await;
+                            spawn(account).await;
                         }
                         Ok(None) => {
                             tracing::warn!(%account_id, "idle: add command for unknown account");
@@ -336,11 +340,42 @@ pub fn spawn_idle_supervisors(
                         stop_account(previous).await;
                     }
                 }
+                IdleCommand::Resume => {
+                    let accounts = load_accounts_retrying(&pool_root).await;
+                    restart_accounts(&active_root, accounts, spawn).await;
+                }
             }
         }
     });
 
     control
+}
+
+/// A transient database or key-store failure must not leave the process alive
+/// but permanently without any pollers.
+async fn load_accounts_retrying(pool: &SqlitePool) -> Vec<AccountRow> {
+    loop {
+        match load_accounts(pool).await {
+            Ok(accounts) => return accounts,
+            Err(err) => {
+                tracing::error!(%err, "idle: account load failed; retrying");
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+        }
+    }
+}
+
+/// Wait for the supervisors a quit stopped, then start one per account.
+async fn restart_accounts<S: std::future::Future<Output = ()>>(
+    active: &ActiveAccounts,
+    accounts: Vec<AccountRow>,
+    mut spawn: impl FnMut(AccountRow) -> S,
+) {
+    let stopped: Vec<_> = active.lock().await.drain().map(|(_, e)| e).collect();
+    futures::future::join_all(stopped.into_iter().map(stop_account)).await;
+    for account in accounts {
+        spawn(account).await;
+    }
 }
 
 async fn load_accounts(pool: &SqlitePool) -> Result<Vec<AccountRow>, String> {
@@ -369,8 +404,27 @@ async fn load_account(pool: &SqlitePool, account_id: &str) -> Result<Option<Acco
     .map_err(|err| err.to_string())
 }
 
+/// Registers a supervisor unless a quit has logged out meanwhile: a start queued
+/// by an earlier refused quit must not follow that logout.
+async fn register_supervisor(
+    active: &ActiveAccounts,
+    logged_out: &std::sync::atomic::AtomicBool,
+    id: String,
+    start: impl FnOnce(watch::Receiver<bool>) -> JoinHandle<()>,
+) {
+    // `signal_logout` marks under this lock: either it is seen here or it sees the entry.
+    let mut map = active.lock().await;
+    if logged_out.load(Ordering::SeqCst) {
+        return;
+    }
+    let (shutdown, stop) = watch::channel(false);
+    let handle = start(stop);
+    map.insert(id, ActiveAccount { handle, shutdown });
+}
+
 async fn spawn_account_task(
     active: &ActiveAccounts,
+    logged_out: &std::sync::atomic::AtomicBool,
     pool: SqlitePool,
     app: AppHandle,
     events: Arc<EventBus>,
@@ -380,20 +434,20 @@ async fn spawn_account_task(
     let id = account.id.clone();
     let id_for_handle = id.clone();
     let map_handle = active.clone();
-    let (shutdown, stop) = watch::channel(false);
-    let handle = tauri::async_runtime::spawn(async move {
-        supervise_account(pool, app, events, account, connections, stop).await;
-        // Only remove our own entry: a replacement may already hold the slot.
-        let mut map = map_handle.lock().await;
-        if map
-            .get(&id_for_handle)
-            .is_some_and(|entry| entry.shutdown.is_closed())
-        {
-            map.remove(&id_for_handle);
-        }
-    });
-    let mut map = active.lock().await;
-    map.insert(id, ActiveAccount { handle, shutdown });
+    register_supervisor(active, logged_out, id, |stop| {
+        tauri::async_runtime::spawn(async move {
+            supervise_account(pool, app, events, account, connections, stop).await;
+            // Only remove our own entry: a replacement may already hold the slot.
+            let mut map = map_handle.lock().await;
+            if map
+                .get(&id_for_handle)
+                .is_some_and(|entry| entry.shutdown.is_closed())
+            {
+                map.remove(&id_for_handle);
+            }
+        })
+    })
+    .await;
 }
 
 async fn reload_supervisor_account(
@@ -1002,5 +1056,88 @@ mod tests {
         let started = std::time::Instant::now();
         assert!(!control.log_out_within(Duration::from_millis(100)).await);
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn a_refused_quit_asks_for_the_supervisors_again() {
+        let (control, mut commands) = IdleControl::test_channel();
+        // Nothing was logged out: nothing to bring back.
+        control.resume_after_quit();
+        assert!(commands.try_recv().is_err());
+
+        assert_eq!(control.quit_logout(), QuitLogout::Start);
+        assert!(control.log_out_within(Duration::from_secs(1)).await);
+        // Still logging out, so the new ones would be stopped as well.
+        control.resume_after_quit();
+        assert!(commands.try_recv().is_err());
+
+        control.quit_logout_finished();
+        control.resume_after_quit();
+        assert!(matches!(commands.try_recv(), Ok(IdleCommand::Resume)));
+        // The next quit logs out again.
+        assert_eq!(control.quit_logout(), QuitLogout::Start);
+        control.quit_logout_finished();
+        control.resume_after_quit();
+        assert!(commands.try_recv().is_err());
+    }
+
+    fn row(id: &str) -> AccountRow {
+        AccountRow {
+            id: id.into(),
+            email: String::new(),
+            provider: "imap".into(),
+            config: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_quit_during_a_resume_gets_no_fresh_supervisors() {
+        let (control, _commands) = IdleControl::test_channel();
+        let started = std::sync::Mutex::new(Vec::new());
+        restart_accounts(&control.active, vec![row("one"), row("two")], |row| {
+            let (control, started) = (control.clone(), &started);
+            async move {
+                let id = row.id.clone();
+                register_supervisor(&control.active, &control.logged_out, id, |mut stop| {
+                    started.lock().unwrap().push(row.id);
+                    tauri::async_runtime::spawn(async move {
+                        let _ = stop.wait_for(|stop| *stop).await;
+                    })
+                })
+                .await;
+                // The next quit logs out while replacements are still coming.
+                assert!(control.signal_logout());
+            }
+        })
+        .await;
+        assert_eq!(*started.lock().unwrap(), ["one"]);
+    }
+
+    #[tokio::test]
+    async fn resuming_starts_a_supervisor_per_account_after_the_old_ones() {
+        let (shutdown, mut stop) = watch::channel(false);
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let handle = tauri::async_runtime::spawn({
+            let stopped = stopped.clone();
+            async move {
+                let _ = stop.wait_for(|stop| *stop).await;
+                stopped.store(true, Ordering::SeqCst);
+            }
+        });
+        let active: ActiveAccounts = Default::default();
+        active
+            .lock()
+            .await
+            .insert("old".into(), ActiveAccount { handle, shutdown });
+        let mut started = Vec::new();
+        restart_accounts(&active, vec![row("old"), row("other")], |row| {
+            assert!(stopped.load(Ordering::SeqCst), "the old one still runs");
+            started.push(row.id);
+            std::future::ready(())
+        })
+        .await;
+
+        assert_eq!(started, ["old", "other"]);
+        assert!(active.lock().await.is_empty());
     }
 }

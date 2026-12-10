@@ -126,12 +126,15 @@ fn cached_master_key() -> Result<[u8; 32], String> {
     MASTER_KEY.load(load_key_without_profile)
 }
 
+/// The profile's key, loaded off the async executor. Loading can wait for the
+/// profile key lock, so ask before taking SQLite's write lock.
+pub async fn master_key() -> Result<[u8; 32], String> {
+    MASTER_KEY.load_async(load_key_without_profile).await
+}
+
 /// Await startup without holding an async executor thread during keychain prompts.
 pub async fn wait_for_master_key() -> Result<(), String> {
-    MASTER_KEY
-        .load_async(load_key_without_profile)
-        .await
-        .map(|_| ())
+    master_key().await.map(|_| ())
 }
 
 fn load_key_without_profile() -> Result<[u8; 32], String> {

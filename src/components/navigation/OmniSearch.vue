@@ -32,6 +32,7 @@ import TimeAgo from '@/components/common/TimeAgo.vue';
 import SectionHeading from '@/components/ui/SectionHeading.vue';
 import { startMessageDrag, watchDragEnd } from '@/utils/appDragTarget';
 import { startContactDrag } from '@/utils/contactDrag';
+import { goToDestination } from '@/utils/focusReturn';
 
 const COMMAND_LIMIT_WHILE_TYPING = 5;
 const RECENT_COMMAND_LIMIT = 3;
@@ -367,6 +368,7 @@ function showAll() {
 /** Every result, as the list search over all mail — one search UI, not two. */
 function openSearchWith(raw: string) {
   pushRecent(raw);
+  goToDestination();
   close();
   listSearch.open(raw, 'all');
   void router.push({ name: 'inbox' });
@@ -376,6 +378,7 @@ function activate(item: OmniItem) {
   switch (item.kind) {
     case 'command':
       recordCommand(item.command.id);
+      if (item.command.id.startsWith('view:')) goToDestination();
       void item.command.run();
       if (ui.omniMode === 'default') close();
       break;
@@ -386,6 +389,7 @@ function activate(item: OmniItem) {
       const raw = query.value.trim();
       if (raw) pushRecent(raw);
       threads.selectThread(item.result.threadId);
+      goToDestination();
       close();
       void router.push({ name: 'thread', params: { id: item.result.threadId } });
       break;
@@ -397,6 +401,7 @@ function activate(item: OmniItem) {
       accounts.setActiveAccount(item.account.id);
       threads.workflowFilter = 'all';
       threads.setMailboxFilter({ kind: 'section', value: 'inbox' });
+      goToDestination();
       close();
       void router.push({ name: 'inbox' });
       break;

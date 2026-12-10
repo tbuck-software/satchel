@@ -2,6 +2,7 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { LinkInteraction, MailContextInteraction } from '@/utils/externalLinks';
 import { visibleLinkText } from '@/utils/linkLabel';
+import { captureOpener, carryOpener } from '@/utils/focusReturn';
 import { buildEmailCsp } from '@/utils/emailCsp';
 import { hasHoverCapablePointer } from '@/utils/pointerCapabilities';
 import {
@@ -450,7 +451,15 @@ function hotspotInteraction(hotspot: LinkHotspot): LinkInteraction {
   };
 }
 
+/** A wrapped link has one named hotspot: focus returns there, not to a continuation of it. */
+function returnToNamed(event: Event, hotspot: LinkHotspot) {
+  const named = (event.currentTarget as HTMLElement).parentElement
+    ?.querySelector<HTMLElement>(`[data-link="${hotspot.key.split('-')[0]}"][aria-label]`);
+  if (!hotspot.accessibleName && named) carryOpener(captureOpener(named));
+}
+
 function hotspotContextMenu(event: MouseEvent, hotspot: LinkHotspot) {
+  returnToNamed(event, hotspot);
   emit('context-menu', { x: event.clientX, y: event.clientY, link: hotspotInteraction(hotspot) });
 }
 
@@ -756,6 +765,7 @@ onBeforeUnmount(() => {
         :tabindex="hotspot.accessibleName ? 0 : -1"
         :aria-hidden="!hotspot.accessibleName || undefined"
         :aria-label="hotspot.accessibleName ?? undefined"
+        :data-link="hotspot.key.split('-')[0]"
         :style="{
           left: `${hotspot.left}px`,
           top: `${hotspot.top}px`,
@@ -764,7 +774,7 @@ onBeforeUnmount(() => {
         }"
         @mouseenter="emit('link-hover', hotspotInteraction(hotspot))"
         @mouseleave="emit('link-hover', null)"
-        @click="emit('open-link', hotspotInteraction(hotspot))"
+        @click="returnToNamed($event, hotspot); emit('open-link', hotspotInteraction(hotspot))"
         @keydown="onContextMenuKey($event, hotspot)"
         @contextmenu.prevent.stop="hotspotContextMenu($event, hotspot)"
       />

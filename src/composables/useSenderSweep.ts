@@ -1,5 +1,6 @@
 import { reactive } from 'vue';
 import { useToast } from '@/composables/useToast';
+import { holdOpener } from '@/utils/focusReturn';
 import { t } from '@/i18n/runtime';
 
 export interface SenderSweepRequest {
@@ -32,10 +33,12 @@ export function useSenderSweep() {
    */
   async function openForThread(threadId: string): Promise<boolean> {
     if (!threadId) return false;
+    const resumeOpener = holdOpener();
     try {
       // Loaded here, not at startup: the store carries the whole sweep API.
       const { useSweepRulesStore } = await import('@/stores/sweepRules');
       const sender = await useSweepRulesStore().threadSender(threadId);
+      resumeOpener();
       if (sender) return open({ accountId: sender.account_id, email: sender.email, name: sender.name ?? undefined });
     } catch {
       // Falls through to the same notice as a thread only the user wrote.

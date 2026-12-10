@@ -708,6 +708,10 @@ describe('thread row layout', () => {
     trigger?.click();
     await contextMenusOpen(2);
     expect(wrapper.findAllComponents({ name: 'ContextMenu' })).toHaveLength(2);
+    // Both menus hold their opener weakly: the row outlives them.
+    for (const menu of wrapper.findAllComponents({ name: 'ContextMenu' })) {
+      expect(menu.props('returnTo')).toBeInstanceOf(WeakRef);
+    }
 
     wrapper.unmount();
   });
