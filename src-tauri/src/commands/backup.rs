@@ -1696,8 +1696,16 @@ pub async fn create_backup(
     }
     let profile = profile_dir(&app)?;
     let export_keys = |dest: &Path| copy_master_keys(&profile, dest, passphrase.as_deref());
+    // The export below reads the cached key; a keychain question comes up here.
+    let key_dir = profile.clone();
+    let key = tokio::task::spawn_blocking(move || {
+        crate::utils::crypto::load_or_create_master_key(&key_dir).map(|_| ())
+    })
+    .await
+    .map_err(|error| error.to_string())?;
     if document == Some(true) {
-        let destination = state.write_grants.take_export(&app, &target_dir)?;
+        let destination =
+            claim_after_key(key, || state.write_grants.take_export(&app, &target_dir))?;
         let temporary = super::document_io::temporary_directory(&app)?;
         let mut entry = create_backup_in(
             pool.inner(),
@@ -1715,11 +1723,38 @@ pub async fn create_backup(
         entry.path = target_dir;
         return Ok(entry);
     }
-    let root = state.write_grants.take(Path::new(&target_dir))?;
+    create_directory_backup(
+        pool.inner(),
+        &state.write_grants,
+        &target_dir,
+        key,
+        export_keys,
+    )
+    .await
+}
+
+/// Spends the one-use destination grant only once the key could be read, so
+/// the retry after a keychain question still has it.
+fn claim_after_key<T>(
+    key: Result<(), String>,
+    claim: impl FnOnce() -> CommandResult<T>,
+) -> CommandResult<T> {
+    key?;
+    claim()
+}
+
+async fn create_directory_backup(
+    pool: &SqlitePool,
+    grants: &super::write_grants::WriteGrants,
+    target_dir: &str,
+    key: Result<(), String>,
+    export_keys: impl FnOnce(&Path) -> Result<usize, String>,
+) -> CommandResult<BackupEntry> {
+    let root = claim_after_key(key, || grants.take(Path::new(target_dir)))?;
     if !root.is_dir() {
         return Err(format!("{target_dir} is not a directory").into());
     }
-    create_backup_in(pool.inner(), &root, chrono::Utc::now(), export_keys)
+    create_backup_in(pool, &root, chrono::Utc::now(), export_keys)
         .await
         .map_err(Into::into)
 }
@@ -3763,6 +3798,39 @@ mod tests {
         )
         .map_err(|e| e.to_string())?;
         Ok(1)
+    }
+
+    #[tokio::test]
+    async fn a_keychain_question_leaves_the_chosen_destination_for_the_retry() {
+        use crate::commands::write_grants::WriteGrants;
+        let (_profile, pool) = backup_source_pool().await;
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().to_string_lossy().into_owned();
+        let document = root
+            .path()
+            .join("backup.tar")
+            .to_string_lossy()
+            .into_owned();
+        let grants = WriteGrants::default();
+        grants.grant(root.path());
+        grants.grant(Path::new(&document));
+        let pending = || Err("backend.errors.keychainPromptPending".to_string());
+
+        let refused = create_directory_backup(&pool, &grants, &folder, pending(), |_| {
+            panic!("nothing is exported without the key")
+        })
+        .await
+        .unwrap_err();
+        assert!(serde_json::to_string(&refused)
+            .unwrap()
+            .contains("keychainPromptPending"));
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+        create_directory_backup(&pool, &grants, &folder, Ok(()), synthetic_key_export)
+            .await
+            .unwrap();
+
+        assert!(claim_after_key(pending(), || grants.take_local_export(&document)).is_err());
+        assert!(claim_after_key(Ok(()), || grants.take_local_export(&document)).is_ok());
     }
 
     #[tokio::test]
