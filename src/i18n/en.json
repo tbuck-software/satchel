@@ -355,6 +355,7 @@
       "draftSyncQueueInvalid": "The saved draft sync request is invalid.",
       "draftSyncTimedOut": "The provider did not finish syncing the draft in time.",
       "emailInvalid": "Enter a valid email address.",
+      "exactAlarmSettingsUnavailable": "The alarm settings could not be opened.",
       "exportAttachmentListUnavailable": "A message has attachments whose details are missing locally. Sync the message and try the export again.",
       "exportAttachmentMetadataInvalid": "A saved draft's attachment data is damaged. Reopen the draft and attach the files again.",
       "exportAttachmentUnavailable": "Cannot export \"{filename}\" because its local copy is missing or cannot be verified. Download the attachment and try again.",
@@ -3216,6 +3217,7 @@
       "unblock": "Unblock"
     },
     "calendar": {
+      "allowExactAlarms": "Allow exact alarms",
       "allowNotifications": "Allow notifications",
       "defaultReminder": "Default reminder",
       "defaultReminderHint": "Applied to new events. You can change it per event.",
@@ -3226,6 +3228,8 @@
       "notificationsOff": "Notifications are off",
       "notificationsOffHint": "Reminders only appear in Satchel, and only while it is running.",
       "openNotificationSettings": "Open system settings",
+      "remindersLate": "Reminders may arrive late",
+      "remindersLateHint": "Android does not let Satchel set exact alarms, so reminders can be a few minutes late.",
       "sourceCount": "no sources | one source | {count} sources",
       "syncFailed": "Sync failed: {error}",
       "syncNow": "Sync now",

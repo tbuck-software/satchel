@@ -1,6 +1,7 @@
 package de.tbuck.satchel.background
 
 import android.app.Activity
+import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -25,9 +26,13 @@ import de.tbuck.satchel.R
 
 class BootRescheduleReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
-    if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+    val restarted = intent.action == Intent.ACTION_BOOT_COMPLETED ||
+      intent.action == Intent.ACTION_MY_PACKAGE_REPLACED
+    if (restarted) {
       runCatching { BackgroundMailSyncWorkScheduler.rescheduleIfEnabled(context) }
         .onFailure { Log.e("SatchelBackgroundSync", "Unable to reschedule durable mail sync", it) }
+    }
+    if (restarted || intent.action == AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED) {
       runCatching { CalendarReminders.restore(context) }
         .onFailure { Log.e("SatchelBackgroundSync", "Unable to restore calendar reminders", it) }
     }

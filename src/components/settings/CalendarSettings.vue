@@ -9,8 +9,9 @@ import NavItem from '@/components/ui/NavItem.vue';
 import AppBanner from '@/components/ui/AppBanner.vue';
 import { ensureNotificationPermission } from '@/composables/useNotifications';
 import {
-  backendNotificationPermission,
+  backendOpenExactAlarmSettings,
   backendOpenNotificationSettings,
+  backendReminderStatus,
   type NotificationPermission,
 } from '@/services/backend/reminders';
 import GoogleConnections from '@/components/settings/GoogleConnections.vue';
@@ -57,13 +58,28 @@ onMounted(() => void invites.load());
 
 const permission = ref<NotificationPermission>('unknown');
 const permissionError = ref('');
+const exactAlarms = ref(true);
+const exactAlarmError = ref('');
 
 async function readPermission() {
   try {
-    permission.value = await backendNotificationPermission();
+    const status = await backendReminderStatus();
+    permission.value = status.state;
+    exactAlarms.value = status.exactAlarms;
   } catch {
     permission.value = 'unknown';
+    exactAlarms.value = true;
   }
+}
+
+async function allowExactAlarms() {
+  exactAlarmError.value = '';
+  try {
+    await backendOpenExactAlarmSettings();
+  } catch (error) {
+    exactAlarmError.value = localizedBackendError(error);
+  }
+  await readPermission();
 }
 
 async function fixPermission() {
@@ -141,6 +157,22 @@ async function syncNow() {
       <template #actions>
         <AppButton variant="soft" size="sm" @click="fixPermission">
           {{ permission === 'prompt' ? $t('settings.calendar.allowNotifications') : $t('settings.calendar.openNotificationSettings') }}
+        </AppButton>
+      </template>
+    </AppBanner>
+
+    <!-- Only where reminders are posted at all; a refusal above comes first. -->
+    <AppBanner
+      v-if="permission === 'granted' && !exactAlarms"
+      tone="warning"
+      variant="card"
+      data-testid="exact-alarms-off"
+      :title="$t('settings.calendar.remindersLate')"
+      :detail="exactAlarmError || $t('settings.calendar.remindersLateHint')"
+    >
+      <template #actions>
+        <AppButton variant="soft" size="sm" @click="allowExactAlarms">
+          {{ $t('settings.calendar.allowExactAlarms') }}
         </AppButton>
       </template>
     </AppBanner>
@@ -336,6 +368,7 @@ header p {
 
 .calendar-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-sm);
   padding: var(--space-sm) var(--space-md);

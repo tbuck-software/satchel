@@ -108,3 +108,19 @@ test('the server script question and list fit a phone', async ({ page }) => {
   expect(await width(script)).toBeGreaterThan(row - 60);
   expect(await width(rules.getByRole('status'))).toBeGreaterThan(row - 60);
 });
+
+for (const [locale, manage] of [['de', 'Kalenderkonten verwalten'], ['en', 'Manage calendar accounts']]) {
+  test(`calendar actions fit their card on a phone (${locale})`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.addInitScript((value) => {
+      localStorage.setItem('satchel.onboardingComplete', 'true');
+      localStorage.setItem('satchel.locale', value);
+    }, locale);
+    await page.goto('/settings?section=calendar');
+    const button = page.getByRole('button', { name: manage });
+    await expect(button).toBeVisible();
+    const card = (await page.locator('.source-panel').boundingBox())!;
+    const bounds = (await button.boundingBox())!;
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(card.x + card.width);
+  });
+}

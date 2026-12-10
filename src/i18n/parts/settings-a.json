@@ -340,7 +340,10 @@
         "notificationsOff": "Notifications are off",
         "notificationsOffHint": "Reminders only appear in Satchel, and only while it is running.",
         "openNotificationSettings": "Open system settings",
-        "allowNotifications": "Allow notifications"
+        "allowNotifications": "Allow notifications",
+        "remindersLate": "Reminders may arrive late",
+        "remindersLateHint": "Android does not let Satchel set exact alarms, so reminders can be a few minutes late.",
+        "allowExactAlarms": "Allow exact alarms"
       },
       "contacts": {
         "priorityHint": "Your own choice comes first, then contacts, sender logos and initials.",
@@ -902,7 +905,10 @@
         "notificationsOff": "Mitteilungen sind ausgeschaltet",
         "notificationsOffHint": "Erinnerungen erscheinen nur in Satchel und nur, solange es läuft.",
         "openNotificationSettings": "Systemeinstellungen öffnen",
-        "allowNotifications": "Mitteilungen erlauben"
+        "allowNotifications": "Mitteilungen erlauben",
+        "remindersLate": "Erinnerungen können verspätet kommen",
+        "remindersLateHint": "Android lässt Satchel keine exakten Alarme stellen, daher können Erinnerungen einige Minuten zu spät kommen.",
+        "allowExactAlarms": "Exakte Alarme erlauben"
       },
       "contacts": {
         "priorityHint": "Deine eigene Wahl zuerst, dann Kontakte, Absender-Logos und Initialen.",

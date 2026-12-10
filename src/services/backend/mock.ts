@@ -3618,8 +3618,9 @@ const handlers: Record<string, Handler> = {
   },
   delete_calendar_event: ({ id, scope }) => deleteMockCalendarEvent(String(id), (scope as MockScope | null) ?? null),
   // A browser has no system permission to read, like Linux and Windows.
-  notification_permission_status: () => 'unknown',
+  notification_permission_status: () => ({ state: 'unknown', exactAlarms: true }),
   open_notification_settings: () => { throw new Error('backend.errors.notificationSettingsUnavailable'); },
+  open_exact_alarm_settings: () => { throw new Error('backend.errors.exactAlarmSettingsUnavailable'); },
   confirm_calendar_reminder_shown: () => null,
   calendar_reminder_limit: ({ accountId }) => (calendarSources.some(
     (source) => source.source === 'outlook' && source.account_id === accountId) ? 1 : 5),

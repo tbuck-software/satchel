@@ -893,6 +893,7 @@ pub fn run() {
             commands::calendar_reminders::confirm_calendar_reminder_shown,
             commands::calendar_reminders::notification_permission_status,
             commands::calendar_reminders::open_notification_settings,
+            commands::calendar_reminders::open_exact_alarm_settings,
             commands::calendar::respond_to_invite,
             commands::calendar::list_invites,
             commands::calendar::list_calendar_events,

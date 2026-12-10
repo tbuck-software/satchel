@@ -2173,6 +2173,10 @@ export default {
                 }
             }
         },
+        "open_exact_alarm_settings": {
+            "kind": "object",
+            "fields": {}
+        },
         "open_external_url": {
             "kind": "object",
             "fields": {

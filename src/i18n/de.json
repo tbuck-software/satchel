@@ -355,6 +355,7 @@
       "draftSyncQueueInvalid": "Der gespeicherte Auftrag zur Entwurfssynchronisierung ist ungültig.",
       "draftSyncTimedOut": "Der Anbieter hat die Entwurfssynchronisierung nicht rechtzeitig abgeschlossen.",
       "emailInvalid": "Gib eine gültige E-Mail-Adresse ein.",
+      "exactAlarmSettingsUnavailable": "Die Wecker-Einstellungen konnten nicht geöffnet werden.",
       "exportAttachmentListUnavailable": "Für eine Nachricht fehlen lokale Angaben zu ihren Anhängen. Gleiche die Nachricht ab und versuche den Export erneut.",
       "exportAttachmentMetadataInvalid": "Die Anhangsdaten eines gespeicherten Entwurfs sind beschädigt. Öffne den Entwurf erneut und hänge die Dateien noch einmal an.",
       "exportAttachmentUnavailable": "\"{filename}\" kann nicht exportiert werden, weil die lokale Kopie fehlt oder nicht verifiziert werden kann. Lade den Anhang herunter und versuche es erneut.",
@@ -3216,6 +3217,7 @@
       "unblock": "Entsperren"
     },
     "calendar": {
+      "allowExactAlarms": "Exakte Alarme erlauben",
       "allowNotifications": "Mitteilungen erlauben",
       "defaultReminder": "Standard-Erinnerung",
       "defaultReminderHint": "Gilt für neue Termine. Du kannst sie pro Termin ändern.",
@@ -3226,6 +3228,8 @@
       "notificationsOff": "Mitteilungen sind ausgeschaltet",
       "notificationsOffHint": "Erinnerungen erscheinen nur in Satchel und nur, solange es läuft.",
       "openNotificationSettings": "Systemeinstellungen öffnen",
+      "remindersLate": "Erinnerungen können verspätet kommen",
+      "remindersLateHint": "Android lässt Satchel keine exakten Alarme stellen, daher können Erinnerungen einige Minuten zu spät kommen.",
       "sourceCount": "keine Quellen | eine Quelle | {count} Quellen",
       "syncFailed": "Synchronisierung fehlgeschlagen: {error}",
       "syncNow": "Jetzt synchronisieren",
