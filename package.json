@@ -10,6 +10,7 @@
   "scripts": {
     "dev": "vite",
     "dev:mock": "VITE_SATCHEL_MOCK=1 vite",
+    "screenshots": "node scripts/screenshots.mjs",
     "build": "vue-tsc -b && vite build",
     "bundle:check": "node ./scripts/check-entry-bundles.mjs",
     "icons": "node ./scripts/render-icons.mjs",
