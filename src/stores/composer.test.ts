@@ -88,6 +88,16 @@ describe('content native still holds', () => {
     expect(composer.isOpen).toBe(false);
   });
 
+  it('does not count a replacement as stored: only a save, send or discard does', async () => {
+    const composer = useComposerStore();
+    await composer.open(share);
+    const stored = vi.fn();
+    void composer.whenStored(share).then(stored);
+    composer.setReplaceGuard(async () => 'replaced');
+    await composer.openNew();
+    expect(stored).not.toHaveBeenCalled();
+  });
+
   it('asks for the host again when the same item comes back before one mounted', async () => {
     const composer = useComposerStore();
     await composer.open(share);

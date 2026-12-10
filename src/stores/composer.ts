@@ -216,8 +216,6 @@ export const useComposerStore = defineStore('composer', () => {
       const replaced = await replaceGuard(normalized);
       if (replaced !== 'replaced') return replaced;
     }
-    // Replaced means saved or untouched, even where the host did not close it first.
-    markStored(request.value?.sourceId);
     request.value = normalized;
     titleOverride.value = '';
     instance.value += 1;

@@ -279,6 +279,19 @@ describe('a second composer request while one is open', () => {
     wrapper.unmount();
   });
 
+  it('does not let a request go before there is a form to save it from', async () => {
+    const composer = useComposerStore();
+    const guards = vi.spyOn(composer, 'setReplaceGuard');
+    const wrapper = mount(ComposerHost, { attachTo: document.body });
+    const guard = guards.mock.calls[0]![0];
+    // Set and asked within one tick: the form is not rendered yet.
+    composer.request = { mode: 'new', attachments: sharedPdf, unsavedContent: true };
+    await expect(guard({ mode: 'new' })).resolves.toBe('interrupted');
+    composer.request = { mode: 'new', body: 'typed here' };
+    await expect(guard({ mode: 'new' })).resolves.toBe('replaced');
+    wrapper.unmount();
+  });
+
   it('keeps a file-only share open when its draft cannot be saved on Back', async () => {
     composeView.persistDraft.mockResolvedValue(null);
     const wrapper = mount(ComposerHost, { attachTo: document.body });
