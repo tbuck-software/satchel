@@ -99,6 +99,7 @@ const props = withDefaults(defineProps<{
   initialSubject?: string;
   initialBody?: string;
   initialContentUnsaved?: boolean;
+  initialSourceId?: string | null;
   initialBodyHtml?: string | null;
   initialReplyToMessageId?: string | null;
   initialAttachments?: BackendOutgoingAttachment[];
@@ -113,6 +114,7 @@ const props = withDefaults(defineProps<{
   initialSubject: '',
   initialBody: '',
   initialContentUnsaved: false,
+  initialSourceId: null,
   initialBodyHtml: null,
   initialReplyToMessageId: null,
   initialAttachments: () => [],
@@ -124,6 +126,8 @@ const emit = defineEmits<{
   'update:title': [value: string];
   /** What a draft opened as a new message turned out to be once it loaded. */
   'update:mode': [value: ComposerMode];
+  /** The request's content is in the local copy or a draft. */
+  stored: [sourceId: string];
 }>();
 
 const route = useRoute();
@@ -178,6 +182,10 @@ function startsWithUnsavedContent() {
     body: props.initialBody,
     attachments: props.initialAttachments,
   });
+}
+
+function reportStored() {
+  if (props.initialSourceId) emit('stored', props.initialSourceId);
 }
 const sending = ref(false);
 const discarding = ref(false);
@@ -608,7 +616,10 @@ const {
   drafts: draftsStore,
   t,
   onCaughtUp: () => localBackup.caughtUp(),
-  onSaved: (input) => markCloseBaselineSaved(input),
+  onSaved: (input) => {
+    markCloseBaselineSaved(input);
+    reportStored();
+  },
   keepLocalCopy: () => localBackup.keep(),
 });
 const {
@@ -1022,7 +1033,9 @@ onMounted(async () => {
     }
     captureCloseBaseline();
     initialized.value = true;
-    if (startsWithUnsavedContent()) void localBackup.keep();
+    // A copy storage refuses is reported by the first draft save instead.
+    if (!startsWithUnsavedContent()) reportStored();
+    else void localBackup.keep().then((kept) => { if (kept) reportStored(); });
     emit('update:title', subject.value || defaultComposerTitle());
     startAutosave();
   }

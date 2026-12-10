@@ -286,7 +286,8 @@ async function requestCloseComposer({ save = false }: { save?: boolean } = {}): 
  */
 async function confirmReplace(next: ComposerRequest): Promise<ComposerReplaceOutcome> {
   const form = formRef.value;
-  if (!form) return 'replaced';
+  // No form to save it from: content only the request holds stays.
+  if (!form) return holdsOnlyCopy(composer.request) ? 'interrupted' : 'replaced';
   // The same draft is already in front of the user.
   if (next.draftId && next.draftId === form.currentDraftId()) return 'kept';
   // The form measures edits from what it opened with, so a notification reply
@@ -463,9 +464,11 @@ onBeforeUnmount(() => {
           :initial-body="request.body ?? ''"
           :initial-attachments="request.attachments ?? []"
           :initial-content-unsaved="request.unsavedContent ?? false"
+          :initial-source-id="request.sourceId ?? null"
           :initial-reply-to-message-id="request.replyToMessageId ?? null"
           @update:title="composer.setTitle"
           @update:mode="composer.adoptDraftMode"
+          @stored="composer.markStored"
           @sent="finishComposer"
           @close="finishComposer"
         />

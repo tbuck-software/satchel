@@ -403,6 +403,54 @@ describe('composer fields and actions', () => {
     }
   });
 
+  const shared = { initialBody: 'Shared text', initialContentUnsaved: true, initialSourceId: 'share-1' };
+
+  it('reports a request as stored only once its recovery copy is written', async () => {
+    localStorage.clear();
+    harness.initialDraftIdentity = null;
+    const copies: number[] = [];
+    const wrapper = render(['a@example.org'], true, { ...shared, onStored: () => copies.push(composerBackupPersistence.keys()!.length) });
+    try {
+      expect(copies).toEqual([]);
+      await flushPromises();
+      expect(copies).toEqual([1]);
+      expect(wrapper.emitted('stored')).toEqual([['share-1']]);
+    } finally {
+      wrapper.unmount();
+      localStorage.clear();
+    }
+  });
+
+  it('reports a notification reply as stored once the copy holds the typed text', async () => {
+    localStorage.clear();
+    harness.initialDraftIdentity = null;
+    const wrapper = render([], true, { ...shared, mode: 'reply', threadId: 'thread-1', initialBody: 'Typed reply' });
+    try {
+      await flushPromises();
+      expect(wrapper.emitted('stored')).toEqual([['share-1']]);
+      expect(Object.values({ ...localStorage }).join()).toContain('Typed reply');
+    } finally {
+      wrapper.unmount();
+      localStorage.clear();
+    }
+  });
+
+  it('waits for a draft save when storage refuses the copy', async () => {
+    const write = vi.spyOn(composerBackupPersistence, 'write').mockReturnValue(false);
+    const wrapper = render(['a@example.org'], true, shared);
+    try {
+      await flushPromises();
+      expect(wrapper.emitted('stored')).toBeUndefined();
+      const options = harness.draftSetup.mock.calls[0]![0];
+      options.onSaved!(options.buildInput()!);
+      expect(wrapper.emitted('stored')).toEqual([['share-1']]);
+    } finally {
+      write.mockRestore();
+      wrapper.unmount();
+      localStorage.clear();
+    }
+  });
+
   const pdf = (filename: string, content_base64: string) => ({
     filename, mime_type: 'application/pdf', content_base64, content_id: null, inline: false,
   });

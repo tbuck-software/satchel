@@ -10,6 +10,11 @@ import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 
 @InvokeArg
+class SharePeekArgs {
+  var skip: Array<String> = emptyArray()
+}
+
+@InvokeArg
 class ShareAckArgs {
   lateinit var token: String
 }
@@ -40,7 +45,7 @@ class SharePlugin(private val activity: Activity) : Plugin(activity) {
 
   @Command
   fun peekPendingShare(invoke: Invoke) {
-    val staged = ShareInbox.peek()
+    val staged = ShareInbox.peek(invoke.parseArgs(SharePeekArgs::class.java).skip.asList())
     invoke.resolve(if (staged == null) JSObject().put("pending", false) else JSObject(staged.toJson().toString()))
   }
 }

@@ -91,9 +91,14 @@ object ShareInbox {
 
   private val executor = Executors.newSingleThreadExecutor { Thread(it, "satchel-share-stage").apply { isDaemon = true } }
   private const val METADATA = "share.json"
+  /** Marks a handed-over share on disk, so a new process holds on to it too. */
+  private const val CLAIMED = "claimed"
   private val tokenPattern = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
   /** The only source of truth: a share stays here, and on disk, until it is acknowledged. */
   private val queue = ArrayDeque<StagedShare>()
+  /** Peeked and not yet acknowledged: the webview holds these, so nothing removes them. */
+  private val handedOver = mutableSetOf<String>()
+  private var inbox: File? = null
   private val restored = AtomicBoolean(false)
   private var listener: (() -> Unit)? = null
 
@@ -106,25 +111,34 @@ object ShareInbox {
       synchronized(this) {
         var dropped = 0
         while (queue.size >= MAX_QUEUED) {
-          deleteStaged(context, queue.removeFirst().token)
+          val oldest = queue.firstOrNull { it.token !in handedOver } ?: break
+          queue.remove(oldest)
+          deleteStaged(context, oldest.token)
           dropped++
         }
-        // Reported with the share that is next in line.
-        queue.firstOrNull()?.let { it.droppedShares += dropped }
         queue.addLast(staged)
+        // Reported with the share that is handed over next.
+        queue.first { it.token !in handedOver }.droppedShares += dropped
       }
       synchronized(this) { listener }?.invoke()
     }
   }
 
-  /** The head share, left in place: only [acknowledge] removes it. */
+  /** The oldest share not in [skip], left in place: only [acknowledge] removes it. */
   @Synchronized
-  fun peek(): StagedShare? = queue.firstOrNull()
+  fun peek(skip: Collection<String> = emptyList()): StagedShare? =
+    queue.firstOrNull { it.token !in skip }?.also { share ->
+      handedOver.add(share.token)
+      inbox?.let { root -> runCatching { File(File(root, share.token), CLAIMED).createNewFile() } }
+    }
 
   /** The composer has the content. Unknown or repeated tokens are a no-op. */
   fun acknowledge(context: Context, token: String) {
     if (!tokenPattern.matches(token)) return
-    synchronized(this) { queue.removeAll { it.token == token } }
+    synchronized(this) {
+      queue.removeAll { it.token == token }
+      handedOver.remove(token)
+    }
     deleteStaged(context, token)
   }
 
@@ -134,12 +148,13 @@ object ShareInbox {
    * shares staged before the death are still on disk.
    */
   fun onLaunch(context: Context, intent: Intent?, fresh: Boolean) {
+    // Before the capture: what already waits stays ahead of it in the queue.
+    if (restored.compareAndSet(false, true)) runCatching { restore(context) }
     if (ShareIntent.isShare(intent)) {
       val fromHistory = (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
       if (fresh && !fromHistory) runCatching { capture(context, intent) }
       ShareIntent.clear(intent)
     }
-    if (restored.compareAndSet(false, true)) runCatching { restore(context) }
   }
 
   /** Shares staged before a process death are still on disk; queue them again. */
@@ -147,6 +162,7 @@ object ShareInbox {
     val app = context.applicationContext
     executor.execute {
       val root = File(app.cacheDir, DIRECTORY)
+      synchronized(this) { inbox = root }
       sweepStale(root)
       val found = root.listFiles().orEmpty().sortedBy { it.lastModified() }.mapNotNull { directory ->
         val known = synchronized(this) { queue.any { it.token == directory.name } }
@@ -154,7 +170,13 @@ object ShareInbox {
         runCatching { stagedShareFromJson(JSONObject(File(directory, METADATA).readText()), directory) }.getOrNull()
       }
       if (found.isEmpty()) return@execute
-      synchronized(this) { found.forEach { if (queue.size < MAX_QUEUED) queue.addLast(it) } }
+      // All of them: the cap applies to new arrivals, where it is reported.
+      synchronized(this) {
+        found.forEach {
+          queue.addLast(it)
+          if (File(File(root, it.token), CLAIMED).isFile) handedOver.add(it.token)
+        }
+      }
       synchronized(this) { listener }?.invoke()
     }
   }
@@ -167,7 +189,11 @@ object ShareInbox {
   /** Test hook: a new process has not restored yet. */
   internal fun resetForTest() {
     restored.set(false)
-    synchronized(this) { queue.clear() }
+    synchronized(this) {
+      queue.clear()
+      handedOver.clear()
+      inbox = null
+    }
   }
 
   fun setListener(value: (() -> Unit)?) {
@@ -180,6 +206,7 @@ object ShareInbox {
 
   fun stage(context: Context, parsed: ParsedShare): StagedShare {
     val root = File(context.cacheDir, DIRECTORY)
+    synchronized(this) { inbox = root }
     sweepStale(root)
     val token = UUID.randomUUID().toString()
     val directory = File(root, token)
@@ -274,8 +301,12 @@ object ShareInbox {
     File(File(context.applicationContext.cacheDir, DIRECTORY), token).deleteRecursively()
   }
 
+  /** Leftovers of an interrupted staging. A published share waits for its acknowledgement. */
   private fun sweepStale(root: File) {
     val cutoff = System.currentTimeMillis() - STALE_AFTER_MS
-    root.listFiles()?.forEach { if (it.lastModified() < cutoff) it.deleteRecursively() }
+    val queued = synchronized(this) { queue.map { it.token }.toSet() }
+    root.listFiles()?.forEach {
+      if (it.lastModified() < cutoff && it.name !in queued && !File(it, METADATA).exists()) it.deleteRecursively()
+    }
   }
 }

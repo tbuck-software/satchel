@@ -7,6 +7,8 @@ export interface NotificationActionPayload {
   /** Android: the announced message, and whether its banner was a chat's. */
   messageId?: unknown;
   chat?: unknown;
+  /** iOS: names the response native retains until it is ACKed. */
+  responseId?: unknown;
 }
 
 /** Identifiers shared with the Rust side and the registered action type. */
@@ -37,7 +39,6 @@ export function notificationReplyText(payload: NotificationActionPayload): strin
 export interface NativeNotificationRoute extends NotificationActionPayload {
   type?: unknown;
   threadId?: unknown;
-  responseId?: unknown;
   listenerId?: unknown;
 }
 

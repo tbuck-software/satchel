@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from 'vitest';
+import { setPersistenceStorageProvider } from '@/persistence';
 import { createPinia, setActivePinia } from 'pinia';
+import { watch } from 'vue';
 import type { BackendSharedContent } from '@/services/backend';
 import { useComposerStore, type ComposerReplaceOutcome, type ComposerRequest } from '@/stores/composer';
+import { nativeReceipts } from '@/mobile/nativeReceipts';
 
 const backend = vi.hoisted(() => ({ backendTakePendingShare: vi.fn(), backendAckPendingShare: vi.fn(), backendFocusDraftEditor: vi.fn(), backendCommandsAvailable: vi.fn(() => false) }));
 const events = vi.hoisted(() => ({
@@ -51,8 +54,10 @@ const share = (overrides: Partial<BackendSharedContent> = {}): BackendSharedCont
 
 const file = { filename: 'a.pdf', mime_type: 'application/pdf', content_base64: 'QQ==', content_id: null, inline: false };
 
-function setup(guard?: (next: ComposerRequest) => Promise<ComposerReplaceOutcome>) {
+function setup(guard?: (next: ComposerRequest) => Promise<ComposerReplaceOutcome>, { stores = true } = {}) {
   const composer = useComposerStore();
+  // Stands in for the mounted composer writing its recovery copy.
+  if (stores) watch(() => composer.instance, () => composer.markStored(composer.request?.sourceId), { flush: 'sync' });
   const opened: ComposerRequest[] = [];
   const open = composer.openWithOutcome;
   composer.openWithOutcome = async (request) => {
@@ -101,11 +106,13 @@ describe('share to composer draft', () => {
   });
 });
 
-/** The native queue: peek returns the head, ack removes it, nothing else does. */
+/** The native queue: peek returns the head not skipped, ack removes it, nothing else does. */
 function nativeQueue(...shares: BackendSharedContent[]) {
   const queue = [...shares];
-  backend.backendTakePendingShare.mockImplementation(async () =>
-    queue[0] ? { ...queue[0], queued: queue.map((entry) => entry.token) } : null);
+  backend.backendTakePendingShare.mockImplementation(async (skip: string[] = []) => {
+    const next = queue.find((entry) => !skip.includes(entry.token));
+    return next ? { ...next, queued: queue.map((entry) => entry.token) } : null;
+  });
   backend.backendAckPendingShare.mockImplementation(async (token: string) => {
     const index = queue.findIndex((entry) => entry.token === token);
     if (index >= 0) queue.splice(index, 1);
@@ -117,6 +124,7 @@ describe('installShareTarget', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     vi.clearAllMocks();
+    localStorage.clear();
     events.handler = null;
   });
 
@@ -347,6 +355,137 @@ describe('installShareTarget', () => {
     expect(opened).toHaveLength(1);
     expect(opened[0]).toMatchObject(content);
     expect(queue).toHaveLength(0);
+  });
+
+  it('acknowledges once, and only after the composer has stored the share', async () => {
+    const queue = nativeQueue(share({ text: 'only copy' }));
+    const { composer, opened, install } = setup(undefined, { stores: false });
+    const installed = install();
+    await vi.waitFor(() => expect(opened).toHaveLength(1));
+    events.handler!();
+    events.resumed!();
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(backend.backendAckPendingShare).not.toHaveBeenCalled();
+    expect(queue).toHaveLength(1);
+
+    composer.markStored(composer.request!.sourceId);
+    await installed;
+    await vi.waitFor(() => expect(queue).toHaveLength(0));
+    expect(backend.backendAckPendingShare).toHaveBeenCalledOnce();
+    expect(composer.instance).toBe(1);
+  });
+
+  it('delivers a share again after a restart that never stored it', async () => {
+    const queue = nativeQueue(share({ text: 'only copy' }));
+    const before = setup(undefined, { stores: false });
+    void before.install();
+    await vi.waitFor(() => expect(before.opened).toHaveLength(1));
+    disposeAll();
+    expect(queue).toHaveLength(1);
+
+    setActivePinia(createPinia());
+    const after = setup();
+    await after.install();
+    await vi.waitFor(() => expect(queue).toHaveLength(0));
+    expect(after.composer.request?.body).toBe('only copy');
+    expect(after.composer.instance).toBe(1);
+  });
+
+  it.each([
+    ['stored by the composer', {}, undefined],
+    ['declined for the open draft', {}, 'kept' as const],
+    ['with nothing to open', { text: null, omittedFiles: 1 }, undefined],
+  ])('only retries the ack after a restart for a share %s', async (_name, content, answer) => {
+    const queue = nativeQueue(share({ text: 'only copy', ...content }));
+    backend.backendAckPendingShare.mockRejectedValueOnce(new Error('ipc down'));
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const guard = answer ? vi.fn(async () => answer) : undefined;
+    const before = setup(guard);
+    if (answer) await before.composer.open({ mode: 'new', body: 'existing draft' });
+    await before.install();
+    expect(queue).toHaveLength(1);
+    disposeAll();
+
+    setActivePinia(createPinia());
+    const after = setup();
+    await after.install();
+    expect(after.composer.isOpen).toBe(false);
+    expect(after.warn).not.toHaveBeenCalled();
+    expect(backend.backendAckPendingShare).toHaveBeenCalledTimes(2);
+    expect(queue).toHaveLength(0);
+  });
+
+  it('writes a refused receipt again when the ACK fails, so a restart only acknowledges', async () => {
+    let refusals = 1;
+    onTestFinished(setPersistenceStorageProvider(() => ({
+      getItem: (key) => localStorage.getItem(key),
+      removeItem: (key) => localStorage.removeItem(key),
+      setItem: (key, value) => {
+        if (key.includes('nativeSources') && refusals-- > 0) throw new Error('quota exceeded');
+        localStorage.setItem(key, value);
+      },
+    })));
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const queue = nativeQueue(share({ text: 'only copy' }));
+    backend.backendAckPendingShare.mockRejectedValueOnce(new Error('ipc down'));
+    await setup().install();
+    expect(refusals).toBeLessThanOrEqual(0);
+    expect(queue).toHaveLength(1);
+    disposeAll();
+
+    setActivePinia(createPinia());
+    const after = setup();
+    await after.install();
+    expect(after.composer.isOpen).toBe(false);
+    expect(queue).toHaveLength(0);
+  });
+
+  it('does not ask to replace the composer with the share it already shows', async () => {
+    nativeQueue(share({ text: 'only copy' }));
+    const guard = vi.fn<(next: ComposerRequest) => Promise<ComposerReplaceOutcome>>().mockResolvedValue('kept');
+    const { composer, install } = setup(undefined, { stores: false });
+    void install();
+    await vi.waitFor(() => expect(composer.isOpen).toBe(true));
+    composer.setReplaceGuard(guard);
+    // A second bootstrap peeks the share the first one is still waiting on.
+    const again = install();
+    await new Promise((resolve) => setTimeout(resolve));
+    const token = composer.request!.sourceId!;
+    composer.markStored(token);
+    await again;
+    expect(guard).not.toHaveBeenCalled();
+    expect(composer.instance).toBe(1);
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(backend.backendAckPendingShare).toHaveBeenCalledExactlyOnceWith(token);
+    // Native dropped it, so there is nothing left to remember.
+    expect(nativeReceipts(composer).isStored(token)).toBe(false);
+  });
+
+  it('leaves the acknowledgement of a disposed bootstrap to one operation', async () => {
+    const queue = nativeQueue(share({ text: 'only copy' }));
+    const { composer, install } = setup(undefined, { stores: false });
+    await install();
+    disposeAll();
+    // The next bootstrap neither offers it again nor starts a second wait.
+    await install();
+    expect(composer.instance).toBe(1);
+    composer.markStored(composer.request!.sourceId);
+    await vi.waitFor(() => expect(queue).toHaveLength(0));
+    expect(backend.backendAckPendingShare).toHaveBeenCalledOnce();
+  });
+
+  it('serves later shares while one still waits to be stored', async () => {
+    const queue = nativeQueue(share({ text: 'never stored' }), share({ text: 'declined' }));
+    const guard = vi.fn<(next: ComposerRequest) => Promise<ComposerReplaceOutcome>>().mockResolvedValue('kept');
+    const { install } = setup(guard, { stores: false });
+    await install();
+    await vi.waitFor(() => expect(queue.map((entry) => entry.text)).toEqual(['never stored']));
+    expect(guard).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: 'declined' }));
+
+    queue.push(share({ text: 'declined too' }));
+    events.handler!();
+    await vi.waitFor(() => expect(guard).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(queue.map((entry) => entry.text)).toEqual(['never stored']));
   });
 
   it('warns about rejected files, omissions and dropped shares, and acknowledges a share that carried nothing else', async () => {

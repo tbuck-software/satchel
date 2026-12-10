@@ -1,5 +1,7 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
+import { nativeReceipts } from '@/mobile/nativeReceipts';
 import { REPLACE_GUARD_WAIT_MS, useComposerStore, type ComposerReplaceOutcome } from './composer';
 
 describe('composer store', () => {
@@ -60,6 +62,88 @@ describe('composer store', () => {
       bcc: ['b@x.de'],
       bodyHtml: '<p>Guten Tag,</p>',
     });
+  });
+});
+
+describe('content native still holds', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    setActivePinia(createPinia());
+  });
+
+  const share = { mode: 'new' as const, body: 'shared', unsavedContent: true, sourceId: 'share-1' };
+
+  it('is not stored just by opening, and is once the user is done with its composer', async () => {
+    const composer = useComposerStore();
+    const receipts = nativeReceipts(composer);
+    await composer.open(share);
+    const stored = vi.fn();
+    void receipts.whenStored(share).then(stored);
+    await Promise.resolve();
+    expect(stored).not.toHaveBeenCalled();
+    // The host is still loading: Escape must not drop it, so nothing settles.
+    expect(composer.cancelPending()).toBe(false);
+
+    composer.close();
+    await receipts.whenStored(share);
+    expect(stored).toHaveBeenCalledOnce();
+    // Delivered again after a lost ACK: nothing opens twice.
+    await expect(composer.openWithOutcome(share)).resolves.toBe('opened');
+    expect(composer.isOpen).toBe(false);
+  });
+
+  it('does not count a replacement as stored: only a save, send or discard does', async () => {
+    const composer = useComposerStore();
+    const receipts = nativeReceipts(composer);
+    await composer.open(share);
+    const stored = vi.fn();
+    void receipts.whenStored(share).then(stored);
+    composer.setReplaceGuard(async () => 'replaced');
+    await composer.openNew();
+    expect(stored).not.toHaveBeenCalled();
+  });
+
+  it('settles every wait of a source at once and forgets it once native dropped it', async () => {
+    const composer = useComposerStore();
+    const receipts = nativeReceipts(composer);
+    await composer.open(share);
+    const waits = Promise.all([receipts.whenStored(share), receipts.whenStored(share)]);
+    receipts.markStored(share.sourceId);
+    await waits;
+    expect(receipts.isStored(share.sourceId)).toBe(true);
+    receipts.retire(share.sourceId);
+    expect(receipts.isStored(share.sourceId)).toBe(false);
+  });
+
+  it('keeps every outstanding receipt and never brings a retired one back', async () => {
+    const composer = useComposerStore();
+    const receipts = nativeReceipts(composer);
+    receipts.markStored('outstanding');
+    for (let index = 0; index < 32; index += 1) {
+      receipts.markStored(`done-${index}`);
+      receipts.retire(`done-${index}`);
+      // The composer that held it saves or closes only now.
+      receipts.markStored(`done-${index}`);
+    }
+    expect(receipts.isStored('done-31')).toBe(false);
+    setActivePinia(createPinia());
+    expect(nativeReceipts(useComposerStore()).isStored('outstanding')).toBe(true);
+    expect(nativeReceipts(useComposerStore()).isStored('done-31')).toBe(false);
+  });
+
+  it('asks for the host again when the same item comes back before one mounted', async () => {
+    const composer = useComposerStore();
+    await composer.open(share);
+    await expect(composer.openWithOutcome(share)).resolves.toBe('opened');
+    expect(composer.instance).toBe(1);
+    expect(composer.hostAsked).toBe(1);
+  });
+
+  it('has nothing to wait for without a source or without content', async () => {
+    const composer = useComposerStore();
+    const receipts = nativeReceipts(composer);
+    await receipts.whenStored({ mode: 'new', body: 'typed', unsavedContent: true });
+    await receipts.whenStored({ mode: 'reply', body: '', unsavedContent: true, sourceId: 'tap-1' });
   });
 });
 

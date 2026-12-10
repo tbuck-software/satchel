@@ -1,9 +1,9 @@
 import { ref } from 'vue';
-import { useComposerStore } from '@/stores/composer';
 import { useSettingsStore } from '@/stores/settings';
 import { useUiStore } from '@/stores/ui';
 import { useToast } from '@/composables/useToast';
 import { t } from '@/i18n/runtime';
+import { openMailto } from '@/utils/mailtoOpener';
 import { openExternalUrl } from '@/utils/openExternalUrl';
 import { hasHoverCapablePointer } from '@/utils/pointerCapabilities';
 import {
@@ -30,7 +30,6 @@ export interface LinkOpenerOptions {
  * and single-pane layouts ask. A risk warning is asked every time.
  */
 export function useLinkOpener(options: LinkOpenerOptions = {}) {
-  const composer = useComposerStore();
   const settings = useSettingsStore();
   const ui = useUiStore();
   const toast = useToast();
@@ -62,7 +61,7 @@ export function useLinkOpener(options: LinkOpenerOptions = {}) {
     const mailto = parseMailtoLink(link.href);
     if (mailto) {
       pending.value = null;
-      composer.openEmail(mailto.recipients, { subject: mailto.subject, body: mailto.body });
+      openMailto(mailto.recipients, { subject: mailto.subject, body: mailto.body });
       return;
     }
     const assessment = assessExternalLink(link.href, link.label);

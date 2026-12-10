@@ -7,8 +7,6 @@ import { useI18n } from 'vue-i18n';
 import { bootstrapPersistence } from '@/persistence/bootstrap';
 import {
   backendConsumePendingMobileNotification,
-  backendNotificationReplyTarget,
-  backendDismissMobileNotifications,
   backendGetNotificationPreferences,
   backendImportIcs,
   backendImportIcsPath,
@@ -30,13 +28,9 @@ import {
   backendAcknowledgeAppUpdateFlush,
 } from '@/services/backend';
 import {
-  MAIL_ACTION_TYPE,
-  MAIL_ACTIONS,
-  notificationAction,
-  notificationReplyText,
-  notificationThreadId,
+  type NotificationActionPayload,
 } from '@/utils/notificationNavigation';
-import type { IosNotificationResponses, NotificationActionOutcome } from '@/mobile/iosNotificationResponses';
+import type { IosNotificationResponses } from '@/mobile/iosNotificationResponses';
 import { useAccountsStore } from '@/stores/accounts';
 import { useFeedsStore } from '@/stores/feeds';
 import { useAccountQuotaStore } from '@/stores/accountQuota';
@@ -401,6 +395,8 @@ export function useAppBootstrap(): void {
     if (mobileNavigationInFlight) return mobileNavigationInFlight;
 
     mobileNavigationInFlight = (async () => {
+      // Native hands the tap over once: what acts on it loads first.
+      if (backendSupportsNativeCommands()) await import('@/mobile/notificationActions');
       const pending = await backendConsumePendingMobileNotification();
       const threadId = pending.threadId?.trim();
       if (threadId) {
@@ -428,91 +424,17 @@ export function useAppBootstrap(): void {
   });
   const refreshMobileMailState = mobileResume.refreshMailState;
 
-  /**
-   * The backend says the mail is gone. Nothing a retry could change, so the
-   * response is final; the notification goes too, and the user learns why
-   * nothing happened.
-   */
-  async function settleMissingThread(threadId: string): Promise<NotificationActionOutcome> {
-    useToast().info(t('app.notifications.mailGone'));
-    await backendDismissMobileNotifications([threadId]).catch(() => {});
-    return 'done';
-  }
-
   // Loaded on the first banner click, not with the app.
   const openNotificationTarget = async (target: BackendNotificationTarget) =>
     (await import('@/utils/notificationTarget')).openNotificationTarget(router, composer, target);
 
-  /**
-   * Act on a notification without making the user open the app first.
-   *
-   * Filing and marking read finish in place; only replying needs the composer,
-   * because a reply the user cannot see before it leaves is not a favour. The
-   * text they typed into the notification is carried into it.
-   */
-  async function handleNotificationAction(
-    notification: Parameters<typeof notificationThreadId>[0],
-    threadId: string,
-  ): Promise<NotificationActionOutcome> {
-    const action = notificationAction(notification);
-
-    if (action === MAIL_ACTIONS.archive) {
-      if ((await threadsStore.ensureThreadLoaded(threadId)) === 'missing') return settleMissingThread(threadId);
-      if (!(await threadActions.archive([threadId]))) return 'failed';
-      await backendDismissMobileNotifications([threadId]).catch(() => {});
-      return 'done';
-    }
-    if (action === MAIL_ACTIONS.read) {
-      if ((await threadsStore.ensureThreadLoaded(threadId)) === 'missing') return settleMissingThread(threadId);
-      return (await threadActions.setRead([threadId], true)) ? 'done' : 'failed';
-    }
-
-    let replyToMessageId: string | undefined;
-    if (action === MAIL_ACTIONS.reply) {
-      await threadsStore.ensureThreadLoaded(threadId);
-      let target: BackendNotificationTarget;
-      try {
-        target = await backendNotificationReplyTarget(
-          threadId,
-          typeof notification.messageId === 'string' ? notification.messageId : null,
-          notification.chat === true,
-          notificationReplyText(notification),
-        );
-      } catch (error) {
-        // It may be a chat: no mail composer without an answer.
-        console.warn('notification reply target unavailable', error);
-        await router.push({ name: 'thread', params: { id: threadId } });
-        return 'failed';
-      }
-      if (target.action === 'chat') {
-        await openNotificationTarget(target);
-        await backendDismissMobileNotifications([threadId]).catch(() => {});
-        return 'done';
-      }
-      replyToMessageId = target.message_id ?? undefined;
-    }
-    // Reply, or a plain tap on the body: both land in the conversation. The
-    // route renders immediately and loads a missing thread by id itself.
-    await router.push({ name: 'thread', params: { id: threadId } });
-    if (action === MAIL_ACTIONS.reply) {
-      // Opened rather than sent: a reply the user cannot re-read before it
-      // leaves is not a favour, and the notification field has no formatting,
-      // no recipient list and no signature.
-      const opened = await composer.openWithOutcome({
-        mode: 'reply',
-        threadId,
-        replyToMessageId,
-        body: notificationReplyText(notification),
-        unsavedContent: true,
-      });
-      // Nobody answered the replacement question, or the user agreed but the
-      // open draft could not be saved: the reply text exists nowhere else yet.
-      if (opened === 'unsaved' || opened === 'interrupted') return opened;
-      if (opened !== 'opened') return 'cancelled';
-      await backendDismissMobileNotifications([threadId]).catch(() => {});
-    }
-    return 'done';
-  }
+  // Likewise: the first notification action brings its handling along.
+  const handleNotificationAction = async (notification: NotificationActionPayload, threadId: string) =>
+    (await import('@/mobile/notificationActions')).handleNotificationAction(
+      { router, composer, threads: threadsStore, actions: threadActions },
+      notification,
+      threadId,
+    );
 
   /**
    * Restore notification delivery before loading the mailbox UI.
@@ -1030,37 +952,11 @@ export function useAppBootstrap(): void {
           {
             // Android plugin actions carry extra. iOS mail responses exclusively use
             // mobile:notification-route; desktop uses mail:focus-thread.
+            // No reply text arrives here, which no native queue would hold: Android
+            // posts mail banners natively, and plugin ones get no action type.
             name: 'notification:action',
-            register: async () => {
-              const { onAction, registerActionTypes } = await import('@tauri-apps/plugin-notification');
-              // Registering the type is what makes the platform draw the buttons
-              // on the notification; without it a notification is body-only. It
-              // has to happen before `onAction`, which is why the two share one
-              // entry instead of standing next to each other in the list.
-              await registerActionTypes([
-                {
-                  id: MAIL_ACTION_TYPE,
-                  actions: [
-                    { id: MAIL_ACTIONS.archive, title: t('common.done') },
-                    { id: MAIL_ACTIONS.read, title: t('app.notifications.read') },
-                    {
-                      id: MAIL_ACTIONS.reply,
-                      title: t('common.reply'),
-                      foreground: true,
-                      input: true,
-                      inputButtonTitle: t('ui.send'),
-                      inputPlaceholder: t('app.notifications.replyPlaceholder'),
-                    },
-                  ],
-                },
-              ]);
-              const listener = await onAction((notification) => {
-                const id = notificationThreadId(notification);
-                if (!id) return;
-                void handleNotificationAction(notification, id);
-              });
-              return () => listener.unregister();
-            },
+            register: async () =>
+              (await import('@/mobile/notificationActions')).listenForPluginActions(handleNotificationAction),
           },
           {
             // From a browser or another app; running or cold start alike.

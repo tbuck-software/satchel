@@ -60,9 +60,11 @@ vi.mock('@/views/ComposeView.vue', () => ({
 }));
 
 import ComposerHost from './ComposerHost.vue';
+import ComposeView from '@/views/ComposeView.vue';
 import { defineAsyncSurface } from '@/composables/useFocusReturn';
 import { shareToComposerRequest } from '@/mobile/shareTarget';
 import { useComposerStore } from '@/stores/composer';
+import { nativeReceipts } from '@/mobile/nativeReceipts';
 import { useUiStore } from '@/stores/ui';
 
 async function mountOpenComposer() {
@@ -259,6 +261,35 @@ describe('a second composer request while one is open', () => {
     expect(composeView.persistDraft).toHaveBeenCalledTimes(1);
     expect(composeView.closeWithoutSaving).not.toHaveBeenCalled();
     expect(composer.isOpen).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('hands the share token to the form and records what the form stored', async () => {
+    const wrapper = mount(ComposerHost, { attachTo: document.body });
+    const composer = useComposerStore();
+    const request = { mode: 'new' as const, attachments: sharedPdf, unsavedContent: true, sourceId: 'share-1' };
+    await composer.open(request);
+    await flushPromises();
+    const form = wrapper.findComponent(ComposeView);
+    expect(form.vm.$attrs['initial-source-id']).toBe('share-1');
+    const stored = vi.fn();
+    void nativeReceipts(composer).whenStored(request).then(stored);
+    form.vm.$emit('stored', 'share-1');
+    await flushPromises();
+    expect(stored).toHaveBeenCalledOnce();
+    wrapper.unmount();
+  });
+
+  it('does not let a request go before there is a form to save it from', async () => {
+    const composer = useComposerStore();
+    const guards = vi.spyOn(composer, 'setReplaceGuard');
+    const wrapper = mount(ComposerHost, { attachTo: document.body });
+    const guard = guards.mock.calls[0]![0];
+    // Set and asked within one tick: the form is not rendered yet.
+    composer.request = { mode: 'new', attachments: sharedPdf, unsavedContent: true };
+    await expect(guard({ mode: 'new' })).resolves.toBe('interrupted');
+    composer.request = { mode: 'new', body: 'typed here' };
+    await expect(guard({ mode: 'new' })).resolves.toBe('replaced');
     wrapper.unmount();
   });
 

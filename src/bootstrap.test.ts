@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
-import { defineAsyncComponent, defineComponent } from 'vue';
+import { defineAsyncComponent, defineComponent, watch } from 'vue';
+import { defineAsyncSurface } from '@/composables/useFocusReturn';
 import { mount, flushPromises } from '@vue/test-utils';
 import { createPinia } from 'pinia';
 import { createMemoryHistory, createRouter } from 'vue-router';
@@ -9,6 +10,8 @@ import {
   backendMobileNotificationsFrontendReady,
   backendMobileNotificationResponseHandled,
   backendDismissMobileNotifications,
+  backendTakePendingShare,
+  backendAckPendingShare,
   backendListAccounts,
   backendPendingPermissionStep,
   backendListOpenOauthFlows,
@@ -42,6 +45,7 @@ import { BackendError } from '@/utils/backendErrors';
 import { useThreadsStore } from '@/stores/threads';
 import * as threadActionModule from '@/composables/useThreadActions';
 import { useComposerStore, type ComposerReplaceOutcome } from '@/stores/composer';
+import { nativeReceipts } from '@/mobile/nativeReceipts';
 import { useConnectionStore } from '@/stores/connection';
 import { useConfirm } from '@/composables/useConfirm';
 import { answerConfirms } from '@/test/dialogs';
@@ -55,6 +59,13 @@ vi.mock('@tauri-apps/api/event', () => ({
   emit: vi.fn(async () => {}),
 }));
 
+/** Whether the chunk with the notification actions can load. */
+const actionsChunk = vi.hoisted(() => ({ missing: false }));
+vi.mock('@/mobile/notificationActions', async (importOriginal) => {
+  if (actionsChunk.missing) throw new Error('chunk missing');
+  return importOriginal();
+});
+
 const draftFlush = vi.hoisted(() => ({ result: true }));
 
 /** The form the real ComposerHost talks to when a notification replaces its draft. */
@@ -66,12 +77,22 @@ const composeForm = vi.hoisted(() => ({
   hasSavedDraft: vi.fn(() => false),
   draftConflict: vi.fn(() => false),
   confirmLeaveAfterConflict: vi.fn(async () => false),
+  /** The real form reports the request stored once its recovery copy is written. */
+  storesAtOnce: true,
+  reportStored: () => {},
 }));
 
 vi.mock('@/views/ComposeView.vue', () => ({
   default: {
-    setup(_props: unknown, { expose }: { expose: (handle: unknown) => void }) {
+    props: ['initialSourceId'],
+    emits: ['stored'],
+    setup(props: { initialSourceId: string | null }, { expose, emit }: {
+      expose: (handle: unknown) => void;
+      emit: (event: 'stored', sourceId: string | null) => void;
+    }) {
       expose(composeForm);
+      composeForm.reportStored = () => emit('stored', props.initialSourceId);
+      if (composeForm.storesAtOnce) composeForm.reportStored();
       return () => undefined;
     },
   },
@@ -152,6 +173,8 @@ vi.mock('@/services/backend', async (importOriginal) => {
     backendGetNotificationPreferences: resolving({ enabled: false }),
     backendSetBackgroundSync: resolving(undefined),
     backendConsumePendingMobileNotification: resolving({ threadId: null, actionId: null }),
+    backendTakePendingShare: vi.fn(async () => null),
+    backendAckPendingShare: resolving(undefined),
     backendNotificationReplyTarget: resolving({ thread_id: 't', message_id: null as string | null, action: 'reply' }),
     backendMobileNotificationsFrontendReady: vi.fn(async (id: number | null) => id ?? 1),
     backendMobileNotificationResponseHandled: resolving(undefined),
@@ -221,6 +244,10 @@ const listLoads = () => [
 ];
 
 const mounted: ReturnType<typeof mount>[] = [];
+/** Stands in for a mounted composer where a test brings its own replace guard. */
+function storeOnOpen(composer: ReturnType<typeof useComposerStore>) {
+  watch(() => composer.instance, () => composer.markStored(composer.request?.sourceId), { flush: 'sync' });
+}
 function boot(entry: () => void, pinia = createPinia()) {
   const wrapper = mount(defineComponent({ setup: () => entry(), template: '<div />' }), {
     global: { plugins: [pinia, router] },
@@ -292,6 +319,7 @@ describe('bootstrap entries', () => {
     vi.mocked(backendMobileNotificationResponseHandled).mockImplementation(async () => {});
     vi.mocked(listen).mockImplementation(async () => () => {});
     useToast().clear();
+    localStorage.removeItem('satchel.composer.nativeSources.v1');
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await router.push('/inbox');
@@ -301,11 +329,30 @@ describe('bootstrap entries', () => {
   afterEach(() => {
     for (const wrapper of mounted.splice(0)) wrapper.unmount();
     useConfirm().answer(false);
+    composeForm.storesAtOnce = true;
     composeForm.shouldConfirmClose.mockReset().mockReturnValue(false);
     composeForm.persistDraft.mockReset().mockResolvedValue(null);
     composeForm.currentDraftId.mockReset().mockReturnValue(null);
     useToast().clear();
     vi.restoreAllMocks();
+  });
+
+  // First in the file: a module that has loaded once cannot be made to fail.
+  it('leaves a cold-start tap with native while its handling cannot load', async () => {
+    actionsChunk.missing = true;
+    onTestFinished(() => {
+      actionsChunk.missing = false;
+    });
+    vi.mocked(backendConsumePendingMobileNotification).mockResolvedValueOnce({ threadId: 'cold', actionId: null });
+    boot(useAppBootstrap);
+    await vi.waitFor(() => expect(console.warn).toHaveBeenCalledWith('pending mobile notification action failed', expect.anything()));
+    expect(backendConsumePendingMobileNotification).not.toHaveBeenCalled();
+
+    actionsChunk.missing = false;
+    const navigation = vi.mocked(listen).mock.calls.find(([name]) => name === 'mobile:notification-navigation')![1];
+    await navigation({} as never);
+    await vi.waitFor(() => expect(router.currentRoute.value.params.id).toBe('cold'));
+    expect(backendConsumePendingMobileNotification).toHaveBeenCalledOnce();
   });
 
   it('runs the mailbox loads and the auto sync from the application entry', async () => {
@@ -554,6 +601,7 @@ describe('bootstrap entries', () => {
       vi.spyOn(threadActionModule, 'useThreadActions').mockImplementation(() => ({
         ...realActions(), setRead: read, archive,
       }));
+      storeOnOpen(useComposerStore(pinia));
       const open = vi.spyOn(useComposerStore(pinia), 'openWithOutcome');
       const push = vi.spyOn(router, 'push');
       const deliver = async () => {
@@ -589,7 +637,9 @@ describe('bootstrap entries', () => {
       expect(read).toHaveBeenCalledTimes(actionId === 'satchel.read' ? 1 : 0);
       expect(archive).toHaveBeenCalledTimes(actionId === 'satchel.archive' ? 1 : 0);
       if (actionId === 'satchel.reply') {
-        expect(open).toHaveBeenCalledExactlyOnceWith({ mode: 'reply', threadId: 'ios-thread', body: 'reply text', unsavedContent: true });
+        expect(open).toHaveBeenCalledExactlyOnceWith({
+          mode: 'reply', threadId: 'ios-thread', body: 'reply text', unsavedContent: true, sourceId: 'ios-response',
+        });
       } else expect(open).not.toHaveBeenCalled();
       expect(ensure).toHaveBeenCalledTimes(actionId === 'tap' ? 0 : 1);
       expect(backendMobileNotificationResponseHandled).toHaveBeenCalledExactlyOnceWith('ios-response');
@@ -846,6 +896,7 @@ describe('bootstrap entries', () => {
   ] as const)('waits for the reply replacement decision before ACK, outcome=$outcome', async ({ outcome, acknowledged }) => {
     const pinia = createPinia();
     const composer = useComposerStore(pinia);
+    storeOnOpen(composer);
     await composer.open({ mode: 'new', body: 'existing draft' });
     let release!: (value: ComposerReplaceOutcome) => void;
     const guard = vi.fn(() => new Promise<ComposerReplaceOutcome>(resolve => { release = resolve; }));
@@ -881,6 +932,7 @@ describe('bootstrap entries', () => {
   it.each([true, false])('joins a reply guard across recreation and honors cancellation, accepted=%s', async (accepted) => {
     const pinia = createPinia();
     const composer = useComposerStore(pinia);
+    storeOnOpen(composer);
     await composer.open({ mode: 'new', body: 'keep this draft' });
     let release!: (value: ComposerReplaceOutcome) => void;
     const guard = vi.fn(() => new Promise<ComposerReplaceOutcome>(resolve => { release = resolve; }));
@@ -956,6 +1008,7 @@ describe('bootstrap entries', () => {
   it.each(['satchel.read', 'satchel.archive', 'satchel.reply'])('re-ACKs completed work after event loss without repeating %s', async (actionId) => {
     const pinia = createPinia();
     const composer = useComposerStore(pinia);
+    storeOnOpen(composer);
     const open = vi.spyOn(composer, 'openWithOutcome');
     const realActions = threadActionModule.useThreadActions;
     const read = vi.fn(async () => true);
@@ -995,6 +1048,7 @@ describe('bootstrap entries', () => {
   it('retains failed reply work for replay and keeps opened text through later dismissal errors', async () => {
     const pinia = createPinia();
     const composer = useComposerStore(pinia);
+    storeOnOpen(composer);
     await composer.open({ mode: 'new', body: 'original' });
     const guard = vi.fn().mockRejectedValueOnce(new Error('draft save failed')).mockResolvedValue('replaced');
     composer.setReplaceGuard(guard);
@@ -1170,7 +1224,8 @@ describe('bootstrap entries', () => {
       await vi.waitFor(() => expect(composer.request?.body).toBe('first reply'));
       await flushPromises();
       // The second reply waits for the host instead of replacing the first unasked.
-      expect(gate.retained()).toEqual(['reply-b']);
+      // The first is only in memory until that host stores it, so neither is ACKed.
+      expect(gate.retained()).toEqual(['reply-a', 'reply-b']);
       expect(composer.request?.body).toBe('first reply');
       expect(dialog.state.pending).toBeNull();
 
@@ -1182,6 +1237,186 @@ describe('bootstrap entries', () => {
       expect(composeForm.persistDraft).toHaveBeenCalledOnce();
       expect(composer.request).toMatchObject({ mode: 'reply', body: 'second reply' });
       expect(gate.retained()).toEqual([]);
+    });
+  });
+
+  describe('native content is acknowledged only once the composer holds it', () => {
+    /** The native side of one item: it stays until its ACK. */
+    const sources = {
+      share(text: string) {
+        let queued = true;
+        vi.mocked(backendTakePendingShare).mockImplementation(async (skip: string[] = []) => (queued && !skip.length ? {
+          token: 'held-item', subject: null, text, to: [], cc: [], bcc: [], attachments: [],
+          rejected: [], omittedFiles: 0, droppedShares: 0, queued: ['held-item'],
+        } : null));
+        vi.mocked(backendAckPendingShare).mockImplementation(async () => { queued = false; });
+        return { deliver: () => {}, acks: () => vi.mocked(backendAckPendingShare).mock.calls.length };
+      },
+      reply(text: string) {
+        const gate = nativeRouteGate();
+        return {
+          deliver: () => gate.respond('held-item', notificationReply('held', text)),
+          acks: () => vi.mocked(backendMobileNotificationResponseHandled).mock.calls.length,
+        };
+      },
+    };
+
+    afterEach(() => {
+      vi.mocked(backendTakePendingShare).mockImplementation(async () => null);
+      vi.mocked(backendAckPendingShare).mockImplementation(async () => {});
+    });
+
+    /** App.vue's host: a chunk behind `composer.isOpen`, loaded again on request or return. */
+    function lazyHost(pinia: ReturnType<typeof createPinia>, load: () => Promise<typeof ComposerHost>) {
+      const composer = useComposerStore(pinia);
+      const LazyHost = defineAsyncSurface(load, { request: 'data-request' });
+      mounted.push(mount(defineComponent({
+        components: { LazyHost },
+        setup: () => ({ composer }),
+        template: '<LazyHost v-if="composer.isOpen" :data-request="composer.instance + composer.hostAsked" />',
+      }), { global: { plugins: [pinia, router] } }));
+    }
+
+    function newApp() {
+      const pinia = createPinia();
+      vi.spyOn(useThreadsStore(pinia), 'ensureThreadLoaded').mockResolvedValue('loaded');
+      return { pinia, composer: useComposerStore(pinia) };
+    }
+
+    it.each(['share', 'reply'] as const)('keeps a %s unacknowledged until a late host has stored it', async (kind) => {
+      composeForm.storesAtOnce = false;
+      const source = sources[kind]('typed elsewhere');
+      const { pinia, composer } = newApp();
+      const load = vi.fn<() => Promise<typeof ComposerHost>>()
+        .mockRejectedValueOnce(new Error('chunk missing'))
+        .mockResolvedValue(ComposerHost);
+      lazyHost(pinia, load);
+      boot(useAppBootstrap, pinia);
+      source.deliver();
+      await vi.waitFor(() => expect(useToast().state.toasts).not.toHaveLength(0));
+      expect(composer.request?.body).toBe('typed elsewhere');
+      expect(source.acks()).toBe(0);
+
+      // Coming back to the app loads the chunk again, with the same request.
+      window.dispatchEvent(new Event('focus'));
+      await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+      await flushPromises();
+      expect(source.acks()).toBe(0);
+
+      composeForm.reportStored();
+      await vi.waitFor(() => expect(source.acks()).toBe(1));
+      await vi.waitFor(() => expect(nativeReceipts(composer).isStored('held-item')).toBe(false));
+      expect(composer.instance).toBe(1);
+      expect(useConfirm().state.pending).toBeNull();
+    });
+
+    it('reloads a failed host for the share it holds as soon as a later one arrives', async () => {
+      composeForm.persistDraft.mockResolvedValue('saved-draft');
+      const queue = ['first'];
+      vi.mocked(backendTakePendingShare).mockImplementation(async (skip: string[] = []) => {
+        const token = queue.find((entry) => !skip.includes(entry));
+        return token ? {
+          token, subject: null, text: token, to: [], cc: [], bcc: [], attachments: [],
+          rejected: [], omittedFiles: 0, droppedShares: 0, queued: [...queue],
+        } : null;
+      });
+      vi.mocked(backendAckPendingShare).mockImplementation(async (token) => { queue.splice(queue.indexOf(token), 1); });
+      const { pinia, composer } = newApp();
+      const load = vi.fn<() => Promise<typeof ComposerHost>>()
+        .mockRejectedValueOnce(new Error('chunk missing'))
+        .mockResolvedValue(ComposerHost);
+      lazyHost(pinia, load);
+      boot(useAppBootstrap, pinia);
+      await vi.waitFor(() => expect(useToast().state.toasts).not.toHaveLength(0));
+      expect(load).toHaveBeenCalledTimes(1);
+
+      // Only the native event: no focus, nothing else to retry the load.
+      queue.push('second');
+      const shareReady = vi.mocked(listen).mock.calls.find(([name]) => name === 'mobile:share-ready')![1];
+      await shareReady({} as never);
+      await vi.waitFor(() => expect(queue).toEqual(['second']));
+      expect(load).toHaveBeenCalledTimes(2);
+
+      await vi.waitFor(() => expect(useConfirm().state.pending).not.toBeNull());
+      useConfirm().answer(true);
+      await vi.waitFor(() => expect(queue).toEqual([]));
+      expect(composer.request?.body).toBe('second');
+    });
+
+    it.each(['share', 'reply'] as const)('only retries the ACK of a stored %s after a restart', async (kind) => {
+      const source = sources[kind]('typed elsewhere');
+      const ackCommand = vi.mocked(kind === 'share' ? backendAckPendingShare : backendMobileNotificationResponseHandled);
+      ackCommand.mockRejectedValueOnce(new Error('ipc down'));
+      const before = newApp();
+      mounted.push(mount(ComposerHost, { global: { plugins: [before.pinia, router] } }));
+      const first = boot(useAppBootstrap, before.pinia);
+      source.deliver();
+      await vi.waitFor(() => expect(source.acks()).toBe(1));
+      await flushPromises();
+      first.unmount();
+
+      const after = newApp();
+      boot(useAppBootstrap, after.pinia);
+      await vi.waitFor(() => expect(source.acks()).toBe(2));
+      await vi.waitFor(() => expect(nativeReceipts(after.composer).isStored('held-item')).toBe(false));
+      expect(after.composer.isOpen).toBe(false);
+    });
+
+    it('acknowledges once when a second lease is handed a response still waiting for storage', async () => {
+      composeForm.storesAtOnce = false;
+      const gate = nativeRouteGate();
+      const { pinia, composer } = newApp();
+      mounted.push(mount(ComposerHost, { global: { plugins: [pinia, router] } }));
+      boot(useAppBootstrap, pinia);
+      gate.respond('held-item', notificationReply('held', 'typed elsewhere'));
+      await vi.waitFor(() => expect(composer.request?.body).toBe('typed elsewhere'));
+      boot(useAppBootstrap, pinia);
+      await vi.waitFor(() => expect(gate.activations()).toBe(2));
+      await flushPromises();
+
+      composer.markStored('held-item');
+      await gate.settled();
+      expect(backendMobileNotificationResponseHandled).toHaveBeenCalledOnce();
+      expect(gate.retained()).toEqual([]);
+    });
+
+    it('only acknowledges a chat reply the backend kept, after a lost ACK and a restart', async () => {
+      const source = sources.reply('chat line');
+      vi.mocked(backendNotificationReplyTarget).mockResolvedValueOnce({
+        thread_id: 'held-thread', message_id: null, action: 'chat',
+      });
+      vi.mocked(backendMobileNotificationResponseHandled).mockRejectedValueOnce(new Error('ipc down'));
+      const first = boot(useAppBootstrap, newApp().pinia);
+      source.deliver();
+      await vi.waitFor(() => expect(source.acks()).toBe(1));
+      await flushPromises();
+      first.unmount();
+
+      const after = newApp();
+      boot(useAppBootstrap, after.pinia);
+      await vi.waitFor(() => expect(source.acks()).toBe(2));
+      // The chat may have sent or cleared the line: asking again would bring it back.
+      expect(backendNotificationReplyTarget).toHaveBeenCalledOnce();
+      expect(after.composer.isOpen).toBe(false);
+    });
+
+    it.each(['share', 'reply'] as const)('opens a %s again after a restart that never stored it', async (kind) => {
+      const source = sources[kind]('typed elsewhere');
+      const before = newApp();
+      const first = boot(useAppBootstrap, before.pinia);
+      source.deliver();
+      await vi.waitFor(() => expect(before.composer.request?.body).toBe('typed elsewhere'));
+      await flushPromises();
+      expect(source.acks()).toBe(0);
+      first.unmount();
+
+      const after = newApp();
+      mounted.push(mount(ComposerHost, { global: { plugins: [after.pinia, router] } }));
+      boot(useAppBootstrap, after.pinia);
+      await vi.waitFor(() => expect(source.acks()).toBe(1));
+      expect(after.composer.request?.body).toBe('typed elsewhere');
+      expect(after.composer.instance).toBe(1);
+      expect(useConfirm().state.pending).toBeNull();
     });
   });
 
@@ -1289,6 +1524,7 @@ describe('bootstrap entries', () => {
         .mockRejectedValueOnce(new Error('database is locked'))
         .mockResolvedValue('loaded');
       const gate = nativeRouteGate();
+      storeOnOpen(composer);
       boot(useAppBootstrap, pinia);
       await flushPromises();
       gate.respond('thrown-reply', notificationReply('thrown', 'still here'));
