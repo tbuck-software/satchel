@@ -19,11 +19,16 @@ export interface ComposerRequest {
   /** Files that arrive with the request, such as a share from another app. */
   attachments?: BackendOutgoingAttachment[];
   /**
-   * The request was acknowledged to the platform (native share, notification
-   * reply), so its content may exist nowhere else until a draft is saved.
+   * Content from the platform (native share, notification reply) that may exist
+   * nowhere else until a draft is saved.
    * Every close path asks `holdsOnlyCopy`, even while the form reports it untouched.
    */
   unsavedContent?: boolean;
+  /**
+   * The native item behind the request (share token, notification response id).
+   * It is acknowledged only after `whenStored`; delivered again, it changes nothing.
+   */
+  sourceId?: string;
   /** Reply to this message of the thread, not to the latest external sender. */
   replyToMessageId?: string | null;
 }
@@ -89,6 +94,29 @@ export const useComposerStore = defineStore('composer', () => {
   const hostWaiters = new Set<() => void>();
   /** Settles once every request so far is decided; `null` while idle. */
   let openTail: Promise<void> | null = null;
+  /** Sources whose content no longer lives only in this window's memory. */
+  const storedSources = new Set<string>();
+  const storedWaiters = new Map<string, Array<() => void>>();
+
+  /** A copy or draft holds the source's content, or the user is done with it. */
+  function markStored(sourceId: string | undefined) {
+    if (!sourceId) return;
+    storedSources.add(sourceId);
+    for (const resolve of storedWaiters.get(sourceId) ?? []) resolve();
+    storedWaiters.delete(sourceId);
+  }
+
+  /**
+   * Settles once the native item behind `next` may be acknowledged. `'opened'` is
+   * memory only: a failed host chunk or a quit would still lose the content.
+   */
+  function whenStored(next: ComposerRequest): Promise<void> {
+    const { sourceId } = next;
+    if (!sourceId || !holdsOnlyCopy(next) || storedSources.has(sourceId)) return Promise.resolve();
+    return new Promise((resolve) => {
+      storedWaiters.set(sourceId, [...(storedWaiters.get(sourceId) ?? []), resolve]);
+    });
+  }
 
   function setReplaceGuard(guard: ComposerReplaceGuard): () => void {
     replaceGuard = guard;
@@ -144,6 +172,7 @@ export const useComposerStore = defineStore('composer', () => {
       bodyHtml: next.bodyHtml ?? null,
       ...(next.attachments?.length ? { attachments: [...next.attachments] } : {}),
       ...(next.unsavedContent ? { unsavedContent: true } : {}),
+      ...(next.sourceId ? { sourceId: next.sourceId } : {}),
       ...(next.replyToMessageId ? { replyToMessageId: next.replyToMessageId } : {}),
     };
     // One request at a time, in arrival order. A second one waits for the
@@ -159,6 +188,14 @@ export const useComposerStore = defineStore('composer', () => {
   }
 
   async function openNow(normalized: ComposerRequest): Promise<ComposerOpenOutcome> {
+    // The same native item again: no second composer and no "replace?" for it.
+    const { sourceId } = normalized;
+    if (sourceId && request.value?.sourceId === sourceId) {
+      // A host chunk that failed to load is tried again.
+      if (!replaceGuard) hostAsked.value += 1;
+      return 'opened';
+    }
+    if (sourceId && storedSources.has(sourceId)) return 'opened';
     // One window per draft: a draft open in a popout is brought forward there.
     if (normalized.draftId && backendCommandsAvailable()) {
       try {
@@ -179,6 +216,8 @@ export const useComposerStore = defineStore('composer', () => {
       const replaced = await replaceGuard(normalized);
       if (replaced !== 'replaced') return replaced;
     }
+    // Replaced means saved or untouched, even where the host did not close it first.
+    markStored(request.value?.sourceId);
     request.value = normalized;
     titleOverride.value = '';
     instance.value += 1;
@@ -227,6 +266,8 @@ export const useComposerStore = defineStore('composer', () => {
   }
 
   function close() {
+    // A composer holding only copies closes only after a save, send or discard.
+    markStored(request.value?.sourceId);
     request.value = null;
     wakeHostWaiters();
   }
@@ -246,6 +287,8 @@ export const useComposerStore = defineStore('composer', () => {
     isOpen,
     open,
     openWithOutcome,
+    markStored,
+    whenStored,
     openNew,
     openEmail,
     openDraft,

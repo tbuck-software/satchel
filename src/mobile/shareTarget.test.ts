@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
+import { watch } from 'vue';
 import type { BackendSharedContent } from '@/services/backend';
 import { useComposerStore, type ComposerReplaceOutcome, type ComposerRequest } from '@/stores/composer';
 
@@ -51,8 +52,10 @@ const share = (overrides: Partial<BackendSharedContent> = {}): BackendSharedCont
 
 const file = { filename: 'a.pdf', mime_type: 'application/pdf', content_base64: 'QQ==', content_id: null, inline: false };
 
-function setup(guard?: (next: ComposerRequest) => Promise<ComposerReplaceOutcome>) {
+function setup(guard?: (next: ComposerRequest) => Promise<ComposerReplaceOutcome>, { stores = true } = {}) {
   const composer = useComposerStore();
+  // Stands in for the mounted composer writing its recovery copy.
+  if (stores) watch(() => composer.instance, () => composer.markStored(composer.request?.sourceId), { flush: 'sync' });
   const opened: ComposerRequest[] = [];
   const open = composer.openWithOutcome;
   composer.openWithOutcome = async (request) => {
@@ -347,6 +350,56 @@ describe('installShareTarget', () => {
     expect(opened).toHaveLength(1);
     expect(opened[0]).toMatchObject(content);
     expect(queue).toHaveLength(0);
+  });
+
+  it('acknowledges once, and only after the composer has stored the share', async () => {
+    const queue = nativeQueue(share({ text: 'only copy' }));
+    const { composer, opened, install } = setup(undefined, { stores: false });
+    const installed = install();
+    await vi.waitFor(() => expect(opened).toHaveLength(1));
+    events.handler!();
+    events.resumed!();
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(backend.backendAckPendingShare).not.toHaveBeenCalled();
+    expect(queue).toHaveLength(1);
+
+    composer.markStored(composer.request!.sourceId);
+    await installed;
+    expect(backend.backendAckPendingShare).toHaveBeenCalledOnce();
+    expect(queue).toHaveLength(0);
+    expect(composer.instance).toBe(1);
+  });
+
+  it('delivers a share again after a restart that never stored it', async () => {
+    const queue = nativeQueue(share({ text: 'only copy' }));
+    const before = setup(undefined, { stores: false });
+    void before.install();
+    await vi.waitFor(() => expect(before.opened).toHaveLength(1));
+    disposeAll();
+    expect(queue).toHaveLength(1);
+
+    setActivePinia(createPinia());
+    const after = setup();
+    await after.install();
+    expect(after.composer.request?.body).toBe('only copy');
+    expect(after.composer.instance).toBe(1);
+    expect(queue).toHaveLength(0);
+  });
+
+  it('does not ask to replace the composer with the share it already shows', async () => {
+    nativeQueue(share({ text: 'only copy' }));
+    const guard = vi.fn<(next: ComposerRequest) => Promise<ComposerReplaceOutcome>>().mockResolvedValue('kept');
+    const { composer, install } = setup(undefined, { stores: false });
+    void install();
+    await vi.waitFor(() => expect(composer.isOpen).toBe(true));
+    composer.setReplaceGuard(guard);
+    // A second bootstrap peeks the share the first one is still waiting on.
+    const again = install();
+    await new Promise((resolve) => setTimeout(resolve));
+    composer.markStored(composer.request!.sourceId);
+    await again;
+    expect(guard).not.toHaveBeenCalled();
+    expect(composer.instance).toBe(1);
   });
 
   it('warns about rejected files, omissions and dropped shares, and acknowledges a share that carried nothing else', async () => {

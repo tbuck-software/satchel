@@ -42,8 +42,9 @@ export function shareToComposerRequest(shared: BackendSharedContent): ComposerRe
     body,
     bodyHtml: linkHtml(body),
     attachments,
-    // Acknowledged natively once opened, so nothing else holds it.
+    // Acknowledged natively once stored, so then nothing else holds it.
     unsavedContent: true,
+    sourceId: shared.token,
   };
 }
 
@@ -62,7 +63,7 @@ export function rejectedShareMessage(file: BackendSharedContent['rejected'][numb
 }
 
 export interface ShareTargetDependencies {
-  composer: Pick<ReturnType<typeof useComposerStore>, 'openWithOutcome' | 'isOpen'>;
+  composer: Pick<ReturnType<typeof useComposerStore>, 'openWithOutcome' | 'whenStored' | 'isOpen'>;
   /** Runs `task` once the stores are loaded: a cold start must not open the composer on an empty app. */
   afterStartup(task: () => Promise<void>): void;
   warn(message: string): void;
@@ -76,11 +77,12 @@ export interface ShareTargetDependencies {
  * cannot report anything). Cold start and warm start meet here: whichever
  * happens first, the drain after the listener finds it.
  *
- * The native queue is the only copy. A share is peeked, opened, and only then
- * acknowledged, so a draft that cannot be saved or a question nobody answered
- * leaves it at the head until another share arrives or the composer closes;
- * resume and focus ask again only when the queue holds something new. Nothing
- * waits in the WebView.
+ * The native queue is the only copy. A share is peeked, opened, stored by the
+ * composer, and only then acknowledged: a composer that never mounts leaves it
+ * queued for the next launch. A draft that cannot be saved or a question nobody
+ * answered leaves it at the head until another share arrives or the composer
+ * closes; resume and focus ask again only when the queue holds something new.
+ * Nothing waits in the WebView.
  */
 export async function installShareTarget(deps: ShareTargetDependencies): Promise<void> {
   /** Tokens already opened in this process; a failed ack must not open them twice. */
@@ -111,6 +113,7 @@ export async function installShareTarget(deps: ShareTargetDependencies): Promise
     if (holdsOnlyCopy(request)) {
       const outcome = await openComposer(request);
       if (outcome === 'unsaved' || outcome === 'interrupted') return false;
+      if (outcome === 'opened') await deps.composer.whenStored(request);
     }
     opened.add(shared.token);
     return true;

@@ -63,6 +63,46 @@ describe('composer store', () => {
   });
 });
 
+describe('content native still holds', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  const share = { mode: 'new' as const, body: 'shared', unsavedContent: true, sourceId: 'share-1' };
+
+  it('is not stored just by opening, and is once the user is done with its composer', async () => {
+    const composer = useComposerStore();
+    await composer.open(share);
+    const stored = vi.fn();
+    void composer.whenStored(share).then(stored);
+    await Promise.resolve();
+    expect(stored).not.toHaveBeenCalled();
+    // The host is still loading: Escape must not drop it, so nothing settles.
+    expect(composer.cancelPending()).toBe(false);
+
+    composer.close();
+    await composer.whenStored(share);
+    expect(stored).toHaveBeenCalledOnce();
+    // Delivered again after a lost ACK: nothing opens twice.
+    await expect(composer.openWithOutcome(share)).resolves.toBe('opened');
+    expect(composer.isOpen).toBe(false);
+  });
+
+  it('asks for the host again when the same item comes back before one mounted', async () => {
+    const composer = useComposerStore();
+    await composer.open(share);
+    await expect(composer.openWithOutcome(share)).resolves.toBe('opened');
+    expect(composer.instance).toBe(1);
+    expect(composer.hostAsked).toBe(1);
+  });
+
+  it('has nothing to wait for without a source or without content', async () => {
+    const composer = useComposerStore();
+    await composer.whenStored({ mode: 'new', body: 'typed', unsavedContent: true });
+    await composer.whenStored({ mode: 'reply', body: '', unsavedContent: true, sourceId: 'tap-1' });
+  });
+});
+
 describe('replacing an open composer', () => {
   beforeEach(() => {
     setActivePinia(createPinia());

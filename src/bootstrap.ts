@@ -56,7 +56,7 @@ import { useThreadsStore } from '@/stores/threads';
 import { useTopicsStore } from '@/stores/topics';
 import { useUiStore } from '@/stores/ui';
 import { useFollowUpsStore } from '@/stores/followUps';
-import { useComposerStore } from '@/stores/composer';
+import { useComposerStore, type ComposerRequest } from '@/stores/composer';
 import { useAppUpdateStore } from '@/stores/appUpdate';
 import { useToast } from '@/composables/useToast';
 import type { CalendarReminderPayload } from '@/types/calendar';
@@ -498,17 +498,21 @@ export function useAppBootstrap(): void {
       // Opened rather than sent: a reply the user cannot re-read before it
       // leaves is not a favour, and the notification field has no formatting,
       // no recipient list and no signature.
-      const opened = await composer.openWithOutcome({
+      const reply: ComposerRequest = {
         mode: 'reply',
         threadId,
         replyToMessageId,
         body: notificationReplyText(notification),
         unsavedContent: true,
-      });
+        ...(typeof notification.responseId === 'string' ? { sourceId: notification.responseId } : {}),
+      };
+      const opened = await composer.openWithOutcome(reply);
       // Nobody answered the replacement question, or the user agreed but the
       // open draft could not be saved: the reply text exists nowhere else yet.
       if (opened === 'unsaved' || opened === 'interrupted') return opened;
       if (opened !== 'opened') return 'cancelled';
+      // 'done' ACKs the response, so the composer has to hold the text on disk first.
+      await composer.whenStored(reply);
       await backendDismissMobileNotifications([threadId]).catch(() => {});
     }
     return 'done';

@@ -60,6 +60,7 @@ vi.mock('@/views/ComposeView.vue', () => ({
 }));
 
 import ComposerHost from './ComposerHost.vue';
+import ComposeView from '@/views/ComposeView.vue';
 import { defineAsyncSurface } from '@/composables/useFocusReturn';
 import { shareToComposerRequest } from '@/mobile/shareTarget';
 import { useComposerStore } from '@/stores/composer';
@@ -259,6 +260,22 @@ describe('a second composer request while one is open', () => {
     expect(composeView.persistDraft).toHaveBeenCalledTimes(1);
     expect(composeView.closeWithoutSaving).not.toHaveBeenCalled();
     expect(composer.isOpen).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('hands the share token to the form and records what the form stored', async () => {
+    const wrapper = mount(ComposerHost, { attachTo: document.body });
+    const composer = useComposerStore();
+    const request = { mode: 'new' as const, attachments: sharedPdf, unsavedContent: true, sourceId: 'share-1' };
+    await composer.open(request);
+    await flushPromises();
+    const form = wrapper.findComponent(ComposeView);
+    expect(form.vm.$attrs['initial-source-id']).toBe('share-1');
+    const stored = vi.fn();
+    void composer.whenStored(request).then(stored);
+    form.vm.$emit('stored', 'share-1');
+    await flushPromises();
+    expect(stored).toHaveBeenCalledOnce();
     wrapper.unmount();
   });
 
