@@ -58,6 +58,13 @@ vi.mock('@tauri-apps/api/event', () => ({
   emit: vi.fn(async () => {}),
 }));
 
+/** Whether the chunk with the notification actions can load. */
+const actionsChunk = vi.hoisted(() => ({ missing: false }));
+vi.mock('@/mobile/notificationActions', async (importOriginal) => {
+  if (actionsChunk.missing) throw new Error('chunk missing');
+  return importOriginal();
+});
+
 const draftFlush = vi.hoisted(() => ({ result: true }));
 
 /** The form the real ComposerHost talks to when a notification replaces its draft. */
@@ -327,6 +334,24 @@ describe('bootstrap entries', () => {
     composeForm.currentDraftId.mockReset().mockReturnValue(null);
     useToast().clear();
     vi.restoreAllMocks();
+  });
+
+  // First in the file: a module that has loaded once cannot be made to fail.
+  it('leaves a cold-start tap with native while its handling cannot load', async () => {
+    actionsChunk.missing = true;
+    onTestFinished(() => {
+      actionsChunk.missing = false;
+    });
+    vi.mocked(backendConsumePendingMobileNotification).mockResolvedValueOnce({ threadId: 'cold', actionId: null });
+    boot(useAppBootstrap);
+    await vi.waitFor(() => expect(console.warn).toHaveBeenCalledWith('pending mobile notification action failed', expect.anything()));
+    expect(backendConsumePendingMobileNotification).not.toHaveBeenCalled();
+
+    actionsChunk.missing = false;
+    const navigation = vi.mocked(listen).mock.calls.find(([name]) => name === 'mobile:notification-navigation')![1];
+    await navigation({} as never);
+    await vi.waitFor(() => expect(router.currentRoute.value.params.id).toBe('cold'));
+    expect(backendConsumePendingMobileNotification).toHaveBeenCalledOnce();
   });
 
   it('runs the mailbox loads and the auto sync from the application entry', async () => {
