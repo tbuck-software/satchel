@@ -2,6 +2,7 @@ import type { App } from 'vue';
 import { useToast } from '@/composables/useToast';
 import { t } from '@/i18n/runtime';
 import { recordFrontendDiagnostic } from '@/utils/diagnostics';
+import { announcedErrors } from '@/utils/announcedErrors';
 
 /**
  * The one place an error nobody caught ends up: Vue's `errorHandler`, an
@@ -56,6 +57,7 @@ export function createFrontendErrorReporter(options: FrontendErrorReporterOption
     const description = describeError(error);
     const detail = (context ? `${context}: ${description}` : description).slice(0, MAX_DETAIL_CHARS);
     options.record(`error.${source}`, detail);
+    if (announcedErrors.has(error as object)) return;
     const at = now();
     if (at - lastToastAt < TOAST_INTERVAL_MS) return;
     lastToastAt = at;

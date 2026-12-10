@@ -63,6 +63,8 @@ watch(() => ui.mailboxSwitcherOpen, (open) => { if (open) mailboxSwitcherMounted
 // fetched as soon as Vue mounts it, even when its own template renders nothing.
 const loadComposerHost = () => import('@/components/mail/ComposerHost.vue');
 const ComposerHost = defineAsyncSurface(loadComposerHost, {
+  // A new request retries a failed load.
+  request: 'data-request',
   // Text or files that may exist nowhere else are not dropped by cancelling.
   dismiss: () => {
     if (composer.request?.unsavedBody || composer.request?.attachments?.length) return false;
@@ -176,7 +178,7 @@ if (standaloneCompose.value) {
       <MobileTabBar v-if="tabBarVisible" />
     </div>
 
-    <ComposerHost v-if="composer.isOpen" />
+    <ComposerHost v-if="composer.isOpen" :data-request="composer.instance" />
 
     <!-- Writing is an action, not a place: a button above the tab bar, not a tab. -->
     <ComposeFab

@@ -604,3 +604,21 @@ test.describe('on a phone shell', () => {
     expect(await page.evaluate(() => document.activeElement?.closest('.mailbox-sheet') !== null)).toBe(true);
   });
 });
+
+test('a composer whose chunk failed to load opens on retry', async ({ page }) => {
+  let failed = false;
+  await page.route((url) => url.pathname.endsWith('/ComposerHost.vue'), async (route) => {
+    if (failed) return route.continue();
+    failed = true;
+    return route.abort();
+  });
+  await openThread(page);
+  await page.keyboard.press('r');
+  const notice = page.locator('.toast', { hasText: "Couldn't load this window." });
+  await expect(notice).toBeVisible();
+  // One notice for one failure.
+  await expect(page.getByText('Something went wrong.')).toHaveCount(0);
+  await notice.getByRole('button', { name: 'Try again', exact: true }).click();
+  await expect(page.locator('[data-composer-surface] .compose')).toBeVisible();
+  await expect(notice).toHaveCount(0);
+});

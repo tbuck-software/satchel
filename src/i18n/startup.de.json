@@ -68,6 +68,7 @@
       "syncFailed": "Abgleich gestört",
       "syncing": "Abgleich läuft"
     },
+    "surfaceFailed": "Dieses Fenster ließ sich nicht laden. Es geht nichts davon verloren.",
     "sync": {
       "failures": {
         "label": "{count} Eintrag benötigt Aufmerksamkeit | {count} Einträge benötigen Aufmerksamkeit"

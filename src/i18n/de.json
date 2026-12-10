@@ -132,6 +132,7 @@
       "syncing": "Abgleich läuft",
       "title": "Abgleich und Konten"
     },
+    "surfaceFailed": "Dieses Fenster ließ sich nicht laden. Es geht nichts davon verloren.",
     "sync": {
       "failures": {
         "explanation": "Vorübergehende Verbindungsprobleme werden automatisch erneut versucht. Diese Einträge müssen geprüft werden.",

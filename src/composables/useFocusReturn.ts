@@ -1,11 +1,14 @@
 import {
-  defineAsyncComponent, defineComponent, h, inject, onBeforeUnmount, onBeforeUpdate, onMounted, provide,
+  defineAsyncComponent, defineComponent, h, inject, onBeforeUnmount, onBeforeUpdate, onMounted, provide, ref,
   type AsyncComponentLoader, type Component, type InjectionKey, type VNode,
 } from 'vue';
 import {
   captureOpener, closeSurface, registerSurface, releaseSurface, returnFocus, type Opener, type Surface,
 } from '@/utils/focusReturn';
 import { useUiStore } from '@/stores/ui';
+import { useToast } from '@/composables/useToast';
+import { t } from '@/i18n/runtime';
+import { announcedErrors } from '@/utils/announcedErrors';
 
 const REQUESTED: InjectionKey<() => Opener | null> = Symbol('opener');
 
@@ -57,6 +60,7 @@ export interface AsyncSurfaceOptions {
  * `defineAsyncComponent` for a surface. Each request takes its own opener and hands it over when
  * the chunk lands; closing or superseding the request before then drops it. Until the chunk is
  * there, this holds the surface's place on the back stack, so Escape and Back cancel the open.
+ * A chunk that fails gives the place up and offers a retry; the request itself stays.
  */
 export function defineAsyncSurface<T extends Component>(
   loader: AsyncComponentLoader<T>,
@@ -64,12 +68,23 @@ export function defineAsyncSurface<T extends Component>(
 ): T {
   let loaded = false;
   const waiting = new Set<() => void>();
-  // The entries go before the surface renders and takes its own.
-  const Inner: Component = defineAsyncComponent(() => loader().then((component) => {
-    loaded = true;
-    for (const release of waiting) release();
-    return component;
-  }));
+  /** Each answers whether it put a notice up. */
+  const failing = new Set<() => boolean>();
+  const Inner: Component = defineAsyncComponent({
+    loader: () => loader().then((component) => {
+      loaded = true;
+      // The entries go before the surface renders and takes its own.
+      for (const release of waiting) release();
+      return component;
+    }, (error: unknown) => {
+      let announced = false;
+      for (const fail of failing) announced = fail() || announced;
+      if (announced && error instanceof Error) announcedErrors.add(error);
+      throw error;
+    }),
+    // With one, Vue reports a rejected chunk instead of throwing.
+    errorComponent: { render: () => null },
+  });
   return defineComponent({
     inheritAttrs: false,
     setup(_, { attrs, slots }) {
@@ -77,6 +92,34 @@ export function defineAsyncSurface<T extends Component>(
       let opener: Opener | null = null;
       let arrived = false;
       let release: (() => void) | null = null;
+      // Vue only runs the loader again for a new instance.
+      const attempt = ref(0);
+      let failed = false;
+      let notice = '';
+
+      function dismissNotice() {
+        if (notice) useToast().dismiss(notice);
+        notice = '';
+      }
+
+      function retry() {
+        dismissNotice();
+        failed = false;
+        attempt.value += 1;
+        if (asked) hold();
+      }
+
+      function fail() {
+        release?.();
+        failed = true;
+        if (!asked) return false;
+        notice = useToast().error(t('app.surfaceFailed'), {
+          timeout: 0,
+          action: { label: t('common.retry'), handler: retry },
+        });
+        return true;
+      }
+      failing.add(fail);
 
       function hold() {
         const listener = (attrs.onClose ?? attrs.onDismiss ?? attrs.onCancel) as (() => unknown) | undefined;
@@ -112,6 +155,8 @@ export function defineAsyncSurface<T extends Component>(
         const next = request in attrs ? attrs[request] : true;
         if (next === asked) return;
         asked = next;
+        if (!next) dismissNotice();
+        else if (failed) retry();
         // Once the surface is there it captures for itself.
         opener = next && !arrived ? captureOpener() : null;
         if (next && !arrived) hold();
@@ -119,7 +164,11 @@ export function defineAsyncSurface<T extends Component>(
       }
       take();
       onBeforeUpdate(take);
-      onBeforeUnmount(() => release?.());
+      onBeforeUnmount(() => {
+        failing.delete(fail);
+        release?.();
+        dismissNotice();
+      });
       provide(REQUESTED, () => {
         const taken = opener;
         opener = null;
@@ -131,7 +180,7 @@ export function defineAsyncSurface<T extends Component>(
         arrived = true;
         opener = null;
       };
-      return () => h(Inner, { ...attrs, onVnodeMounted }, slots);
+      return () => h(Inner, { ...attrs, key: attempt.value, onVnodeMounted }, slots);
     },
   }) as unknown as T;
 }

@@ -132,6 +132,7 @@
       "syncing": "Syncing",
       "title": "Sync and accounts"
     },
+    "surfaceFailed": "Couldn't load this window. Nothing in it is lost.",
     "sync": {
       "failures": {
         "explanation": "Temporary connection problems retry automatically. These items need a review.",

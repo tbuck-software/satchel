@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, h, nextTick, ref } from 'vue';
 import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { useUiStore } from '@/stores/ui';
+import { useToast } from '@/composables/useToast';
+import { announcedErrors } from '@/utils/announcedErrors';
 import {
   captureOpener, carryOpener, goToDestination, holdOpener, installFocusReturn, settleFocus,
 } from '@/utils/focusReturn';
@@ -509,6 +511,66 @@ describe('useFocusTrap return focus after a click', () => {
       }
       await arrive();
       expect(wrapper.find('.first').exists()).toBe(false);
+    });
+
+    // A request that must survive, like a composer holding the only copy of its text.
+    it('gives up its place when the chunk fails, and loads on retry with the request kept', async () => {
+      const $ = page('<button id="trigger">open</button>');
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      let fails = 2;
+      const error = new Error('chunk');
+      const Lazy = defineAsyncSurface(() => (fails-- > 0
+        ? Promise.reject(error)
+        : Promise.resolve(Overlay)), { dismiss: () => false });
+      const shown = ref(false);
+      const wrapper = open(defineComponent({ setup: () => () => (shown.value ? h(Lazy) : null) }));
+      const toast = useToast();
+      toast.clear();
+
+      click($('#trigger'));
+      shown.value = true;
+      for (let round = 0; round < 2; round += 1) {
+        await flushPromises();
+        await settled();
+        expect(useUiStore().modalOpen).toBe(false);
+        expect(useUiStore().dismissTopmostOverlay()).toBe(false);
+        expect(toast.state.toasts.map((entry) => entry.action?.label)).toEqual(['Try again']);
+        await toast.runActions([toast.state.toasts[0]!.id], [toast.state.toasts[0]!.action!]);
+      }
+      await flushPromises();
+      await settled();
+      // The global reporter must not add a second notice.
+      expect(announcedErrors.has(error)).toBe(true);
+      expect(shown.value).toBe(true);
+      expect(wrapper.find('.first').exists()).toBe(true);
+      expect(toast.state.toasts).toEqual([]);
+      vi.restoreAllMocks();
+    });
+
+    it('drops the retry offer with the request, and a new request loads again', async () => {
+      page('');
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      let fails = 1;
+      const Lazy = defineAsyncSurface(() => (fails-- > 0
+        ? Promise.reject(new Error('chunk'))
+        : Promise.resolve(Overlay)), { request: 'data-request' });
+      const request = ref(1);
+      const wrapper = open(defineComponent({
+        setup: () => () => h(Lazy, { 'data-request': request.value, onClose: () => {} }),
+      }));
+      const toast = useToast();
+      toast.clear();
+      await flushPromises();
+      expect(toast.state.toasts).toHaveLength(1);
+
+      request.value = 2;
+      await flushPromises();
+      await settled();
+      expect(toast.state.toasts).toEqual([]);
+      expect(wrapper.find('.first').exists()).toBe(true);
+      vi.restoreAllMocks();
     });
 
     it('keeps a request that refuses, and gives up its place once the surface is there', async () => {
