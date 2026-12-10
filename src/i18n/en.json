@@ -791,11 +791,19 @@
     },
     "refreshFailed": "Could not refresh the calendar. Showing the last loaded events.",
     "reminder": {
+      "inAnHour": "In an hour",
       "nextMonth": "Next month",
       "nextWeek": "Next week",
       "set": "Snooze",
       "thisAfternoon": "This afternoon",
-      "tomorrowMorning": "Tomorrow morning"
+      "tomorrowMorning": "Tomorrow morning",
+      "when": {
+        "inAnHour": "in 1 hour",
+        "nextMonth": "next month 8:00",
+        "nextWeek": "next week 8:00",
+        "thisAfternoon": "today 14:00",
+        "tomorrowMorning": "tomorrow 8:00"
+      }
     },
     "reminders": {
       "add": "Add reminder",
@@ -2522,6 +2530,13 @@
     },
     "pinContact": "Pin contact",
     "pinContactNamed": "Pin {name}",
+    "reminderPicker": {
+      "again": "Again: {when}",
+      "dateInput": "Date and time",
+      "editPresets": "Edit presets",
+      "pickDate": "Pick date and time",
+      "placeholder": "e.g. tomorrow 9, fri 3pm, in 2h"
+    },
     "smartFolders": "Smart folders",
     "tasks": "Tasks",
     "toggleSection": "Toggle {name}",
@@ -3762,6 +3777,30 @@
       "verifying": "Waiting for the phone to receive the test signal…",
       "visible": "Visible for five minutes. On your Android phone, open Satchel → Settings → Notifications → Find computer.",
       "visibleTitle": "Computer is visible"
+    },
+    "reminderPicker": {
+      "add": "Add preset",
+      "hint": "The menu opens at the pointer, or at the selected conversation when you press the shortcut. Times use the same words as its input field: “tomorrow 8:00”, “friday 3pm”, “in 3 hours”.",
+      "invalid": "Not recognised",
+      "moveUp": "Move up",
+      "presetLabel": "Name",
+      "presetWhen": "When",
+      "presets": "Presets",
+      "preview": "Now: {date}",
+      "previewPast": "Already past today",
+      "remove": "Remove preset",
+      "reset": "Restore defaults",
+      "retention": "Remember a custom time",
+      "retentionHint": "The last time you typed stays at the top of the menu, so several mails in a row get the same one. Each use extends the period.",
+      "retentionOptions": {
+        "d1": "1 day",
+        "forever": "Always",
+        "h1": "1 hour",
+        "h4": "4 hours",
+        "m15": "15 minutes",
+        "off": "Don't remember"
+      },
+      "title": "Snooze and follow-up"
     },
     "ruleActions": {
       "account": "Account",

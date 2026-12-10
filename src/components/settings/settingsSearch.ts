@@ -9,7 +9,7 @@ import type { SettingsSection } from './settingsSections';
  */
 const SECTION_KEYS: Record<SettingsSection, readonly string[]> = {
   about: ['settings.about', 'app.update'],
-  general: ['settings.theme', 'settings.language', 'settings.tray'],
+  general: ['settings.theme', 'settings.language', 'settings.tray', 'settings.reminderPicker'],
   swipes: ['settings.swipes', 'swipe.'],
   calendar: ['settings.calendar'],
   notifications: [

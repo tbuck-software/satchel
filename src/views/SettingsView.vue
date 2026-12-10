@@ -53,6 +53,7 @@ const SpamFilterSettings = defineAsyncComponent(() => import('@/components/setti
 const TemplatesEditor = defineAsyncComponent(() => import('@/components/settings/TemplatesEditor.vue'));
 const SwipeSettings = defineAsyncComponent(() => import('@/components/settings/SwipeSettings.vue'));
 const TrayPreferences = defineAsyncComponent(() => import('@/components/settings/TrayPreferences.vue'));
+const ReminderPickerSettings = defineAsyncComponent(() => import('@/components/settings/ReminderPickerSettings.vue'));
 const VacationSettings = defineAsyncComponent(() => import('@/components/settings/VacationSettings.vue'));
 const WebhooksEditor = defineAsyncComponent(() => import('@/components/settings/WebhooksEditor.vue'));
 
@@ -193,6 +194,7 @@ onBeforeUnmount(() => unregisterFilter?.());
         </header>
         <template v-if="activeSection === 'general'">
           <ThemeSelector />
+          <section class="settings-subsection"><ReminderPickerSettings /></section>
           <section v-if="trayAvailable" class="settings-subsection"><TrayPreferences /></section>
         </template>
         <AboutPane v-else-if="activeSection === 'about'" />

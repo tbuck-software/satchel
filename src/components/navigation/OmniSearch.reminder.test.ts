@@ -4,6 +4,7 @@ import { computed, ref } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useUiStore } from '@/stores/ui';
+import { useReminderPickerStore } from '@/stores/reminderPicker';
 
 const harness = vi.hoisted(() => ({ snoozeAt: vi.fn() }));
 
@@ -40,6 +41,7 @@ const input = () => document.body.querySelector<HTMLInputElement>('input[type="s
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
+  localStorage.clear();
   setActivePinia(createPinia());
   harness.snoozeAt.mockReset();
 });
@@ -64,6 +66,8 @@ describe('the palette reminder step', () => {
 
   it('refuses a preset that lapsed while the palette was open and stays open', async () => {
     const onChoose = vi.fn();
+    // The configured presets, not the built-in ones: only the one that lapses.
+    useReminderPickerStore().setPresets([{ label: 'This afternoon', when: 'today 14:00' }]);
     const wrapper = await open('2026-12-07T13:59:00', (ui) => ui.openReminder([], { title: 'Follow up', onChoose }));
     expect(document.body.textContent).toContain('This afternoon');
 

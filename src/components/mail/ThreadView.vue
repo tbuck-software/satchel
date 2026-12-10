@@ -66,6 +66,7 @@ import { useConfirm } from '@/composables/useConfirm';
 import type { Message } from '@/types/mail';
 import { inlineMessageMenuIds, THREAD_MESSAGE_MENU, type MessageMenu } from './threadMessageMenu';
 import { defineAsyncSurface } from '@/composables/useFocusReturn';
+import { anchorFromEvent } from '@/utils/eventAnchor';
 
 const ThreadMenuSheet = defineAsyncSurface(() => import('./ThreadMenuSheet.vue'));
 
@@ -810,8 +811,8 @@ async function deleteThread() {
   await threadActions.trash(actionIds.value);
 }
 
-function snoozeThread() {
-  ui.openReminder(actionIds.value);
+function snoozeThread(event?: MouseEvent) {
+  ui.openReminderPicker(actionIds.value, { anchor: anchorFromEvent(event) });
 }
 
 function openFilePicker() {

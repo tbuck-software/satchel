@@ -1,0 +1,100 @@
+{
+  "en": {
+    "calendar": {
+      "reminder": {
+        "inAnHour": "In an hour",
+        "when": {
+          "inAnHour": "in 1 hour",
+          "thisAfternoon": "today 14:00",
+          "tomorrowMorning": "tomorrow 8:00",
+          "nextWeek": "next week 8:00",
+          "nextMonth": "next month 8:00"
+        }
+      }
+    },
+    "nav": {
+      "reminderPicker": {
+        "again": "Again: {when}",
+        "pickDate": "Pick date and time",
+        "dateInput": "Date and time",
+        "editPresets": "Edit presets",
+        "placeholder": "e.g. tomorrow 9, fri 3pm, in 2h"
+      }
+    },
+    "settings": {
+      "reminderPicker": {
+        "title": "Snooze and follow-up",
+        "hint": "The menu opens at the pointer, or at the selected conversation when you press the shortcut. Times use the same words as its input field: “tomorrow 8:00”, “friday 3pm”, “in 3 hours”.",
+        "presets": "Presets",
+        "presetLabel": "Name",
+        "presetWhen": "When",
+        "preview": "Now: {date}",
+        "previewPast": "Already past today",
+        "invalid": "Not recognised",
+        "add": "Add preset",
+        "remove": "Remove preset",
+        "moveUp": "Move up",
+        "reset": "Restore defaults",
+        "retention": "Remember a custom time",
+        "retentionHint": "The last time you typed stays at the top of the menu, so several mails in a row get the same one. Each use extends the period.",
+        "retentionOptions": {
+          "off": "Don't remember",
+          "m15": "15 minutes",
+          "h1": "1 hour",
+          "h4": "4 hours",
+          "d1": "1 day",
+          "forever": "Always"
+        }
+      }
+    }
+  },
+  "de": {
+    "calendar": {
+      "reminder": {
+        "inAnHour": "In einer Stunde",
+        "when": {
+          "inAnHour": "in 1 Stunde",
+          "thisAfternoon": "heute 14:00",
+          "tomorrowMorning": "morgen 8:00",
+          "nextWeek": "nächste Woche 8:00",
+          "nextMonth": "nächsten Monat 8:00"
+        }
+      }
+    },
+    "nav": {
+      "reminderPicker": {
+        "again": "Wie zuletzt: {when}",
+        "pickDate": "Datum und Uhrzeit wählen",
+        "dateInput": "Datum und Uhrzeit",
+        "editPresets": "Vorlagen bearbeiten",
+        "placeholder": "z. B. morgen 9, fr 15:00, in 2h"
+      }
+    },
+    "settings": {
+      "reminderPicker": {
+        "title": "Wiedervorlage und Nachfassen",
+        "hint": "Das Menü öffnet sich am Mauszeiger, per Tastenkürzel an der markierten Unterhaltung. Zeitpunkte verstehen dieselben Wörter wie sein Eingabefeld: „morgen 8:00“, „Freitag 15 Uhr“, „in 3 Stunden“.",
+        "presets": "Vorlagen",
+        "presetLabel": "Bezeichnung",
+        "presetWhen": "Zeitpunkt",
+        "preview": "Jetzt: {date}",
+        "previewPast": "Heute schon vorbei",
+        "invalid": "Nicht erkannt",
+        "add": "Vorlage hinzufügen",
+        "remove": "Vorlage entfernen",
+        "moveUp": "Nach oben",
+        "reset": "Standard wiederherstellen",
+        "retention": "Eigenen Zeitpunkt merken",
+        "retentionHint": "Der zuletzt eingegebene Zeitpunkt steht oben im Menü, damit mehrere Mails nacheinander denselben bekommen. Jede Verwendung verlängert die Frist.",
+        "retentionOptions": {
+          "off": "Nicht merken",
+          "m15": "15 Minuten",
+          "h1": "1 Stunde",
+          "h4": "4 Stunden",
+          "d1": "1 Tag",
+          "forever": "Dauerhaft"
+        }
+      }
+    }
+  }
+}

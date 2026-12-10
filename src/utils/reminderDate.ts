@@ -10,6 +10,12 @@ export interface ReminderSuggestion {
   source: 'parsed' | 'preset';
 }
 
+/** A picker row: `when` is parser input ("tomorrow 8:00", "in 3 Stunden"), resolved on every open. */
+export interface ReminderPreset {
+  label: string;
+  when: string;
+}
+
 const WEEKDAYS: Array<{ day: number; aliases: string[] }> = [
   { day: 0, aliases: ['sonntag', 'sunday', 'sun', 'so'] },
   { day: 1, aliases: ['montag', 'monday', 'mon', 'mo'] },
@@ -171,10 +177,24 @@ function suggestion(
   return { id, label, date, source, detail: formatReminderDate(date, language) };
 }
 
+/** Presets that resolve to a future date now; "this afternoon" drops out after 14:00. */
+export function presetSuggestions(
+  presets: ReminderPreset[],
+  now = new Date(),
+  language: ReminderLanguage = currentLocale(),
+): ReminderSuggestion[] {
+  return presets.flatMap((preset, index) => {
+    const date = parseReminderDate(preset.when, now);
+    if (!date) return [];
+    return [suggestion(`preset:${index}`, preset.label.trim() || preset.when.trim(), date, language, 'preset')];
+  });
+}
+
 export function reminderSuggestions(
   input: string,
   now = new Date(),
   fallbackLanguage: ReminderLanguage = currentLocale(),
+  presets: ReminderPreset[],
 ): ReminderSuggestion[] {
   const language = inferredLanguage(input, fallbackLanguage);
   const parsed = parseReminderDate(input, now);
@@ -188,15 +208,5 @@ export function reminderSuggestions(
     )];
   }
   if (input.trim()) return [];
-
-  const today = cloneAt(now, 14);
-  const presets = [
-    ...(today.getTime() > now.getTime()
-      ? [suggestion('today', t('calendar.reminder.thisAfternoon'), today, language, 'preset')]
-      : []),
-    suggestion('tomorrow', t('calendar.reminder.tomorrowMorning'), cloneAt(addDays(now, 1), 8), language, 'preset'),
-    suggestion('next-week', t('calendar.reminder.nextWeek'), nextWeekday(now, 1, 8, 0), language, 'preset'),
-    suggestion('next-month', t('calendar.reminder.nextMonth'), new Date(now.getFullYear(), now.getMonth() + 1, 1, 8), language, 'preset'),
-  ];
-  return presets;
+  return presetSuggestions(presets, now, fallbackLanguage);
 }

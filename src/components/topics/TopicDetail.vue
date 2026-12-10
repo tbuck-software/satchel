@@ -26,6 +26,7 @@ import IconButton from '@/components/ui/IconButton.vue';
 import SegmentedControl from '@/components/ui/SegmentedControl.vue';
 import SkeletonRow from '@/components/ui/SkeletonRow.vue';
 import { useUiStore } from '@/stores/ui';
+import { anchorFromEvent } from '@/utils/eventAnchor';
 import TopicFeedItem from '@/components/topics/TopicFeedItem.vue';
 
 const accounts = useAccountsStore();
@@ -509,8 +510,11 @@ function replyToThread(threadId: string) {
 // ── Wiedervorlage: a follow-up date, like snoozing a thread ────────────────
 const ui = useUiStore();
 
-function pickDueDate() {
-  ui.openReminder([], { title: t('topics.detail.dueAdd'), onChoose: (date) => void setDueDate(date) });
+function pickDueDate(event: MouseEvent) {
+  ui.openReminderPicker([], {
+    anchor: anchorFromEvent(event),
+    choice: { title: t('topics.detail.dueAdd'), onChoose: (date) => void setDueDate(date) },
+  });
 }
 
 const dueLabel = computed(() => {

@@ -791,11 +791,19 @@
     },
     "refreshFailed": "Der Kalender konnte nicht aktualisiert werden. Die zuletzt geladenen Termine werden angezeigt.",
     "reminder": {
+      "inAnHour": "In einer Stunde",
       "nextMonth": "Nächsten Monat",
       "nextWeek": "Nächste Woche",
       "set": "Auf Wiedervorlage legen",
       "thisAfternoon": "Heute Nachmittag",
-      "tomorrowMorning": "Morgen früh"
+      "tomorrowMorning": "Morgen früh",
+      "when": {
+        "inAnHour": "in 1 Stunde",
+        "nextMonth": "nächsten Monat 8:00",
+        "nextWeek": "nächste Woche 8:00",
+        "thisAfternoon": "heute 14:00",
+        "tomorrowMorning": "morgen 8:00"
+      }
     },
     "reminders": {
       "add": "Erinnerung hinzufügen",
@@ -2522,6 +2530,13 @@
     },
     "pinContact": "Kontakt anheften",
     "pinContactNamed": "{name} anheften",
+    "reminderPicker": {
+      "again": "Wie zuletzt: {when}",
+      "dateInput": "Datum und Uhrzeit",
+      "editPresets": "Vorlagen bearbeiten",
+      "pickDate": "Datum und Uhrzeit wählen",
+      "placeholder": "z. B. morgen 9, fr 15:00, in 2h"
+    },
     "smartFolders": "Smart Folders",
     "tasks": "Aufgaben",
     "toggleSection": "{name} auf- oder zuklappen",
@@ -3762,6 +3777,30 @@
       "verifying": "Warte, bis das Handy das Testsignal empfangen hat …",
       "visible": "Fünf Minuten lang sichtbar. Öffne auf dem Handy Satchel → Einstellungen → Benachrichtigungen → Computer suchen.",
       "visibleTitle": "Computer ist sichtbar"
+    },
+    "reminderPicker": {
+      "add": "Vorlage hinzufügen",
+      "hint": "Das Menü öffnet sich am Mauszeiger, per Tastenkürzel an der markierten Unterhaltung. Zeitpunkte verstehen dieselben Wörter wie sein Eingabefeld: „morgen 8:00“, „Freitag 15 Uhr“, „in 3 Stunden“.",
+      "invalid": "Nicht erkannt",
+      "moveUp": "Nach oben",
+      "presetLabel": "Bezeichnung",
+      "presetWhen": "Zeitpunkt",
+      "presets": "Vorlagen",
+      "preview": "Jetzt: {date}",
+      "previewPast": "Heute schon vorbei",
+      "remove": "Vorlage entfernen",
+      "reset": "Standard wiederherstellen",
+      "retention": "Eigenen Zeitpunkt merken",
+      "retentionHint": "Der zuletzt eingegebene Zeitpunkt steht oben im Menü, damit mehrere Mails nacheinander denselben bekommen. Jede Verwendung verlängert die Frist.",
+      "retentionOptions": {
+        "d1": "1 Tag",
+        "forever": "Dauerhaft",
+        "h1": "1 Stunde",
+        "h4": "4 Stunden",
+        "m15": "15 Minuten",
+        "off": "Nicht merken"
+      },
+      "title": "Wiedervorlage und Nachfassen"
     },
     "ruleActions": {
       "account": "Konto",
