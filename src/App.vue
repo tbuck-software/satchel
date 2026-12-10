@@ -158,7 +158,7 @@ const TaskEditorDialog = defineAsyncSurface(
 );
 
 watch(() => route.fullPath, () => {
-  if (ui.mailboxSwitcherOpen) {
+  if (ui.mailboxSwitcherOpen && !window.history.state?.keepSwitcher) {
     ui.closeMailboxSwitcher();
   }
 });

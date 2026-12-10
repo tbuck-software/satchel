@@ -57,3 +57,28 @@ test('the folder browser opens the Drafts view for the Drafts folder of a POP3 a
   await expect(page).toHaveURL(/\/drafts/);
   await expect(page.locator('.drafts')).toContainText(LOCAL);
 });
+
+test.describe('on a phone', () => {
+  test.use({ viewport: { width: 390, height: 844 }, userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148' });
+
+  test('an account tap keeps the mailbox switcher open while Drafts changes sides', async ({ page }) => {
+    await page.goto('/?mockPop3');
+    const open = () => page.locator('.list-pane').getByRole('button', { name: /switch mailbox/i }).click();
+    const switcher = page.getByRole('dialog', { name: 'Mailboxes', exact: true });
+    const account = (name: RegExp) => switcher.getByRole('navigation', { name: 'Accounts', exact: true })
+      .getByRole('button', { name }).click();
+    await open();
+    await account(/^Work/);
+    await switcher.getByRole('button', { name: 'Drafts', exact: true }).click();
+    await expect(switcher).toHaveCount(0);
+
+    await open();
+    await account(/^Old mail/);
+    await expect(page).toHaveURL(/\/drafts/);
+    await expect(page.locator('.drafts')).toContainText(LOCAL);
+    await expect(switcher).toBeVisible();
+    await account(/^Work/);
+    await expect(page).toHaveURL(/\/inbox/);
+    await expect(switcher).toBeVisible();
+  });
+});

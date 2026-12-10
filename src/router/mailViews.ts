@@ -61,10 +61,10 @@ function draftsNeedPage(): boolean {
 }
 
 /** Where the current scope's drafts are; the sidebar row and a scope change share the answer. */
-export function showDrafts(router: Router) {
-  if (draftsNeedPage()) return router.push({ name: 'drafts' });
+export function showDrafts(router: Router, state?: { keepSwitcher: true }) {
+  if (draftsNeedPage()) return router.push({ name: 'drafts', state });
   showMailList('all', { kind: 'section', value: 'drafts' });
-  return router.push({ name: 'inbox' });
+  return router.push({ name: 'inbox', state });
 }
 
 /** Change the account scope. Drafts stay on screen if they were; `true` when that settled the view. */
@@ -78,7 +78,8 @@ export function scopeToAccount(router: Router, accountId: string): boolean {
     activeAccountId: accounts.activeAccountId,
   }) === 'section:drafts';
   accounts.setActiveAccount(accountId);
-  if (onDrafts) void showDrafts(router);
+  // An account tap leaves the phone's mailbox switcher open, even when it changes the route.
+  if (onDrafts) void showDrafts(router, { keepSwitcher: true });
   return onDrafts;
 }
 
