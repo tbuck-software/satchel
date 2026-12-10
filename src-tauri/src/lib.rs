@@ -228,15 +228,21 @@ pub fn run() {
                 .set_plugin_dirs(vec![profile_dir.join("plugins")]);
             commands::mobile_notifications::initialize_mobile_notification_bridge(app.handle());
 
-            // A staged restore is applied by connect_pools; ask for its keys first.
+            // A staged restore is applied on opening; ask for its keys first.
             #[cfg(target_os = "macos")]
-            let asked_for_window = utils::restore_permission::before_database(&profile_dir);
+            let (asked_for_window, staged) =
+                utils::restore_permission::before_database(&profile_dir);
+            #[cfg(not(target_os = "macos"))]
+            let staged = satchel_core::backup::StagedRestore::Apply;
             #[cfg(all(desktop, not(target_os = "macos")))]
             let asked_for_window = false;
 
             // Pool MUST be initialized before the queue worker spawns.
-            let pool = tauri::async_runtime::block_on(db::connect_pools(profile_dir.join("satchel.db")))
-                .map_err(std::io::Error::other)?;
+            let pool = tauri::async_runtime::block_on(db::connect_pools_with(
+                profile_dir.join("satchel.db"),
+                staged,
+            ))
+            .map_err(std::io::Error::other)?;
             let read_pool = pool.read;
             let checkpoint_pool = pool.checkpoint;
             let pool = pool.write;

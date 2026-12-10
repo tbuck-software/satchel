@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use satchel_core::backup::{blocks_open, consent_for_restore, recovery_in_progress};
+use satchel_core::backup::{blocks_open, consent_for_restore, recovery_in_progress, StagedRestore};
 use satchel_core::utils::crypto::{self, OsKeyEntries};
 use tauri::AppHandle;
 
@@ -23,14 +23,14 @@ fn deferred() -> std::sync::MutexGuard<'static, Option<PathBuf>> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Call before the pool opens. `true` when this launch was made to ask, so the
-/// window must not be hidden.
-pub fn before_database(profile: &Path) -> bool {
+/// Call before the pool opens, and open it with the decision. The flag is
+/// `true` when this launch was made to ask, so the window must not be hidden.
+pub fn before_database(profile: &Path) -> (bool, StagedRestore) {
     let wanted = std::fs::remove_file(profile.join(ASK_MARKER)).is_ok();
     let live = || crypto::load_or_create_master_key(profile);
     // The first call that finds nothing to ask ends here.
     let mut tray_start = false;
-    let applied = consent_for_restore(
+    let restore = consent_for_restore(
         profile,
         &OsKeyEntries,
         &live,
@@ -42,10 +42,10 @@ pub fn before_database(profile: &Path) -> bool {
         },
         &crypto::consent_to_keychain_prompts,
     );
-    if !applied && tray_start {
+    if restore == StagedRestore::Defer && tray_start {
         *deferred() = Some(profile.to_path_buf());
     }
-    wanted
+    (wanted, restore)
 }
 
 /// Loads the strings of the last applied language and tells whether this start

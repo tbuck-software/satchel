@@ -253,22 +253,30 @@ fn restore_awaits_keychain(
                 .any(|account| entries.read(account).err().is_some_and(asks)))
 }
 
+/// Whether this start may swap in a staged restore.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StagedRestore {
+    Apply,
+    /// The user declined, or has not been asked yet: the live database stays.
+    Defer,
+}
+
 /// Has `ask` explain and agree until the staged restore can read its keys.
-/// `false` when the user declines: the staging and its key stay for later.
+/// Declining defers it: the staging and its key stay for later.
 pub fn consent_for_restore(
     profile: &Path,
     entries: &dyn KeyEntries,
     live: &dyn Fn() -> Result<[u8; 32], String>,
     ask: &mut dyn FnMut() -> bool,
     consent: &dyn Fn(),
-) -> bool {
+) -> StagedRestore {
     while restore_awaits_keychain(profile, entries, live) {
         if !ask() {
-            return false;
+            return StagedRestore::Defer;
         }
         consent();
     }
-    true
+    StagedRestore::Apply
 }
 
 /// Whether an unfinished recovery still owns the live database. It does not if
@@ -1491,7 +1499,7 @@ mod tests {
 
         assert!(!start(&profile, &entries).await.unwrap());
         let mut asked = 0;
-        let declined = !consent_for_restore(
+        let declined = consent_for_restore(
             &profile,
             &entries,
             &no_key,
@@ -1501,17 +1509,14 @@ mod tests {
             },
             &|| panic!("declined"),
         );
-        assert!(declined && asked == 1);
+        assert!(declined == StagedRestore::Defer && asked == 1);
         assert_untouched(&profile, &entries, &live);
         assert_eq!(staged_keys(&entries), [BACKUP_KEY]);
 
-        assert!(consent_for_restore(
-            &profile,
-            &entries,
-            &no_key,
-            &mut || true,
-            &|| *entries.asks.lock().unwrap() = None,
-        ));
+        let agreed = consent_for_restore(&profile, &entries, &no_key, &mut || true, &|| {
+            *entries.asks.lock().unwrap() = None
+        });
+        assert_eq!(agreed, StagedRestore::Apply);
         assert!(start(&profile, &entries).await.unwrap());
         assert_eq!(profile_key(&entries, &profile), Some(BACKUP_KEY));
         // Adopted but unconfirmed: still somewhere to look before "lost".
@@ -1528,14 +1533,55 @@ mod tests {
                 no_key()
             }
         };
-        assert!(consent_for_restore(
+        let agreed = consent_for_restore(&profile, &entries, &live_key, &mut || true, &|| {
+            waiting.set(false)
+        });
+        assert_eq!(agreed, StagedRestore::Apply);
+        assert!(!waiting.get());
+    }
+
+    /// A restore without a single secret needs no key to be swapped in, so
+    /// only the decision keeps a cancelled one out.
+    #[tokio::test]
+    async fn cancel_at_startup_keeps_the_live_database_and_the_staged_restore() {
+        let directory = tempfile::tempdir().unwrap();
+        let profile = directory.path().join("profile");
+        let source = directory.path().join("source.db");
+        fs::create_dir_all(&profile).unwrap();
+        backup_file(&profile.join(DATABASE), &BACKUP_KEY).await;
+        let pool = SqlitePoolOptions::new()
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&source)
+                    .create_if_missing(true),
+            )
+            .await
+            .unwrap();
+        crate::db::run_migrations(&pool).await.unwrap();
+        pool.close().await;
+        let entries = MemoryEntries::default();
+        stage_restore_with(&profile, &source, &[], Some(&BACKUP_KEY), &entries)
+            .await
+            .unwrap();
+        let staged = staged_database(&profile).unwrap();
+
+        let decision = consent_for_restore(
             &profile,
             &entries,
-            &live_key,
-            &mut || true,
-            &|| waiting.set(false),
-        ));
-        assert!(!waiting.get());
+            &|| Err(crate::utils::keychain_gate::KEYCHAIN_PROMPT_PENDING.to_string()),
+            &mut || false,
+            &|| panic!("declined"),
+        );
+        let pools = crate::db::connect_pools_with(profile.join(DATABASE), decision)
+            .await
+            .unwrap();
+
+        let accounts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounts")
+            .fetch_one(&pools.write)
+            .await
+            .unwrap();
+        assert_eq!(accounts, 1, "the live database was replaced");
+        assert!(restore_pending(&profile) && staged.is_file());
     }
 
     #[tokio::test]
