@@ -46,7 +46,7 @@ const harness = vi.hoisted(() => ({
   errorToast: vi.fn(),
   drafts: null as DraftsHarness | null,
   composer: null as ComposerHarness | null,
-  accounts: null as { accounts: unknown[] } | null,
+  accounts: null as { accounts: unknown[]; activeAccountId: string; isVisible: (id: string) => boolean } | null,
   threads: null as ThreadsHarness | null,
   draftActions: null as DraftActionsHarness | null,
   items: null as BackendDraft[] | null,
@@ -107,6 +107,7 @@ vi.mock('@/stores/messages', () => ({
 }));
 
 import DraftsView from './DraftsView.vue';
+import { usePageListKeys } from '@/composables/usePageListKeys';
 
 const ListDetailLayoutStub = defineComponent({
   name: 'ListDetailLayout',
@@ -275,7 +276,7 @@ function setup(items: BackendDraft[] = []) {
     openNew: vi.fn(),
     openDraft: vi.fn(),
   };
-  harness.accounts = reactive({ accounts: [] });
+  harness.accounts = reactive({ accounts: [], activeAccountId: '', isVisible: () => true });
   harness.threads = reactive({
     threads: [] as Thread[],
     ensureThreadLoaded: vi.fn().mockResolvedValue(undefined),
@@ -317,6 +318,46 @@ function render() {
 describe('DraftsView', () => {
   beforeEach(() => {
     setup();
+  });
+
+  it('lists, counts and opens only the drafts of the account in scope', async () => {
+    setup([
+      makeDraft('mine', { account_id: 'account-2', thread_id: 'thread-mine' }),
+      makeDraft('theirs', { thread_id: 'thread-theirs', scheduled_for: new Date(Date.now() + 60_000).toISOString() }),
+    ]);
+    harness.accounts!.activeAccountId = 'account-2';
+    const wrapper = render();
+    await flushPromises();
+
+    expect(wrapper.get('[data-test="list"]').text()).toContain('Subject mine');
+    expect(wrapper.text()).not.toContain('Subject theirs');
+    const header = wrapper.get('[data-test="pane-header"]');
+    expect(header.attributes('data-count')).toBe('1');
+    expect(header.attributes('data-subtitle')).toBe('drafts.subtitle.waiting');
+    expect(harness.threads!.ensureThreadLoaded.mock.calls).toEqual([['thread-mine']]);
+    // Enter and Delete come from the page list keys; another account's row is not theirs to reach.
+    const keys = vi.mocked(usePageListKeys).mock.lastCall![0];
+    expect(keys.current!()).toBe('mine');
+    keys.open!('theirs');
+    expect(harness.composer!.openDraft).not.toHaveBeenCalled();
+
+    harness.accounts!.activeAccountId = '';
+    await flushPromises();
+    expect(wrapper.text()).toContain('Subject theirs');
+    expect(header.attributes('data-count')).toBe('2');
+    wrapper.unmount();
+  });
+
+  it('leaves resting accounts out of the aggregate', async () => {
+    setup([makeDraft('shown'), makeDraft('resting', { account_id: 'account-2' })]);
+    harness.accounts!.isVisible = (id) => id !== 'account-2';
+    const wrapper = render();
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('Subject shown');
+    expect(wrapper.text()).not.toContain('Subject resting');
+    expect(wrapper.get('[data-test="pane-header"]').attributes('data-count')).toBe('1');
+    wrapper.unmount();
   });
 
   it('starts single-pane navigation at the list and returns through Back or system Back', async () => {
