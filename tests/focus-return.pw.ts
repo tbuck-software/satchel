@@ -779,3 +779,21 @@ for (const [name, file, open, title] of [
     await expect(notice).toHaveCount(0);
   });
 }
+
+for (const [way, move] of [
+  ['a navigation', (page: Page) => page.locator('aside').getByRole('button', { name: /^Outbox/ }).click()],
+  ['a press elsewhere', (page: Page) => page.getByRole('option').filter({ hasNotText: SUBJECT }).first().click()],
+] as const) {
+  test(`a folder browser still loading is withdrawn by ${way}`, async ({ page }) => {
+    const arrive = await holdChunk(page, 'FolderBrowserPanel.vue');
+    await page.goto('/');
+    await expect(row(page)).toBeVisible();
+    await page.locator('aside [data-folders-trigger]').click();
+    await move(page);
+    const loaded = page.waitForResponse((response) => response.url().includes('/FolderBrowserPanel.vue'));
+    arrive();
+    await loaded;
+    await page.waitForTimeout(300);
+    await expect(page.locator('.panel')).toHaveCount(0);
+  });
+}
