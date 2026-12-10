@@ -661,7 +661,7 @@
       "backup": {
         "title": "Ungespeicherter Text von {time} wurde auf diesem Gerät aufbewahrt.",
         "detail": "Anhänge sind in dieser Kopie nicht enthalten.",
-        "attachments": "Sie enthält {count} Anhang. | Sie enthält {count} Anhänge.",
+        "attachments": "Enthält {count} Anhang. | Enthält {count} Anhänge.",
         "attachmentsMissing": "Diese Anhänge ließen sich nicht wiederherstellen: {names}",
         "restoredAsNew": "Der Entwurf wurde woanders geändert, deshalb liegt deine Kopie jetzt in einem neuen Entwurf.",
         "missingSender": "Das ursprüngliche Absenderkonto ({address}) ist nicht verfügbar.",
