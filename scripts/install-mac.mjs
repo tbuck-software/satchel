@@ -132,10 +132,6 @@ function run(command, args, options = {}) {
   }
 }
 
-function timestamp() {
-  return new Date().toISOString().replace(/[:.]/g, '-');
-}
-
 /**
  * @param {string} value
  */
