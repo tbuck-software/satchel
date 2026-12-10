@@ -103,7 +103,12 @@ export function defineAsyncSurface<T extends Component>(
       // Absent in windows without a router.
       const router = getCurrentInstance()?.appContext.config.globalProperties.$router;
 
+      // The notice can be dismissed, so coming back to the app tries again too.
+      const onReturn = () => { if (document.visibilityState === 'visible') retry(); };
+
       function dismissNotice() {
+        window.removeEventListener('focus', onReturn);
+        document.removeEventListener('visibilitychange', onReturn);
         if (notice) useToast().dismiss(notice);
         notice = '';
       }
@@ -123,6 +128,8 @@ export function defineAsyncSurface<T extends Component>(
           timeout: 0,
           action: { label: t('common.retry'), handler: retry },
         });
+        window.addEventListener('focus', onReturn);
+        document.addEventListener('visibilitychange', onReturn);
         return true;
       }
       failing.add(fail);

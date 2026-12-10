@@ -719,3 +719,32 @@ test('a composer whose chunk failed to load opens on retry', async ({ page }) =>
   await expect(page.locator('[data-composer-surface] .compose')).toBeVisible();
   await expect(notice).toHaveCount(0);
 });
+
+for (const [way, recover] of [
+  ['Compose', (page: Page) => page.locator('aside').first().getByRole('button', { name: 'New message' }).click()],
+  ['coming back to the app', (page: Page) => page.evaluate(() => { window.dispatchEvent(new Event('focus')); })],
+] as const) {
+  test(`a share whose failure notice was dismissed comes back with ${way}`, async ({ page }) => {
+    let failed = false;
+    await page.route((url) => url.pathname.endsWith('/ComposerHost.vue'), async (route) => {
+      if (failed) return route.continue();
+      failed = true;
+      return route.abort();
+    });
+    await page.goto('/');
+    await expect(row(page)).toBeVisible();
+    // What a share hands over: acknowledged natively, so only the composer store holds it.
+    await page.evaluate(async () => {
+      const path = '/src/stores/composer.ts';
+      const { useComposerStore } = await import(path);
+      await useComposerStore().open({ mode: 'new', subject: 'Shared subject', body: 'Shared text', unsavedContent: true });
+    });
+    const notice = page.locator('.toast', { hasText: "Couldn't load this window." });
+    await notice.getByRole('button', { name: 'Dismiss message', exact: true }).click();
+    await expect(notice).toHaveCount(0);
+    await recover(page);
+    const composer = page.locator('[data-composer-surface] .compose');
+    await expect(composer.getByRole('textbox', { name: 'Subject', exact: true })).toHaveValue('Shared subject');
+    await expect(composer).toContainText('Shared text');
+  });
+}

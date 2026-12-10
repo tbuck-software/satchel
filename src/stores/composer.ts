@@ -83,6 +83,8 @@ export const useComposerStore = defineStore('composer', () => {
   const isOpen = computed(() => request.value !== null);
 
   let replaceGuard: ComposerReplaceGuard | null = null;
+  /** Counts requests that found no host; App.vue passes it on, so a failed load is tried again. */
+  const hostAsked = ref(0);
   /** Requests waiting for a host to register its guard, or for the composer to close. */
   const hostWaiters = new Set<() => void>();
   /** Settles once every request so far is decided; `null` while idle. */
@@ -169,6 +171,7 @@ export const useComposerStore = defineStore('composer', () => {
     // opened. Text that exists nowhere else waits for it instead of being
     // replaced unasked; if no host comes, it stays and nobody answered.
     if (holdsOnlyCopy(request.value) && !replaceGuard) {
+      hostAsked.value += 1;
       await waitForHost();
       if (holdsOnlyCopy(request.value) && !replaceGuard) return 'interrupted';
     }
@@ -238,6 +241,7 @@ export const useComposerStore = defineStore('composer', () => {
   return {
     request,
     instance,
+    hostAsked,
     title,
     isOpen,
     open,

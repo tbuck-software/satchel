@@ -174,7 +174,7 @@ if (standaloneCompose.value) {
       <MobileTabBar v-if="tabBarVisible" />
     </div>
 
-    <ComposerHost v-if="composer.isOpen" :data-request="composer.instance" />
+    <ComposerHost v-if="composer.isOpen" :data-request="composer.instance + composer.hostAsked" />
 
     <!-- Writing is an action, not a place: a button above the tab bar, not a tab. -->
     <ComposeFab
