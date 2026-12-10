@@ -4,6 +4,7 @@ import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useConfirm } from '@/composables/useConfirm';
+import { useKeychainAccess } from '@/composables/useKeychainAccess';
 import { useAccountsStore } from '@/stores/accounts';
 import {
   backendChooseDirectory,
@@ -35,6 +36,7 @@ import ToggleSwitch from '@/components/ui/ToggleSwitch.vue';
 
 const { locale, t } = useI18n();
 const { ask } = useConfirm();
+const { withKeychainAccess } = useKeychainAccess();
 const accounts = useAccountsStore();
 const toast = useToast();
 const accountId = ref<string>('');
@@ -200,11 +202,12 @@ async function createBackupNow(document = false) {
       extensions: [BACKUP_DOCUMENT_EXTENSION],
     }) : await pickBackupDir();
     if (!target) return;
-    const entry = await backendCreateBackup(target, {
+    const entry = await withKeychainAccess(() => backendCreateBackup(target, {
       passphrase: backupPassphrase.value,
       acknowledgeUnprotectedKey: acknowledgeUnprotectedKey.value,
       ...(document ? { document: true } : {}),
-    });
+    }));
+    if (!entry) return;
     const keyNote = entry.master_key_files === 0
       ? t('settings.backup.missingMasterKeyWarning')
       : '';
@@ -267,7 +270,7 @@ async function restoreBackup(path: string, name: string, document = false) {
   busy.value = true;
   backupStatus.value = '';
   try {
-    const staged = await stageRestore(path, document);
+    const staged = await withKeychainAccess(() => stageRestore(path, document));
     if (!staged) return;
     backupStatus.value = t('settings.backup.restoreStaged', {
       messages: staged.message_count,
