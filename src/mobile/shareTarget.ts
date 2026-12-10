@@ -4,7 +4,7 @@ import { backendAckPendingShare, backendTakePendingShare, type BackendSharedCont
 import { t } from '@/i18n/runtime';
 import { formatBytes } from '@/utils/formatBytes';
 import { MAX_ATTACHMENT_BYTES, MAX_TOTAL_ATTACHMENT_BYTES } from '@/utils/attachmentLimits';
-import type { ComposerOpenOutcome, ComposerRequest, useComposerStore } from '@/stores/composer';
+import { holdsOnlyCopy, type ComposerOpenOutcome, type ComposerRequest, type useComposerStore } from '@/stores/composer';
 
 /*
  * The mobile Share sheet. The native side stages the shared files; the backend
@@ -107,9 +107,8 @@ export async function installShareTarget(deps: ShareTargetDependencies): Promise
     if (opened.has(shared.token)) return true;
     announce(shared);
     const request = shareToComposerRequest(shared);
-    const hasContent = Boolean(request.body) || (request.attachments?.length ?? 0) > 0 || Boolean(request.subject)
-      || (request.to?.length ?? 0) > 0;
-    if (hasContent) {
+    // The test the composer guards by: whatever it would protect is opened before the ack.
+    if (holdsOnlyCopy(request)) {
       const outcome = await openComposer(request);
       if (outcome === 'unsaved' || outcome === 'interrupted') return false;
     }

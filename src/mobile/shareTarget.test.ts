@@ -335,6 +335,20 @@ describe('installShareTarget', () => {
     expect(guard).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['CC', { cc: ['cc@example.org'] }],
+    ['BCC', { bcc: ['bcc@example.org'] }],
+    ['subject', { subject: 'Only this' }],
+    ['attachments', { attachments: [file] }],
+  ])('opens a share that carries only %s before acknowledging it', async (_name, content) => {
+    const queue = nativeQueue(share(content));
+    const { opened, install } = setup();
+    await install();
+    expect(opened).toHaveLength(1);
+    expect(opened[0]).toMatchObject(content);
+    expect(queue).toHaveLength(0);
+  });
+
   it('warns about rejected files, omissions and dropped shares, and acknowledges a share that carried nothing else', async () => {
     const queue = nativeQueue(share({
       rejected: [{ name: 'big.zip', reason: 'tooLarge', usedBytes: 0 }],
