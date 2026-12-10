@@ -492,6 +492,33 @@ describe('composer fields and actions', () => {
     } finally { done(); }
   });
 
+  it.each([
+    { copy: 'a copy of an earlier version', attachments: undefined, says: true },
+    { copy: 'a copy without attachments', attachments: [], says: false },
+  ])('mentions missing attachments for $copy: $says', async ({ attachments, says }) => {
+    composerBackupPersistence.write({
+      key: 'offered-copy', draftId: null, savedAt: new Date().toISOString(), aliveAt: 0,
+      content: {
+        accountId: 'account-1', fromAddress: 'me@example.com', fromName: null,
+        threadId: null, replyTo: null, sendOptions: {}, to: ['someone@example.com'], cc: [], bcc: [],
+        subject: 'Offered', body: 'Text', bodyHtml: null, plainText: true, scheduledFor: null,
+        signatureId: null, signatureVariant: 'none' as const,
+        signatureOverrideText: null, signatureOverrideHtml: null,
+      },
+      ...(attachments ? { attachments } : {}),
+    });
+    harness.initialDraftIdentity = null;
+    const wrapper = render([], false, { initialBody: '' });
+    try {
+      await flushPromises();
+      expect(wrapper.text()).toContain('Restore');
+      expect(wrapper.text().includes('Attachments are not part of this copy.')).toBe(says);
+    } finally {
+      wrapper.unmount();
+      localStorage.clear();
+    }
+  });
+
   it('does not offer an unrelated orphan draft to a composer that opened with a shared file', async () => {
     const orphan = {
       key: 'orphan-with-recipients',

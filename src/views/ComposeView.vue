@@ -1140,8 +1140,10 @@ const backupOfferTitle = computed(() =>
 );
 
 const backupOfferDetail = computed(() => {
-  const count = backupOffer.value?.attachments?.length ?? 0;
-  return count > 0 ? t('compose.backup.attachments', { count }, count) : t('compose.backup.detail');
+  const files = backupOffer.value?.attachments;
+  // Only copies of earlier versions leave attachments out.
+  if (!files) return t('compose.backup.detail');
+  return files.length ? t('compose.backup.attachments', { count: files.length }, files.length) : '';
 });
 
 const retryingSave = ref(false);
