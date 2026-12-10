@@ -74,29 +74,68 @@ provide(
   IMAGE_GUARD_PHONE_ACTIONS,
   defineAsyncComponent(() => import('@/components/mail/ImageGuardPhoneActions.vue')),
 );
-const OmniSearch = defineAsyncSurface(loadOmniSearch, { dismiss: () => ui.closeOmni(), counted: false });
+const OmniSearch = defineAsyncSurface(loadOmniSearch, {
+  dismiss: () => ui.closeOmni(),
+  withdraw: () => {
+    const { omniMode: mode, omniTargetThreadIds: ids, omniReminderChoice: choice } = ui;
+    ui.closeOmni();
+    return () => {
+      if (mode === 'reminder') ui.openReminder(ids, choice);
+      else if (mode === 'followUp') ui.openFollowUp(ids);
+      else ui.openOmni();
+    };
+  },
+  counted: false,
+});
 // Phone-only, and shown only while the backend reports trouble: neither is
 // needed to draw the first desktop frame.
 const ComposeFab = defineAsyncComponent(() => import('@/components/layout/ComposeFab.vue'));
 const MobileTabBar = defineAsyncComponent(() => import('@/components/layout/MobileTabBar.vue'));
 const MailboxSwitcherSheet = defineAsyncSurface(
   () => import('@/components/layout/MailboxSwitcherSheet.vue'),
-  { dismiss: () => ui.closeMailboxSwitcher() },
+  {
+    dismiss: () => ui.closeMailboxSwitcher(),
+    withdraw: () => {
+      ui.closeMailboxSwitcher();
+      return ui.openMailboxSwitcher;
+    },
+  },
 );
 const ConnectionBanner = defineAsyncComponent(() => import('@/components/layout/ConnectionBanner.vue'));
 const ShortcutHelper = defineAsyncSurface(
   () => import('@/components/navigation/ShortcutHelper.vue'),
-  { dismiss: () => ui.toggleShortcuts(), counted: false },
+  {
+    dismiss: () => ui.toggleShortcuts(),
+    withdraw: () => {
+      ui.toggleShortcuts();
+      return () => { if (!ui.shortcutsOpen) ui.toggleShortcuts(); };
+    },
+    counted: false,
+  },
 );
 const FilePickerOverlay = defineAsyncSurface(
   () => import('@/components/mail/FilePickerOverlay.vue'),
   { dismiss: () => topicsStore.closePicker() },
 );
 // No `dismiss`: it can mount at startup, and the store already knows how to leave account setup.
-const OnboardingFlow = defineAsyncSurface(() => import('@/components/onboarding/OnboardingFlow.vue'));
+const OnboardingFlow = defineAsyncSurface(() => import('@/components/onboarding/OnboardingFlow.vue'), {
+  withdraw: () => {
+    if (!ui.accountSetupOpen) return;
+    ui.closeAccountSetup();
+    return ui.openAccountSetup;
+  },
+});
 const SettingsModal = defineAsyncSurface(
   () => import('@/components/settings/SettingsModal.vue'),
-  { dismiss: () => ui.closeSettings(), counted: false },
+  {
+    dismiss: () => ui.closeSettings(),
+    withdraw: () => {
+      const { settingsSection: section, settingsAccount: account } = ui;
+      ui.closeSettings();
+      return () => ui.openSettings(section ?? undefined, account ?? undefined);
+    },
+    counted: false,
+  },
 );
 // The shared yes/no and one-line dialogs: their state lives in `useConfirm` /
 // `usePrompt`, so the frame (ModalShell, focus trap) loads with the first question.

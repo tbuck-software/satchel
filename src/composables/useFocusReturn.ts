@@ -54,6 +54,11 @@ export interface AsyncSurfaceOptions {
    * surface's own `close`, `dismiss` or `cancel` listener, so state held elsewhere needs this.
    */
   dismiss?: () => unknown;
+  /**
+   * After a failed load: takes back state held elsewhere that would count as open,
+   * and returns how to ask for the surface again.
+   */
+  withdraw?: () => (() => void) | void;
   /** `false` where the UI store already counts the surface on the back stack. */
   counted?: boolean;
   /** A menu: a press or a navigation while it loads withdraws it, and focus stays where it went. */
@@ -64,21 +69,26 @@ export interface AsyncSurfaceOptions {
  * `defineAsyncComponent` for a surface. Each request takes its own opener and hands it over when
  * the chunk lands; closing or superseding the request before then drops it. Until the chunk is
  * there, this holds the surface's place on the back stack, so Escape and Back cancel the open.
- * A chunk that fails gives the place up and offers a retry; the request itself stays.
+ * A chunk that fails gives the place up and offers a retry; the request stays unless `withdraw`
+ * takes it back.
  */
 export function defineAsyncSurface<T extends Component>(
   loader: AsyncComponentLoader<T>,
-  { request = 'open', dismiss, counted = true, transient = false }: AsyncSurfaceOptions = {},
+  { request = 'open', dismiss, withdraw: takeBack, counted = true, transient = false }: AsyncSurfaceOptions = {},
 ): T {
   let loaded = false;
   const waiting = new Set<() => void>();
   /** Each answers whether it put a notice up. */
   const failing = new Set<() => boolean>();
+  /** Notices that outlive the instance that asked, whose request was taken back. */
+  const orphans = new Set<string>();
   const Inner: Component = defineAsyncComponent({
     loader: () => loader().then((component) => {
       loaded = true;
       // The entries go before the surface renders and takes its own.
       for (const release of waiting) release();
+      for (const id of orphans) useToast().dismiss(id);
+      orphans.clear();
       return component;
     }, (error: unknown) => {
       let announced = false;
@@ -124,10 +134,16 @@ export function defineAsyncSurface<T extends Component>(
         release?.();
         failed = true;
         if (!asked) return false;
-        notice = useToast().error(t('app.surfaceFailed'), {
+        const reissue = takeBack?.();
+        const id = useToast().error(t('app.surfaceFailed'), {
           timeout: 0,
-          action: { label: t('common.retry'), handler: retry },
+          action: { label: t('common.retry'), handler: reissue || retry },
         });
+        if (reissue) {
+          orphans.add(id);
+          return true;
+        }
+        notice = id;
         window.addEventListener('focus', onReturn);
         document.addEventListener('visibilitychange', onReturn);
         return true;

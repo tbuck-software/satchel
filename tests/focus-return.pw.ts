@@ -748,3 +748,34 @@ for (const [way, recover] of [
     await expect(composer).toContainText('Shared text');
   });
 }
+
+for (const [name, file, open, title] of [
+  ['palette', 'OmniSearch.vue', 'ControlOrMeta+k', 'Search and commands'],
+  ['shortcut list', 'ShortcutHelper.vue', 'Shift+?', 'Keyboard shortcuts'],
+  ['settings dialog', 'SettingsModal.vue', '', 'Settings'],
+] as const) {
+  test(`a ${name} that failed to load leaves nothing open behind`, async ({ page }) => {
+    let failed = false;
+    await page.route((url) => url.pathname.endsWith(`/${file}`), async (route) => {
+      if (failed) return route.continue();
+      failed = true;
+      return route.abort();
+    });
+    await page.goto('/');
+    await expect(row(page)).toBeVisible();
+    if (open) await page.keyboard.press(open);
+    else await page.locator('aside').getByRole('button', { name: 'Settings', exact: true }).click();
+    const notice = page.locator('.toast', { hasText: "Couldn't load this window." });
+    await expect(notice).toBeVisible();
+    // An open flag without a dialog would hold the back stack and swallow the mail keys.
+    expect(await page.evaluate(async () => {
+      const path = '/src/stores/ui.ts';
+      const { useUiStore } = await import(path);
+      const ui = useUiStore();
+      return [ui.overlayDepth, ui.modalOpen, ui.inputMode];
+    })).toEqual([0, false, 'normal']);
+    await notice.getByRole('button', { name: 'Try again', exact: true }).click();
+    await expect(dialog(page, title)).toBeVisible();
+    await expect(notice).toHaveCount(0);
+  });
+}
