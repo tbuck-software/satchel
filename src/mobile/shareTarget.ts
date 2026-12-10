@@ -65,7 +65,7 @@ export function rejectedShareMessage(file: BackendSharedContent['rejected'][numb
 export interface ShareTargetDependencies {
   composer: Pick<
     ReturnType<typeof useComposerStore>,
-    'openWithOutcome' | 'whenStored' | 'markStored' | 'isStored' | 'retireSource' | 'retryHost' | 'isOpen'
+    'openWithOutcome' | 'whenStored' | 'markStored' | 'isStored' | 'retireSource' | 'keepReceipts' | 'retryHost' | 'isOpen'
   >;
   /** Runs `task` once the stores are loaded: a cold start must not open the composer on an empty app. */
   afterStartup(task: () => Promise<void>): void;
@@ -134,6 +134,7 @@ export async function installShareTarget(deps: ShareTargetDependencies): Promise
     } catch (error) {
       // The next trigger peeks the same share and retries only the ack.
       console.warn('shared content could not be acknowledged', error);
+      deps.composer.keepReceipts();
       return false;
     }
     deps.composer.retireSource(token);

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, onTestFinished } from 'vitest';
+import { setPersistenceStorageProvider } from '@/persistence';
 import { createPinia, setActivePinia } from 'pinia';
 import { watch } from 'vue';
 import type { BackendSharedContent } from '@/services/backend';
@@ -410,6 +411,31 @@ describe('installShareTarget', () => {
     expect(after.composer.isOpen).toBe(false);
     expect(after.warn).not.toHaveBeenCalled();
     expect(backend.backendAckPendingShare).toHaveBeenCalledTimes(2);
+    expect(queue).toHaveLength(0);
+  });
+
+  it('writes a refused receipt again when the ACK fails, so a restart only acknowledges', async () => {
+    let refusals = 1;
+    onTestFinished(setPersistenceStorageProvider(() => ({
+      getItem: (key) => localStorage.getItem(key),
+      removeItem: (key) => localStorage.removeItem(key),
+      setItem: (key, value) => {
+        if (key.includes('nativeSources') && refusals-- > 0) throw new Error('quota exceeded');
+        localStorage.setItem(key, value);
+      },
+    })));
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const queue = nativeQueue(share({ text: 'only copy' }));
+    backend.backendAckPendingShare.mockRejectedValueOnce(new Error('ipc down'));
+    await setup().install();
+    expect(refusals).toBeLessThanOrEqual(0);
+    expect(queue).toHaveLength(1);
+    disposeAll();
+
+    setActivePinia(createPinia());
+    const after = setup();
+    await after.install();
+    expect(after.composer.isOpen).toBe(false);
     expect(queue).toHaveLength(0);
   });
 

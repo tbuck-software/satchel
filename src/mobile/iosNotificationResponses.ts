@@ -197,6 +197,7 @@ export function createIosNotificationResponses(host: IosNotificationResponseHost
       releaseNotificationResponse(responseId);
     } catch (error) {
       // Completed work stays deduplicated, so the next delivery re-ACKs.
+      composer.keepReceipts();
       connection.reportBackendError('notifications', error);
       console.warn('mobile notification acknowledgement failed', error);
     }

@@ -111,6 +111,21 @@ describe('content native still holds', () => {
     expect(composer.isStored(share.sourceId)).toBe(false);
   });
 
+  it('keeps every outstanding receipt and never brings a retired one back', async () => {
+    const composer = useComposerStore();
+    composer.markStored('outstanding');
+    for (let index = 0; index < 32; index += 1) {
+      composer.markStored(`done-${index}`);
+      composer.retireSource(`done-${index}`);
+      // The composer that held it saves or closes only now.
+      composer.markStored(`done-${index}`);
+    }
+    expect(composer.isStored('done-31')).toBe(false);
+    setActivePinia(createPinia());
+    expect(useComposerStore().isStored('outstanding')).toBe(true);
+    expect(useComposerStore().isStored('done-31')).toBe(false);
+  });
+
   it('asks for the host again when the same item comes back before one mounted', async () => {
     const composer = useComposerStore();
     await composer.open(share);

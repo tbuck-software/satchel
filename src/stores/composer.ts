@@ -97,17 +97,28 @@ export const useComposerStore = defineStore('composer', () => {
   let openTail: Promise<void> | null = null;
   /** Sources whose content no longer lives only in this window's memory, until native drops them. */
   const storedSources = new Set(nativeSourcePersistence.read());
+  /** Dropped by native in this run; a later save or close must not bring them back. */
+  const retiredSources = new Set<string>();
   /** The one pending wait of each source, however many callers share it. */
   const pendingSources = new Map<string, { promise: Promise<void>; resolve: () => void }>();
 
-  /** A copy or draft holds the source's content, or the user is done with it. */
-  function markStored(sourceId: string | undefined) {
-    if (!sourceId) return;
-    storedSources.add(sourceId);
-    // Written before anyone can ACK, so a lost ACK survives a restart.
-    nativeSourcePersistence.write([...storedSources]);
+  /** Storage may refuse, so a failed ACK, which needs the receipts, writes them again. */
+  function keepReceipts() {
+    if (!nativeSourcePersistence.write([...storedSources])) console.warn('native receipts could not be saved');
+  }
+
+  function settleSource(sourceId: string) {
     pendingSources.get(sourceId)?.resolve();
     pendingSources.delete(sourceId);
+  }
+
+  /** A copy or draft holds the source's content, or the user is done with it. */
+  function markStored(sourceId: string | undefined) {
+    if (!sourceId || retiredSources.has(sourceId)) return;
+    storedSources.add(sourceId);
+    // Written before anyone can ACK, so a lost ACK survives a restart.
+    keepReceipts();
+    settleSource(sourceId);
   }
 
   function isStored(sourceId: string): boolean {
@@ -116,8 +127,10 @@ export const useComposerStore = defineStore('composer', () => {
 
   /** Native confirmed the removal: the id will not be delivered again. */
   function retireSource(sourceId: string) {
+    retiredSources.add(sourceId);
     storedSources.delete(sourceId);
-    nativeSourcePersistence.write([...storedSources]);
+    keepReceipts();
+    settleSource(sourceId);
   }
 
   /**
@@ -126,7 +139,7 @@ export const useComposerStore = defineStore('composer', () => {
    */
   function whenStored(next: ComposerRequest): Promise<void> {
     const { sourceId } = next;
-    if (!sourceId || !holdsOnlyCopy(next) || isStored(sourceId)) return Promise.resolve();
+    if (!sourceId || !holdsOnlyCopy(next) || isStored(sourceId) || retiredSources.has(sourceId)) return Promise.resolve();
     let pending = pendingSources.get(sourceId);
     if (!pending) {
       let resolve!: () => void;
@@ -312,6 +325,7 @@ export const useComposerStore = defineStore('composer', () => {
     whenStored,
     isStored,
     retireSource,
+    keepReceipts,
     retryHost,
     openNew,
     openEmail,

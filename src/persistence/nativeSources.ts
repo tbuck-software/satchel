@@ -1,8 +1,5 @@
 import { createPersistedSlot, persistence } from './index';
 
-/** Ids native never delivers again would otherwise pile up. */
-const MAX_SOURCES = 32;
-
 /**
  * Native items (share tokens, notification response ids) the app has stored or
  * the user is done with, until native confirms their removal. After a lost ACK
@@ -15,12 +12,12 @@ const slot = createPersistedSlot<string[]>('satchel.composer.nativeSources.v1', 
     const parsed: unknown = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : undefined;
   },
-  encode: (ids) => JSON.stringify(ids.slice(-MAX_SOURCES)),
+  // No cap: a dropped receipt would open its content a second time.
+  encode: (ids) => JSON.stringify(ids),
 });
 
 export const nativeSourcePersistence = {
   read: () => persistence.read(slot),
-  write: (ids: string[]) => {
-    persistence.write(slot, ids);
-  },
+  /** False when storage refused the write. */
+  write: (ids: string[]) => persistence.write(slot, ids),
 };
