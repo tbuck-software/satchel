@@ -1306,14 +1306,7 @@ async fn import_parsed_message_inner(
     // Another import of the same mail can win after the check above; the
     // files written for this one then belong to no row.
     if !matches!(stored, Ok(true)) {
-        for path in cached_attachments
-            .iter()
-            .filter_map(|attachment| attachment.cached_path.as_deref())
-        {
-            if let Err(error) = tokio::fs::remove_file(path).await {
-                tracing::warn!(%error, "could not remove an unused imported attachment");
-            }
-        }
+        remove_unused_attachments(staged_paths(&cached_attachments)).await;
     }
     stored
 }
@@ -1322,6 +1315,35 @@ async fn import_parsed_message_inner(
 #[cfg(test)]
 tokio::task_local! {
     static IMPORT_STAGED: std::sync::Arc<tokio::sync::Barrier>;
+    // Which staged attachment fails half written, as on a full disk.
+    static FAILING_ATTACHMENT_WRITE: usize;
+}
+
+fn staged_paths(attachments: &[ImportedAttachment]) -> impl Iterator<Item = &Path> {
+    attachments
+        .iter()
+        .filter_map(|attachment| attachment.cached_path.as_deref())
+        .map(Path::new)
+}
+
+async fn remove_unused_attachments(paths: impl Iterator<Item = &Path>) {
+    for path in paths {
+        match tokio::fs::remove_file(path).await {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                tracing::warn!(%error, "could not remove an unused imported attachment");
+            }
+            _ => {}
+        }
+    }
+}
+
+async fn write_staged_attachment(path: &Path, bytes: &[u8], _index: usize) -> std::io::Result<()> {
+    #[cfg(test)]
+    if FAILING_ATTACHMENT_WRITE.try_with(|failing| *failing == _index) == Ok(true) {
+        tokio::fs::write(path, &bytes[..bytes.len() / 2]).await?;
+        return Err(std::io::Error::other("disk full"));
+    }
+    tokio::fs::write(path, bytes).await
 }
 
 pub(crate) fn is_msg_path(path: &str) -> bool {
@@ -1465,9 +1487,11 @@ async fn cache_import_attachments(
             &format!("{message_id}-{id}"),
             &filename,
         );
-        tokio::fs::write(&path, &attachment.bytes)
-            .await
-            .map_err(|err| format!("write imported attachment cache: {err}"))?;
+        if let Err(err) = write_staged_attachment(&path, &attachment.bytes, cached.len()).await {
+            // The failed write may have left part of its file behind.
+            remove_unused_attachments(staged_paths(&cached).chain([path.as_path()])).await;
+            return Err(format!("write imported attachment cache: {err}"));
+        }
         cached.push(ImportedAttachment {
             id,
             filename: Some(filename),
@@ -3221,6 +3245,37 @@ mod tests {
             .expect("import platform data");
 
         assert_eq!(account_secrets(&pool).await, before);
+    }
+
+    #[tokio::test]
+    async fn a_failed_attachment_write_leaves_no_file_behind() {
+        let pool = migrated_pool().await;
+        seed_account_with_children(&pool).await;
+        let folder_id = mail_import::ensure_import_folder(&pool, "account")
+            .await
+            .unwrap();
+        let raw = b"From: sender@example.test\r\nMessage-ID: <two>\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\nContent-Type: text/plain\r\n\r\nBody\r\n--x\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=one.txt\r\n\r\nFirst\r\n--x\r\nContent-Type: text/plain\r\nContent-Disposition: attachment; filename=two.txt\r\n\r\nSecond\r\n--x--\r\n";
+        let cache = tempfile::tempdir().unwrap();
+        let import = import_parsed_message_inner(
+            cache.path(),
+            &pool,
+            "account",
+            "me@example.test",
+            &folder_id,
+            crate::providers::imap::parse_raw_rfc822(raw).unwrap(),
+            raw,
+        );
+
+        let error = FAILING_ATTACHMENT_WRITE
+            .scope(1, import)
+            .await
+            .expect_err("the second write fails");
+
+        assert!(error.contains("disk full"), "{error}");
+        assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0);
+        assert!(!mail_import::message_exists(&pool, "account", "<two>")
+            .await
+            .unwrap());
     }
 
     /// Both imports pass the first duplicate check; only one may store.
