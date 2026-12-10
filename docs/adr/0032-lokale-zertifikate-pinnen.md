@@ -126,7 +126,8 @@ neu.
 **Der Warndialog hält das Abmelden nicht auf.** Er ist ein eigenes
 `NSAlert`-Sheet mit `preventsApplicationTerminationWhenModal = NO`. Beendet
 AppKit das Sheet, drückt es den ersten Knopf; der bleibt deshalb „Weiter
-warten“.
+warten“. Haben inzwischen alle Fenster gespeichert, nimmt Satchel das Sheet
+selbst weg und fragt die Entwürfe ein letztes Mal ab.
 
 **Ein Update startet die App nicht neu,** wenn inzwischen abgemeldet wird. Eine
 laufende Installation wird innerhalb der Frist abgewartet, eine neue beginnt

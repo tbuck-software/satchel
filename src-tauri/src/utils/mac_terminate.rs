@@ -9,6 +9,7 @@ use std::{
 };
 
 use block2::RcBlock;
+use dispatch2::MainThreadBound;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Imp, ProtocolObject, Sel};
 use objc2::{msg_send, sel, MainThreadMarker};
@@ -180,21 +181,20 @@ fn answer() {
 
 /// The quit warning as a sheet a logout gets past; the dialog plugin's cannot be
 /// configured. `answered` gets the button's index, and 0 (the first) when AppKit
-/// ends the sheet to terminate. `false` when there is no window to attach to.
+/// ends the sheet to terminate. Returns how to take it down again (main thread),
+/// or `None` when there is no window to attach to.
 pub(crate) fn quit_sheet(
     window: &WebviewWindow,
     title: &str,
     message: &str,
     buttons: [&str; 3],
     answered: impl Fn(isize) + 'static,
-) -> bool {
+) -> Option<Box<dyn FnOnce() + Send>> {
     let (Some(mtm), Ok(parent)) = (MainThreadMarker::new(), window.ns_window()) else {
-        return false;
+        return None;
     };
     // SAFETY: Tauri's pointer to the live window, used on the main thread.
-    let Some(parent) = (unsafe { parent.cast::<NSWindow>().as_ref() }) else {
-        return false;
-    };
+    let parent = unsafe { Retained::retain(parent.cast::<NSWindow>()) }?;
     let alert = NSAlert::new(mtm);
     alert.setAlertStyle(NSAlertStyle::Warning);
     alert.setMessageText(&NSString::from_str(title));
@@ -208,12 +208,17 @@ pub(crate) fn quit_sheet(
         let _ = &alive;
         answered(response - NSAlertFirstButtonReturn);
     });
-    alert.beginSheetModalForWindow_completionHandler(parent, Some(&handler));
+    alert.beginSheetModalForWindow_completionHandler(&parent, Some(&handler));
+    let sheet = alert.window();
     // Otherwise AppKit may refuse `terminate:` without asking the delegate.
-    alert
-        .window()
-        .setPreventsApplicationTerminationWhenModal(false);
-    true
+    sheet.setPreventsApplicationTerminationWhenModal(false);
+    let shown = MainThreadBound::new((parent, sheet), mtm);
+    Some(Box::new(move || {
+        if let Some(mtm) = MainThreadMarker::new() {
+            let (parent, sheet) = shown.get(mtm);
+            parent.endSheet(sheet);
+        }
+    }))
 }
 
 struct AppSteps(AppHandle);
