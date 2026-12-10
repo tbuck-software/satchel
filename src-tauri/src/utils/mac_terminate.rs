@@ -387,6 +387,12 @@ fn close_dialogs(mtm: MainThreadMarker) {
     }
 }
 
+/// How a sheet that ignores `cancel:` is ended. A print sheet prints on any
+/// answer but `Cancel`, `Abort` included.
+fn stubborn_sheet_response() -> NSModalResponse {
+    NSModalResponseCancel
+}
+
 fn close_sheet(parent: &NSWindow) {
     // Ending one presents the next queued; one that will not end stops this.
     for _ in 0..4 {
@@ -402,10 +408,9 @@ fn close_sheet(parent: &NSWindow) {
                 let _: () = msg_send![&sheet, cancel: None::<&AnyObject>];
             }
         }
-        // Alerts and the print sheet answer `cancel:` and stay. Only `Cancel`
-        // ends a print sheet without printing; `Abort` and `Stop` print.
+        // Alerts and the print sheet answer `cancel:` and stay.
         if parent.attachedSheet().is_some_and(|still| still == sheet) {
-            parent.endSheet_returnCode(&sheet, NSModalResponseCancel);
+            parent.endSheet_returnCode(&sheet, stubborn_sheet_response());
         }
     }
 }
@@ -569,6 +574,14 @@ mod tests {
         set_error(&silent, system_quit::QUIT_REFUSED);
         assert_eq!(error_of(&silent), None);
         assert!(!wants_reply(&silent));
+    }
+
+    #[test]
+    fn a_sheet_that_stays_is_ended_as_cancelled() {
+        let response = stubborn_sheet_response();
+        assert_eq!(response, NSModalResponseCancel);
+        assert_ne!(response, objc2_app_kit::NSModalResponseAbort);
+        assert_ne!(response, objc2_app_kit::NSModalResponseStop);
     }
 
     #[test]
