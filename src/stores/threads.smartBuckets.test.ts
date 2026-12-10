@@ -7,6 +7,7 @@ import {
 } from '@/services/backend';
 import { useThreadsStore } from './threads';
 import { useAccountsStore } from './accounts';
+import { useSettingsStore } from './settings';
 
 vi.mock('@/services/backend', () => ({
   backendCommandsAvailable: vi.fn(() => true),
@@ -196,5 +197,42 @@ describe('smart inbox bucket rows', () => {
     expect(threads.smartListEntries.filter((entry) => entry.kind === 'priority-card')).toEqual([]);
     const folderRow = threads.smartListEntries.find((entry) => entry.kind === 'folder-row');
     expect(folderRow?.folders.map((folder) => folder.key)).toContain('priority');
+  });
+  /**
+   * Done on the last plain row of a day used to open the next thread by date,
+   * which may sit folded inside a bucket: the reader showed mail the list did
+   * not draw.
+   */
+  it('moves past a done row to the next drawn row, not into a folded bucket', async () => {
+    useSettingsStore().inboxGroupingMode = 'smart';
+    const threads = useThreadsStore();
+    const plain = (id: string, date: string, name: string) => ({
+      ...machineRow(), id, last_message_date: date,
+      participants: JSON.stringify([{ name, email: `${id}@people.test` }]),
+      sender_known: true,
+    });
+    listThreads.mockResolvedValue({
+      threads: [
+        plain('first', '2026-08-16T12:00:00Z', 'Anna'),
+        { ...machineRow(), id: 'incident', last_message_date: '2026-08-16T11:00:00Z', smart_bucket: 'notifications' },
+        plain('second', '2026-08-16T10:00:00Z', 'Ben'),
+      ],
+      next_cursor: null,
+      has_more: false,
+    } as never);
+    listSummary.mockResolvedValue({ total_count: 3, buckets: [{
+      key: 'notifications', count: 1, unread_count: 1, preview_items: [],
+    }] } as never);
+    await threads.load();
+    expect(threads.listedThreadOrder).toEqual(['first', 'second']);
+
+    threads.selectThread('first');
+    threads.focusNeighborThread('first');
+    expect(threads.activeThreadId).toBe('second');
+
+    threads.prevThread();
+    expect(threads.activeThreadId).toBe('first');
+    threads.nextThread();
+    expect(threads.activeThreadId).toBe('second');
   });
 });

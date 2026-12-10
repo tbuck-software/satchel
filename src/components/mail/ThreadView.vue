@@ -677,7 +677,7 @@ onBeforeUnmount(() => {
 
 /** The neighbour one further in the direction the selection last moved. */
 function neighbourInTravel(previousId: string | undefined, nextId: string): string | undefined {
-  const order = threadsStore.scopedVisibleThreads.map((item) => item.id);
+  const order = threadsStore.listedThreadOrder;
   const index = order.indexOf(nextId);
   if (index < 0) return undefined;
   const previousIndex = previousId ? order.indexOf(previousId) : -1;

@@ -60,6 +60,7 @@ vi.mock('@/stores/threads', () => ({
     threads: [harness.thread],
     find: (id: string) => (id === harness.thread.id ? harness.thread : undefined),
     scopedVisibleThreads: [],
+    listedThreadOrder: [],
     focusNeighborThread: vi.fn(),
     setThreadsRead: vi.fn(),
   }),

@@ -214,6 +214,12 @@ function setup(options: {
     activeContact: null,
     smartListEntries: [],
     listEntries: [{ kind: 'thread', thread: first }],
+    // The classic layout this harness runs: the store hands it the plain entries.
+    get listedEntries() { return this.listEntries; },
+    get listedThreadOrder() {
+      return (this.listEntries as Array<{ kind: string; thread?: ThreadSummary }>)
+        .flatMap((entry) => (entry.kind === 'thread' && entry.thread ? [entry.thread.id] : []));
+    },
     smartInboxTotalCount: 0,
     visibleThreads: [first],
     threads: [first],

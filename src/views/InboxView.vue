@@ -119,10 +119,10 @@ watch(
     topicsStore.closeTopicDetail();
   },
 );
-const activeId = computed(() => threads.activeThreadId || threads.scopedVisibleThreads[0]?.id);
+const activeId = computed(() => threads.activeThreadId || threads.listedThreadOrder[0]);
 
 const activeThreadPosition = computed(() => {
-  const index = threads.scopedVisibleThreads.findIndex((thread) => thread.id === activeId.value);
+  const index = activeId.value ? threads.listedThreadOrder.indexOf(activeId.value) : -1;
   return index < 0 ? 0 : index + 1;
 });
 
@@ -136,11 +136,11 @@ function stepThread(delta: number) {
     threads.selectThread(target);
     return;
   }
-  const list = threads.scopedVisibleThreads;
-  const index = list.findIndex((thread) => thread.id === activeId.value);
+  const list = threads.listedThreadOrder;
+  const index = activeId.value ? list.indexOf(activeId.value) : -1;
   const target = list[index + delta];
   if (index < 0 || !target) return;
-  threads.selectThread(target.id);
+  threads.selectThread(target);
 }
 const activeGroup = computed(() => threads.activeSimilarGroup);
 const activeBucket = computed(() => threads.activeSmartBucket);
@@ -157,12 +157,9 @@ const smartInboxActive = computed(() =>
   })
     && (settings.inboxGroupingMode === 'smart' || Boolean(activeBucket.value)),
 );
-const listItems = computed(() => {
-  if (!smartInboxActive.value) return threads.listEntries;
-  // The phone folds Priority to two rows; keyboard targets read this list,
-  // so they follow the same rows the list renders.
-  return ui.isMobile ? layoutPhoneInbox(threads.smartListEntries) : threads.smartListEntries;
-});
+// The phone folds Priority to two rows; keyboard targets read this list,
+// so they follow the same rows the list renders.
+const listItems = computed(() => (ui.isMobile ? layoutPhoneInbox(threads.listedEntries) : threads.listedEntries));
 const feedsViewActive = computed(() => threads.mailboxFilter.kind === 'section' && threads.mailboxFilter.value === 'feeds');
 // The topics folder lives inside the smart folder section when there is one;
 // otherwise (classic list, empty smart inbox) it keeps its spot above the list.
@@ -486,7 +483,7 @@ const detailPosition = computed(() =>
   searchActive.value ? listSearch.resultThreadIds.indexOf(searchOpenThreadId.value) + 1 : activeThreadPosition.value,
 );
 const detailTotal = computed(() =>
-  searchActive.value ? listSearch.resultThreadIds.length : threads.scopedVisibleThreads.length,
+  searchActive.value ? listSearch.resultThreadIds.length : threads.listedThreadOrder.length,
 );
 
 // Esc gives the list back as it was: the mailbox list stays mounted under

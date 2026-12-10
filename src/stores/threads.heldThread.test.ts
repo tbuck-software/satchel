@@ -3,6 +3,7 @@ import { nextTick } from 'vue';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Thread } from '@/types/mail';
 import type { WorkflowState } from '@/types/workflow';
+import { useSettingsStore } from './settings';
 import { useThreadsStore } from './threads';
 
 function thread(index: number, workflowState: WorkflowState = 'inbox'): Thread {
@@ -40,7 +41,11 @@ function open(store: ReturnType<typeof useThreadsStore>, id: string) {
 const visibleIds = (store: ReturnType<typeof useThreadsStore>) => store.visibleThreads.map((row) => row.id);
 
 describe('the open thread under a change made elsewhere', () => {
-  beforeEach(() => setActivePinia(createPinia()));
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    // Unknown senders would sit folded in the smart Inbox's review stack.
+    useSettingsStore().inboxGroupingMode = 'classic';
+  });
 
   it('stays open and listed when it leaves the Inbox behind the reader', async () => {
     const store = useThreadsStore();
