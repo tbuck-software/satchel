@@ -3,14 +3,22 @@ import { defineComponent, h, nextTick, ref } from 'vue';
 import { EditorContent, type Editor } from '@tiptap/vue-3';
 import { createPinia } from 'pinia';
 import { flushPromises, mount } from '@vue/test-utils';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import RichTextEditor from './RichTextEditor.vue';
-import { insertMailTable, mailTableHtml } from '@/utils/composerTable';
+import { insertMailTable } from '@/utils/composerTable';
+import { composerMailHtml } from '@/utils/composerMailHtml';
 
 const clipboard = vi.hoisted(() => ({ text: null as string | null }));
 vi.mock('@/services/clipboard', () => ({
   readClipboardText: () => Promise.resolve(clipboard.text),
 }));
+
+// jsdom has no range geometry; the bubble menu measures the selection on every change.
+Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+Range.prototype.getBoundingClientRect = () => new DOMRect();
+
+/** The emitted HTML without the inline styles every paragraph carries. */
+const bare = (html: string | null) => (html ?? '').replace(/ style="[^"]*"/g, '');
 
 /** Binds the editor the way ComposeView does: the emitted HTML comes straight back. */
 function render(initialHtml: string) {
@@ -76,8 +84,7 @@ describe('RichTextEditor tables', () => {
     const header = table.querySelector('th')!;
     expect(header.getAttribute('style')).toMatch(/border:\s*1px solid/);
     expect(header.getAttribute('style')).toMatch(/padding:\s*6px 10px/);
-    // The flattening happens on the way out of the component, not in the schema.
-    expect(header.querySelector('p')?.getAttribute('style')).toBe('margin:0');
+    expect(header.querySelector('p')?.style.margin).toBe('0px');
     expect(text.value).toContain('| Item |');
     wrapper.unmount();
   });
@@ -94,13 +101,13 @@ describe('RichTextEditor tables', () => {
 
     // Reopened: the same table arrives through the prop, first as the stored
     // HTML and then once more from the composer restoring the draft.
-    const { wrapper, editor, html } = render(saved.replace(/ style="margin:0"/g, ''));
+    const { wrapper, editor, html } = render(saved.replace(/ style="[^"]*margin[^"]*"/g, ''));
     const shown = editor.state.doc;
     html.value = saved;
     await nextTick();
 
     expect(editor.state.doc).toBe(shown);
-    expect(mailTableHtml(editor.getHTML())).toBe(saved);
+    expect(composerMailHtml(editor.getHTML())).toBe(saved);
     wrapper.unmount();
   });
 });
@@ -118,7 +125,7 @@ describe('RichTextEditor paste without formatting', () => {
     await flushPromises();
 
     expect(event.defaultPrevented).toBe(true);
-    expect(html.value).toBe('<p>IntroTenant-ID</p><p>Client-ID</p>');
+    expect(bare(html.value)).toBe('<p>IntroTenant-ID</p><p>Client-ID</p>');
     wrapper.unmount();
     vi.unstubAllGlobals();
   });
@@ -136,5 +143,76 @@ describe('RichTextEditor link shortcut', () => {
     expect(event.defaultPrevented).toBe(true);
     await vi.waitFor(() => expect(document.querySelector('.link-panel') ?? wrapper.element.querySelector('.link-panel')).not.toBeNull());
     wrapper.unmount();
+  });
+});
+
+describe('RichTextEditor quote toggle', () => {
+  it('lifts a selected quote back into plain paragraphs and wraps it again', async () => {
+    const { wrapper, editor, html } = render('<blockquote><p>Hi,</p><p>quoted line</p></blockquote>');
+    const selectText = () => editor.commands.setTextSelection({ from: 3, to: editor.state.doc.content.size - 3 });
+    selectText();
+    await nextTick();
+
+    const button = () => wrapper.findAll('.selection-toolbar button').find((b) => b.attributes('title') === 'Quote');
+    expect(button()?.classes()).toContain('icon-button--active');
+    await button()!.trigger('click');
+    await nextTick();
+    expect(html.value).not.toContain('<blockquote>');
+    expect(bare(html.value)).toMatch(/^<p>Hi,<\/p><p>quoted line<\/p>/);
+
+    selectText();
+    await button()!.trigger('click');
+    await nextTick();
+    expect(bare(html.value)).toMatch(/^<blockquote><p>Hi,<\/p><p>quoted line<\/p><\/blockquote>/);
+    wrapper.unmount();
+  });
+});
+
+describe('RichTextEditor lines and blank lines', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** Pastes into an empty composer and returns what it emits. */
+  async function paste(apply: (editor: Editor) => void) {
+    // jsdom has no ClipboardEvent; ProseMirror builds one for the synthetic paste.
+    vi.stubGlobal('ClipboardEvent', class extends Event {});
+    const { wrapper, editor, html } = render('<p></p>');
+    editor.commands.focus('start');
+    apply(editor);
+    await nextTick();
+    wrapper.unmount();
+    return bare(html.value);
+  }
+
+  it('sends lines without paragraph margins and gives a blank line its height', async () => {
+    const { wrapper, editor, html } = render('<p>Hi,</p><p></p><p>Text</p>');
+    editor.commands.focus('end');
+    editor.commands.insertContent('!');
+    await nextTick();
+
+    const template = document.createElement('template');
+    template.innerHTML = html.value ?? '';
+    const paragraphs = [...template.content.querySelectorAll('p')];
+    expect(paragraphs.map((p) => p.style.margin)).toEqual(['0px', '0px', '0px']);
+    expect(paragraphs[1]!.innerHTML).toBe('<br>');
+    wrapper.unmount();
+  });
+
+  it('reopens a blank line as an empty paragraph, not as a hard break', () => {
+    const { wrapper, editor } = render('<p style="margin:0">Hi,</p><p style="margin:0"><br></p><div><span><br></span></div><p>Text</p>');
+    const lines = editor.getJSON().content!.map((node) => node.content?.map((child) => child.type) ?? []);
+    expect(lines).toEqual([['text'], [], [], ['text']]);
+    wrapper.unmount();
+  });
+
+  it('keeps the blank lines of pasted plain text', async () => {
+    expect(await paste((editor) => editor.view.pasteText('Hi,\n\nText\r\n\r\n\r\nEnd'))).toBe(
+      '<p>Hi,</p><p><br></p><p>Text</p><p><br></p><p><br></p><p>End</p>',
+    );
+  });
+
+  it('keeps the blank lines of text copied from Gmail and Apple Mail', async () => {
+    const expected = '<p>Hi,</p><p><br></p><p>Text</p>';
+    expect(await paste((editor) => editor.view.pasteHTML('<div dir="ltr">Hi,<div><br></div><div>Text</div></div>'))).toBe(expected);
+    expect(await paste((editor) => editor.view.pasteHTML('<div>Hi,</div><div><span style="font-size:13px"><br></span></div><div>Text</div>'))).toBe(expected);
   });
 });

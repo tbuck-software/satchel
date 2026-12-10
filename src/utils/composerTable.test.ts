@@ -7,10 +7,11 @@ import {
   insertMailTable,
   displayWidth,
   keymapNames,
-  mailTableHtml,
   tableAtSelection,
   tableShortcuts,
 } from './composerTable';
+import { composerMailHtml } from './composerMailHtml';
+import { ComposerParagraph } from './composerParagraph';
 
 const editors: Editor[] = [];
 
@@ -22,15 +23,15 @@ const chord = (key: string, keyCode: number) => ({ key, keyCode, altKey: true, s
 function makeEditor(content: string, onToolbarRequest: (() => void) | null = null, apple = false) {
   const editor = new Editor({
     content,
-    extensions: [StarterKit.configure({ link: false }), ...composerTableExtensions({ onToolbarRequest, apple })],
+    extensions: [StarterKit.configure({ link: false, paragraph: false }), ComposerParagraph, ...composerTableExtensions({ onToolbarRequest, apple })],
   });
   editors.push(editor);
   return editor;
 }
 
-/** What the composer emits: the editor HTML with cell paragraphs flattened. */
+/** What the composer emits. */
 function mailHtml(editor: Editor) {
-  return mailTableHtml(editor.getHTML());
+  return composerMailHtml(editor.getHTML());
 }
 
 function parse(html: string) {
@@ -224,7 +225,7 @@ describe('the HTML that leaves Satchel', () => {
       expect(style).toMatch(/padding:\s*6px 10px/);
       expect(cell.hasAttribute('class')).toBe(false);
       expect(cell.hasAttribute('colspan')).toBe(false);
-      expect(cell.querySelector('p')?.getAttribute('style')).toBe('margin:0');
+      expect(cell.querySelector('p')?.style.margin).toBe('0px');
     }
   });
 
@@ -265,11 +266,6 @@ describe('the HTML that leaves Satchel', () => {
     const reopened = makeEditor(saved);
     expect(mailHtml(reopened)).toBe(saved);
     expect(reopened.getText()).toBe(editor.getText());
-  });
-
-  it('leaves HTML without a table untouched', () => {
-    const html = '<p style="color:red">Hi</p>';
-    expect(mailTableHtml(html)).toBe(html);
   });
 });
 

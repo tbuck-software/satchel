@@ -193,24 +193,6 @@ export function tablePlainText(table: TableTreeNode): string {
 }
 
 /**
- * Paragraphs keep their browser margins in a recipient's client, which turns
- * every cell into a padded box. `renderHTML` cannot see a paragraph's parent,
- * so the cell paragraphs are flattened here, on the serialised HTML.
- */
-export function mailTableHtml(html: string): string {
-  if (!html.includes('<table')) return html;
-  const template = document.createElement('template');
-  template.innerHTML = html;
-  const paragraphs = template.content.querySelectorAll('td > p, th > p');
-  if (paragraphs.length === 0) return html;
-  for (const paragraph of paragraphs) {
-    const style = paragraph.getAttribute('style');
-    paragraph.setAttribute('style', style ? `margin:0;${style}` : 'margin:0');
-  }
-  return template.innerHTML;
-}
-
-/**
  * What the helpers below use of an editor. The Vue editor and the core one an
  * extension sees are different classes; both have these.
  */

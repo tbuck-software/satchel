@@ -1293,6 +1293,7 @@
     },
     "editor": {
       "blockStyle": "Text style",
+      "blockquote": "Quote",
       "bold": "Bold (⌘B)",
       "bulletList": "Bulleted list",
       "colors": {

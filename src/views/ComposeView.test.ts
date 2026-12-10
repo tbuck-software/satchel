@@ -1339,7 +1339,7 @@ it('retains HTML composition for an untouched new-message prefill', async () => 
   const wrapper = render(undefined, true, { initialBody: 'Prefilled new message', initialBodyHtml: null });
   await flushPromises();
   const draft = harness.draftSetup.mock.calls[0]![0].buildInput()!;
-  expect(draft.bodyHtml).toBe('<p>Prefilled new message</p>');
+  expect(draft.bodyHtml).toBe('<p style="margin:0">Prefilled new message</p>');
   await send(wrapper);
   expect(harness.sendMessage.mock.calls[0]![0].bodyHtml).toBe(draft.bodyHtml);
   wrapper.unmount();

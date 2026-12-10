@@ -46,7 +46,7 @@ describe('composer body sections', () => {
 
   it('restores structural history from plain text and keeps normal blockquotes in the writing', () => {
     const sections = useComposerBody(ref(`My answer\n\n${reply}\n> Older mail`), ref(null));
-    expect(sections.writingHtml.value).toBe('<p>My answer</p>');
+    expect(sections.writingHtml.value).toBe('<p style="margin:0">My answer</p>');
     expect(sections.historyHtml.value).toContain('<blockquote>');
     const normalQuote = '<p>My answer</p><blockquote><p>A quotation I wrote</p></blockquote>';
     expect(splitComposerHtmlHistory(normalQuote)).toEqual({ writing: normalQuote, history: '' });
