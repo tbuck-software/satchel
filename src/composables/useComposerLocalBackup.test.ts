@@ -302,3 +302,23 @@ it('stages a file as soon as it is added, while typing goes on', async () => {
     expect(orphan().attachments).toMatchObject([{ filename: 'report.pdf' }]);
   } finally { wrapper.unmount(); }
 });
+
+it('keeps the files an earlier copy names when a later write fails', async () => {
+  const first = editor();
+  first.attachments.value = [file('report.pdf', 'UmVwb3J0')];
+  await settle();
+  const full = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw new DOMException('full', 'QuotaExceededError');
+  });
+  first.content.value.body = 'More text';
+  await settle();
+  full.mockRestore();
+  first.wrapper.unmount();
+  await vi.advanceTimersByTimeAsync(0);
+
+  const next = editor();
+  try {
+    await expect(next.backup.readAttachments(orphan()))
+      .resolves.toEqual({ restored: [file('report.pdf', 'UmVwb3J0')], missing: [] });
+  } finally { next.wrapper.unmount(); }
+});

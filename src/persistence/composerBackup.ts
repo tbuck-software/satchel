@@ -201,13 +201,14 @@ function readAll(): ComposerBackup[] {
   return readStored().filter(isRecent);
 }
 
-function removeStored(key: string): void {
-  persistence.remove(slotFor(key));
+/** Whether the copy is gone from storage. */
+function removeStored(key: string): boolean {
+  const removed = persistence.remove(slotFor(key));
   const legacy = persistence.read(legacySlot);
   const remaining = legacy.filter((backup) => backup.key !== key);
-  if (remaining.length === legacy.length) return;
-  if (remaining.length === 0) persistence.remove(legacySlot);
-  else persistence.write(legacySlot, remaining);
+  if (remaining.length === legacy.length) return removed;
+  if (remaining.length === 0) return persistence.remove(legacySlot) && removed;
+  return persistence.write(legacySlot, remaining) && removed;
 }
 
 function isAlive(backup: ComposerBackup, now: number): boolean {
@@ -243,8 +244,8 @@ export const composerBackupPersistence = {
     if (entry) persistence.write(slotFor(key), { ...entry, aliveAt: now });
   },
 
-  remove(key: string): void {
-    removeStored(key);
+  remove(key: string): boolean {
+    return removeStored(key);
   },
 
   /**

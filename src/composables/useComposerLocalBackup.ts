@@ -51,7 +51,10 @@ function reference(attachment: BackendOutgoingAttachment): BackupAttachment {
 export function useComposerLocalBackup(options: ComposerLocalBackupOptions) {
   const key = `composer-${crypto.randomUUID()}`;
   let heartbeat: ReturnType<typeof setInterval> | null = null;
-  let stored = false;
+  /** This composer has an entry in storage, possibly an older one than the last write. */
+  let hasEntry = false;
+  /** The latest write reached storage. */
+  let written = false;
   /** Whether files may be staged under `key`. */
   let hasFiles = false;
   /** Stage and release calls in order; resolves to whether the last one worked. */
@@ -97,7 +100,7 @@ export function useComposerLocalBackup(options: ComposerLocalBackupOptions) {
       caughtUp();
       return;
     }
-    stored = composerBackupPersistence.write({
+    written = composerBackupPersistence.write({
       key,
       draftId: options.draftId.value,
       savedAt: new Date().toISOString(),
@@ -107,11 +110,11 @@ export function useComposerLocalBackup(options: ComposerLocalBackupOptions) {
       baseRevision: options.baseRevision?.() ?? null,
       conflict: options.conflict?.() ?? false,
     });
+    if (!written) return;
+    hasEntry = true;
     // The copy is stored first, so no sweep sees files nothing names.
-    if (stored) stage(current);
-    if (stored && heartbeat === null) {
-      heartbeat = setInterval(() => composerBackupPersistence.touch(key), BACKUP_HEARTBEAT_MS);
-    }
+    stage(current);
+    heartbeat ??= setInterval(() => composerBackupPersistence.touch(key), BACKUP_HEARTBEAT_MS);
   }
 
   // Serialising the content happens once typing pauses, not per keystroke.
@@ -148,7 +151,7 @@ export function useComposerLocalBackup(options: ComposerLocalBackupOptions) {
     changes.settle();
     const content = options.content();
     writeNow(content);
-    const complete = stored && (content.bodyHtml?.length ?? 0) <= MAX_BACKUP_HTML_CHARS;
+    const complete = written && (content.bodyHtml?.length ?? 0) <= MAX_BACKUP_HTML_CHARS;
     return (await files) && complete;
   }
 
@@ -156,14 +159,19 @@ export function useComposerLocalBackup(options: ComposerLocalBackupOptions) {
   function caughtUp() {
     changes.rebaseline();
     stopHeartbeat();
-    if (stored) composerBackupPersistence.remove(key);
-    stored = false;
+    if (hasEntry && composerBackupPersistence.remove(key)) hasEntry = false;
+    written = false;
   }
 
   /** The composer is done with its content: sent, discarded or closed. */
   function clear() {
     caughtUp();
-    stage(null);
+    releaseUnnamed();
+  }
+
+  /** Files stay for as long as an entry may name them. */
+  function releaseUnnamed() {
+    if (!hasEntry) stage(null);
   }
 
   /** A copy a closed composer left behind, for this draft or, without one, any. */
@@ -205,7 +213,7 @@ export function useComposerLocalBackup(options: ComposerLocalBackupOptions) {
   }
 
   function discardOrphan(backup: ComposerBackup) {
-    composerBackupPersistence.remove(backup.key);
+    if (!composerBackupPersistence.remove(backup.key)) return;
     if (backup.attachments) queue(() => backendReleaseRecoveryAttachments(backup.key));
   }
 
@@ -217,7 +225,7 @@ export function useComposerLocalBackup(options: ComposerLocalBackupOptions) {
     flush();
     // A copy that outlives the composer becomes an orphan the next one offers.
     stopHeartbeat();
-    if (!stored) stage(null);
+    releaseUnnamed();
   });
 
   return { flush, keep, caughtUp, clear, findOrphan, sameAttachments, readAttachments, discardOrphan };
