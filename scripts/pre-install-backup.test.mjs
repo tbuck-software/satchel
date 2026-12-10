@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { backupProfile, PROFILE_KEY_MARKER } from './pre-install-backup.mjs';
+import { backupProfile, INDEX_STATEMENTS, PROFILE_KEY_MARKER } from './pre-install-backup.mjs';
 
 let profile = '';
 
@@ -81,5 +81,62 @@ describe('installer backup', () => {
       expect(script).not.toMatch(/find-generic-password|add-generic-password|delete-generic-password|profile-master-key/);
       if (name !== 'import-daily-data.mjs') expect(script).toContain('backupProfile(');
     }
+  });
+});
+
+describe('installer backup search index check', () => {
+  const migrations = new URL('../crates/satchel-core/src/db/migrations/', import.meta.url);
+
+  /** A current profile with one indexed message, its Cc backfill done. */
+  function currentProfile() {
+    const database = join(profile, 'satchel.db');
+    rmSync(database);
+    sqlite(database, readdirSync(migrations).filter((name) => name.endsWith('.sql')).sort()
+      .map((name) => readFileSync(new URL(name, migrations), 'utf8')).join('\n;\n'));
+    sqlite(database, `
+      DELETE FROM app_settings WHERE key = 'data_repair.cc_index';
+      INSERT INTO accounts (id, display_name, email, provider, config, credentials_ref, created_at, updated_at)
+        VALUES ('a', 'A', 'a@example.test', 'imap', '', '', '', '');
+      INSERT INTO folders (id, account_id, name, full_path, folder_type, created_at, updated_at)
+        VALUES ('f', 'a', 'INBOX', 'INBOX', 'inbox', '', '');
+      INSERT INTO messages (id, account_id, folder_id, from_address, to_addresses, cc_addresses, subject, date, created_at, updated_at)
+        VALUES ('m', 'a', 'f', 'x@example.test', '[]', '["ann@example.test"]', 'Hello', '2026-01-01', '', '');`);
+    return database;
+  }
+
+  it('accepts a healthy profile', () => {
+    currentProfile();
+    expect(backupProfile(profile, at(1))?.path).toBeTruthy();
+  });
+
+  it.each([
+    ['text', "INSERT INTO messages_fts(messages_fts) VALUES('delete-all');"],
+    ['projection', 'DELETE FROM message_search_projection;'],
+    ['Cc rows', "INSERT INTO message_cc_fts(message_cc_fts) VALUES('delete-all');"],
+    ['Cc terms', 'DELETE FROM message_cc_fts; INSERT INTO message_cc_fts (rowid, cc_addresses) SELECT rowid, \'other\' FROM messages;'],
+  ])('publishes nothing, prunes nothing and asks for a repair when the %s index is damaged', (_name, damage) => {
+    const database = currentProfile();
+    for (let second = 1; second <= 3; second += 1) backupProfile(profile, at(second));
+    const before = published();
+    sqlite(database, damage);
+
+    expect(() => backupProfile(profile, at(4))).toThrow('search index is damaged');
+
+    expect(published()).toEqual(before);
+    expect(sqlite(database, "SELECT COUNT(*) FROM app_settings WHERE key = 'maintenance.fts_check_pending';")).toBe('1');
+  });
+
+  it('leaves a Cc index alone that Restore has yet to fill', () => {
+    const database = currentProfile();
+    sqlite(database, `INSERT INTO message_cc_fts(message_cc_fts) VALUES('delete-all');
+      INSERT INTO app_settings (key, value, updated_at) VALUES ('data_repair.cc_index', '', '');`);
+    expect(backupProfile(profile)?.path).toBeTruthy();
+  });
+
+  it('judges the index with the statements Restore uses', () => {
+    /** @param {string} text */
+    const normal = (text) => text.replace(/\s+/g, ' ');
+    const rust = normal(readFileSync(new URL('../crates/satchel-core/src/db/search_index.rs', import.meta.url), 'utf8'));
+    for (const statement of INDEX_STATEMENTS) expect(rust).toContain(normal(statement));
   });
 });

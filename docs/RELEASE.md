@@ -52,9 +52,11 @@ Confidential Web application client secrets must never be shipped. Generic
 ### Installer backups
 
 Before replacing the app, the installers take a `.backup` snapshot with
-`sqlite3`, check it (`integrity_check`) and publish it in one rename as
-`backups/pre-install-<time>-<suffix>`, keeping the newest three. They never read,
-write or delete a keychain entry.
+`sqlite3`, check it as Restore would (`integrity_check` and the search index) and
+publish it in one rename as `backups/pre-install-<time>-<suffix>`, keeping the
+newest three. They never read, write or delete a keychain entry. A damaged index
+stops the install before anything is published or pruned: the installer asks
+Satchel to repair it, so open the app for a minute and rerun.
 
 The folder holds no key, only `sealed-with-profile-key`. That is enough for its
 one purpose, going back after an update: it is restored on the same Mac into the
