@@ -21,6 +21,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             true,
             Some("CmdOrCtrl+Q"),
         )?)?;
+        crate::utils::mac_terminate::quit_under_panels(app, &menu, true);
     }
     Ok(menu)
 }

@@ -7,7 +7,8 @@
 use std::{
     cell::RefCell,
     collections::BTreeSet,
-    sync::{Mutex, OnceLock},
+    ffi::c_void,
+    sync::{Mutex, Once, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -18,12 +19,15 @@ use objc2::runtime::{AnyObject, Bool, Imp, NSObject, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, sel, ClassType, Encoding, MainThreadMarker, RefEncode};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSModalResponse, NSModalResponseCancel, NSWindow,
+    NSApplicationTerminateReply, NSMenu, NSModalResponse, NSModalResponseCancel, NSWindow,
 };
 use objc2_foundation::{
     NSAppleEventDescriptor, NSAppleEventManager, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer,
 };
-use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+use tauri::{
+    menu::{ContextMenu, Menu},
+    AppHandle, Emitter, Manager, WebviewWindow,
+};
 use tokio::sync::oneshot;
 
 use crate::commands::{
@@ -86,7 +90,6 @@ pub fn init(app: AppHandle) {
         return;
     }
     handle_quit_events();
-    work_under_panels(&NSApplication::sharedApplication(mtm));
     let Some(delegate) = NSApplication::sharedApplication(mtm).delegate() else {
         tracing::error!("no application delegate; Dock Quit and logout save no drafts");
         debug_assert!(false, "no application delegate for the quit hook");
@@ -196,36 +199,73 @@ pub(crate) fn quit_interactively(app: &AppHandle) {
     after(Duration::ZERO, move || app.exit(0));
 }
 
-/// Muda's menu items are their own targets, and AppKit ignores a target under
-/// an app-modal panel unless it says it works there. The webview's file picker
-/// is such a panel. Covers every muda item, the tray's Quit included.
-fn work_under_panels(application: &NSApplication) {
-    let quit = application
-        .mainMenu()
-        .and_then(|menu| menu.itemAtIndex(0))
-        .and_then(|item| item.submenu())
-        .and_then(|menu| menu.itemAtIndex(menu.numberOfItems() - 1));
-    let Some(quit) = quit else {
-        tracing::error!("no Quit menu item; Cmd-Q does nothing under a file picker");
+/// The identifier of Satchel's two Quit items, in the app menu and the tray.
+const QUIT_ITEM: &str = "satchel.quit";
+
+/// Whether AppKit may run a menu item under an app-modal panel.
+fn works_under_panels(identifier: Option<&str>) -> bool {
+    identifier == Some(QUIT_ITEM)
+}
+
+/// AppKit ignores a menu target under an app-modal panel, such as the webview's
+/// file picker, unless it says it works there. Muda's items are their own
+/// targets and share one class, so each item is asked.
+extern "C-unwind" fn works_when_modal(item: &AnyObject, _selector: Sel) -> Bool {
+    // SAFETY: only added to muda's `NSMenuItem` subclass.
+    let identifier: Option<Retained<NSString>> = unsafe { msg_send![item, identifier] };
+    Bool::new(works_under_panels(
+        identifier
+            .map(|identifier| identifier.to_string())
+            .as_deref(),
+    ))
+}
+
+/// Lets the Quit item that ends `menu` work under panels. `menu` is the tray
+/// menu, or with `menu_bar` the menu bar, whose first submenu ends in Quit.
+/// Needed for every menu built, as its items are new.
+pub(crate) fn quit_under_panels(app: &AppHandle, menu: &Menu<tauri::Wry>, menu_bar: bool) {
+    let menu = menu.clone();
+    if let Err(error) = app.run_on_main_thread(move || mark_quit_item(&menu, menu_bar)) {
+        tracing::error!(%error, "Quit does nothing under a file picker");
+    }
+}
+
+fn mark_quit_item(menu: &Menu<tauri::Wry>, menu_bar: bool) {
+    fn native(menu: &impl ContextMenu) -> *mut c_void {
+        menu.inner_context().ns_menu()
+    }
+    // SAFETY: muda's live `NSMenu`, used on the main thread.
+    let root = unsafe { native(menu).cast::<NSMenu>().as_ref() };
+    let submenu = root
+        .filter(|_| menu_bar)
+        .and_then(|root| root.itemArray().firstObject())
+        .and_then(|item| item.submenu());
+    let holder = if menu_bar { submenu.as_deref() } else { root };
+    let Some(quit) = holder.and_then(|menu| menu.itemArray().lastObject()) else {
+        tracing::error!("no Quit menu item; it does nothing under a file picker");
         return;
     };
+    // SAFETY: `NSMenuItem` takes a string identifier.
+    unsafe {
+        let _: () = msg_send![&quit, setIdentifier: &*NSString::from_str(QUIT_ITEM)];
+    }
 
-    extern "C-unwind" fn works_when_modal(_item: &AnyObject, _selector: Sel) -> Bool {
-        Bool::YES
-    }
-    type WorksWhenModal = extern "C-unwind" fn(&AnyObject, Sel) -> Bool;
-    // SAFETY: `B@:` = BOOL return, object self, selector.
-    let added = unsafe {
-        objc2::ffi::class_addMethod(
-            quit.class() as *const _ as *mut _,
-            sel!(worksWhenModal),
-            std::mem::transmute::<WorksWhenModal, Imp>(works_when_modal),
-            c"B@:".as_ptr(),
-        )
-    };
-    if !added.as_bool() {
-        tracing::error!("menu items already decide about modal panels");
-    }
+    static ADDED: Once = Once::new();
+    ADDED.call_once(|| {
+        type WorksWhenModal = extern "C-unwind" fn(&AnyObject, Sel) -> Bool;
+        // SAFETY: `B@:` = BOOL return, object self, selector.
+        let added = unsafe {
+            objc2::ffi::class_addMethod(
+                quit.class() as *const _ as *mut _,
+                sel!(worksWhenModal),
+                std::mem::transmute::<WorksWhenModal, Imp>(works_when_modal),
+                c"B@:".as_ptr(),
+            )
+        };
+        if !added.as_bool() {
+            tracing::error!("menu items already decide about modal panels");
+        }
+    });
 }
 
 /// Answer the held quit events: success when Satchel leaves, "user canceled"
@@ -529,5 +569,13 @@ mod tests {
         set_error(&silent, system_quit::QUIT_REFUSED);
         assert_eq!(error_of(&silent), None);
         assert!(!wants_reply(&silent));
+    }
+
+    #[test]
+    fn only_quit_works_under_a_panel() {
+        assert!(works_under_panels(Some(QUIT_ITEM)));
+        assert!(!works_under_panels(None));
+        assert!(!works_under_panels(Some("")));
+        assert!(!works_under_panels(Some("show")));
     }
 }
