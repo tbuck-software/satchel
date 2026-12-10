@@ -12,8 +12,9 @@
 //! write statement, and those that pass one on to such a function. Calls are
 //! matched by name. A transaction wrapped in a type of its own is not followed.
 //!
-//! `.begin()` on a connection or transaction is a savepoint inside whatever its
-//! caller opened; its writes count for that outer transaction.
+//! `.begin()` on a transaction is a savepoint; its writes count for the outer
+//! one. A `&mut SqliteConnection` parameter proves no transaction, so a savepoint
+//! on it has to be listed in `IN_CALLER_TRANSACTION`.
 
 mod common;
 
@@ -37,8 +38,15 @@ const WRITE_MARKERS: &[&str] = &[
 ];
 
 /// Deferred transactions that write only to the `temp` database, which needs no
-/// write lock on the main one. This one runs on a read-only database.
-const TEMP_ONLY: &[(&str, &str)] = &[("db/search_index.rs", "backup_search_index_intact")];
+/// write lock on the main one. One of them runs on a read-only database.
+const TEMP_ONLY: &[(&str, &str)] = &[
+    ("db/search_index.rs", "backup_search_index_intact"),
+    ("db/search_index.rs", "cc_matches"),
+];
+
+/// Savepoints on a bare connection whose callers hold `BEGIN IMMEDIATE`: this
+/// one is a data repair block, run only by `data_repairs::run`.
+const IN_CALLER_TRANSACTION: &[(&str, &str)] = &[("db/sent_copies.rs", "sent_local_copies_block")];
 
 fn app_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -226,8 +234,8 @@ fn binding(code: &Code, span: &FnSpan, at: usize) -> String {
         .to_string()
 }
 
-/// Whether `name` already is a connection or transaction at `at`: a parameter
-/// of that type, or bound by an earlier `begin…` call.
+/// Whether `name` already is a transaction at `at`: a parameter of that type,
+/// or bound by an earlier `begin…` call.
 fn is_open_handle(code: &Code, span: &FnSpan, at: usize, name: &str) -> bool {
     let signature: String = code.blank[span.start..span.body_start].iter().collect();
     let parameter = signature.split(['(', ',']).any(|part| {
@@ -235,7 +243,7 @@ fn is_open_handle(code: &Code, span: &FnSpan, at: usize, name: &str) -> bool {
         let part = part.strip_prefix("mut ").unwrap_or(part);
         part.strip_prefix(name)
             .is_some_and(|rest| rest.trim_start().starts_with(':'))
-            && (part.contains("SqliteConnection") || part.contains("Transaction"))
+            && part.contains("Transaction")
     });
     let before: String = code.blank[span.body_start..at].iter().collect();
     let local = before.split("let ").skip(1).any(|statement| {
@@ -324,6 +332,7 @@ fn read_then_write_transactions_use_begin_immediate() {
         for function in deferred_writers(&Code::new(source), &writers) {
             match TEMP_ONLY
                 .iter()
+                .chain(IN_CALLER_TRANSACTION)
                 .find(|(suffix, name)| file.ends_with(suffix) && *name == function)
             {
                 Some(entry) => {
@@ -341,8 +350,8 @@ fn read_then_write_transactions_use_begin_immediate() {
     );
     assert_eq!(
         exempted.len(),
-        TEMP_ONLY.len(),
-        "an entry in TEMP_ONLY no longer matches: drop it"
+        TEMP_ONLY.len() + IN_CALLER_TRANSACTION.len(),
+        "an exemption no longer matches: drop it"
     );
 }
 
@@ -373,7 +382,8 @@ async fn through_a_savepoint(pool: &SqlitePool) {
     insert(&mut second).await;
     tx.commit().await;
 }
-async fn savepoint_of_a_caller(connection: &mut SqliteConnection) { let mut inner = connection.begin().await; insert(&mut inner).await; }
+async fn on_a_bare_connection(connection: &mut SqliteConnection) { let mut inner = connection.begin().await; insert(&mut inner).await; }
+async fn in_a_passed_transaction(outer: &mut Transaction<'_, Sqlite>) { let mut inner = outer.begin().await; insert(&mut inner).await; }
 async fn savepoint_of_a_write(pool: &SqlitePool) {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await;
     let mut inner = tx.begin().await;
@@ -407,6 +417,7 @@ async fn own_connection(pool: &SqlitePool) {
             "direct",
             "transitive",
             "through_a_savepoint",
+            "on_a_bare_connection",
             "own_connection"
         ]
     );
