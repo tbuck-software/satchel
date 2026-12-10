@@ -24,7 +24,7 @@ import type { AnchorBox } from '@/utils/popoverPlacement';
 import { defineAsyncSurface } from '@/composables/useFocusReturn';
 import { scopeToAccount } from '@/router/mailViews';
 
-const SidebarAccountMenu = defineAsyncSurface(() => import('./SidebarAccountMenu.vue'), { request: 'anchor' });
+const SidebarAccountMenu = defineAsyncSurface(() => import('./SidebarAccountMenu.vue'), { request: 'anchor', transient: true });
 
 const { t } = useI18n();
 const accounts = useAccountsStore();

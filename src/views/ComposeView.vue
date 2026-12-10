@@ -84,7 +84,7 @@ import { composerDraftInput, composerDraftSnapshot, composerRecoveryContent, has
 import type { ComposerBackup, ComposerBackupContent } from '@/persistence/composerBackup';
 import { defineAsyncSurface } from '@/composables/useFocusReturn';
 
-const SendLaterMenu = defineAsyncSurface(() => import('@/components/mail/SendLaterMenu.vue'));
+const SendLaterMenu = defineAsyncSurface(() => import('@/components/mail/SendLaterMenu.vue'), { transient: true });
 // Free slots and their text load the first time someone asks for them.
 const InsertAvailabilityDialog = defineAsyncSurface(() => import('@/components/mail/InsertAvailabilityDialog.vue'));
 

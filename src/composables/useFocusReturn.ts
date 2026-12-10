@@ -1,5 +1,5 @@
 import {
-  defineAsyncComponent, defineComponent, h, inject, onBeforeUnmount, onBeforeUpdate, onMounted, provide, ref,
+  defineAsyncComponent, defineComponent, getCurrentInstance, h, inject, onBeforeUnmount, onBeforeUpdate, onMounted, provide, ref,
   type AsyncComponentLoader, type Component, type InjectionKey, type VNode,
 } from 'vue';
 import {
@@ -54,6 +54,8 @@ export interface AsyncSurfaceOptions {
    * surface's own `close`, `dismiss` or `cancel` listener, so state held elsewhere needs this.
    */
   dismiss?: () => unknown;
+  /** A menu: a press or a navigation while it loads withdraws it, and focus stays where it went. */
+  transient?: boolean;
 }
 
 /**
@@ -64,7 +66,7 @@ export interface AsyncSurfaceOptions {
  */
 export function defineAsyncSurface<T extends Component>(
   loader: AsyncComponentLoader<T>,
-  { request = 'open', dismiss }: AsyncSurfaceOptions = {},
+  { request = 'open', dismiss, transient = false }: AsyncSurfaceOptions = {},
 ): T {
   let loaded = false;
   const waiting = new Set<() => void>();
@@ -96,6 +98,8 @@ export function defineAsyncSurface<T extends Component>(
       const attempt = ref(0);
       let failed = false;
       let notice = '';
+      // Absent in windows without a router.
+      const router = getCurrentInstance()?.appContext.config.globalProperties.$router;
 
       function dismissNotice() {
         if (notice) useToast().dismiss(notice);
@@ -142,9 +146,21 @@ export function defineAsyncSurface<T extends Component>(
         };
         const unregister = ui.registerOverlay({ isOpen: () => true, dismiss: cancel });
         window.addEventListener('keydown', onKeydown);
+        const withdraw = () => {
+          close();
+          release?.();
+          opener = null;
+        };
+        let unhook: (() => void) | undefined;
+        if (transient) {
+          window.addEventListener('pointerdown', withdraw, true);
+          unhook = router?.afterEach(withdraw);
+        }
         release = () => {
           unregister();
           window.removeEventListener('keydown', onKeydown);
+          window.removeEventListener('pointerdown', withdraw, true);
+          unhook?.();
           waiting.delete(release!);
           release = null;
         };

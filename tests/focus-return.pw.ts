@@ -314,6 +314,21 @@ test('Escape while a menu is loading cancels it', async ({ page }) => {
   await dismiss(page, accountMenu, account);
 });
 
+test('a menu still loading is withdrawn by navigating elsewhere', async ({ page }) => {
+  const arrive = await holdChunk(page, 'SidebarAccountMenu.vue');
+  await page.goto('/?mockVisibility=1');
+  const account = page.getByRole('navigation', { name: 'Accounts', exact: true }).getByRole('button', { name: /^Personal/ });
+  await account.click({ button: 'right' });
+  await page.locator('aside').getByRole('button', { name: /^Outbox/ }).click();
+  await expect(page).toHaveURL(/\/outbox/);
+  const loaded = page.waitForResponse((response) => response.url().includes('/SidebarAccountMenu.vue'));
+  arrive();
+  await loaded;
+  await page.waitForTimeout(300);
+  await expect(menu(page, 'Personal')).toHaveCount(0);
+  await expect(account).not.toBeFocused();
+});
+
 test('Escape in the message file window cancels a confirmation that is still loading', async ({ page }) => {
   const arrive = await holdChunk(page, 'ExternalLinkDialog.vue');
   await page.goto(`/viewer.html?p=${Buffer.from('/tmp/statement.eml').toString('base64url')}`);

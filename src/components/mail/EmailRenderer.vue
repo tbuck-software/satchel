@@ -36,7 +36,7 @@ import { useUiStore } from '@/stores/ui';
 import { formattingFreeText, isFormattingFreeHtml } from '@/utils/formattingFreeHtml';
 import { defineAsyncSurface } from '@/composables/useFocusReturn';
 
-const MailContextMenu = defineAsyncSurface(() => import('./MailContextMenu.vue'));
+const MailContextMenu = defineAsyncSurface(() => import('./MailContextMenu.vue'), { transient: true });
 // Loaded with the first link to confirm: the message-file viewer has no room for it up front.
 const ExternalLinkDialog = defineAsyncSurface(() => import('./ExternalLinkDialog.vue'), { request: 'assessment' });
 const ImageGuardDomainConfirm = defineAsyncComponent(() => import('./ImageGuardDomainConfirm.vue'));

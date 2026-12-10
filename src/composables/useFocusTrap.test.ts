@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, h, nextTick, ref } from 'vue';
+import { createMemoryHistory, createRouter } from 'vue-router';
 import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { useUiStore } from '@/stores/ui';
@@ -228,9 +229,9 @@ describe('useFocusTrap return focus after a click', () => {
   /** The next task: what a timer, or a chunk off the disk, runs in. */
   const later = () => new Promise((resolve) => setTimeout(resolve));
 
-  function open(component: Parameters<typeof mount>[0] = Overlay) {
+  function open(component: Parameters<typeof mount>[0] = Overlay, options: Parameters<typeof mount>[1] = {}) {
     const host = document.body.appendChild(document.createElement('div'));
-    const wrapper = mount(component, { attachTo: host });
+    const wrapper = mount(component, { ...options, attachTo: host });
     mounted.push(wrapper);
     return wrapper;
   }
@@ -508,6 +509,36 @@ describe('useFocusTrap return focus after a click', () => {
         await settled();
         expect(shown.value).toBe(false);
         expect(useUiStore().modalOpen).toBe(false);
+      }
+      await arrive();
+      expect(wrapper.find('.first').exists()).toBe(false);
+    });
+
+    it('withdraws a pending menu on a press elsewhere or a navigation, leaving focus there', async () => {
+      const $ = page('<button id="trigger">open</button><button id="other">other</button>');
+      const router = createRouter({
+        history: createMemoryHistory(),
+        routes: ['inbox', 'outbox'].map((name) => ({ path: `/${name}`, name, component: Overlay })),
+      });
+      await router.push('/inbox');
+      const { Lazy, arrive } = lazy({ transient: true });
+      const shown = ref(false);
+      const wrapper = open(defineComponent({
+        setup: () => () => (shown.value ? h(Lazy, { onClose: () => { shown.value = false; } }) : null),
+      }), { global: { plugins: [router] } });
+      const moves = [
+        () => { $('#other').dispatchEvent(new Event('pointerdown', { bubbles: true })); $('#other').focus(); },
+        async () => { $('#other').focus(); await router.push('/outbox'); },
+      ];
+      for (const move of moves) {
+        click($('#trigger'));
+        shown.value = true;
+        await later();
+        await move();
+        await settled();
+        expect(shown.value).toBe(false);
+        expect(useUiStore().modalOpen).toBe(false);
+        expect(document.activeElement).toBe($('#other'));
       }
       await arrive();
       expect(wrapper.find('.first').exists()).toBe(false);

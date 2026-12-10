@@ -20,7 +20,7 @@ const props = defineProps<{
 }>();
 
 // Mounted on first open and then kept, so closing still plays its transition.
-const ListFilterMenuPanel = defineAsyncSurface(() => import('./ListFilterMenuPanel.vue'), { request: 'anchor' });
+const ListFilterMenuPanel = defineAsyncSurface(() => import('./ListFilterMenuPanel.vue'), { request: 'anchor', transient: true });
 const menuMounted = ref(false);
 
 const accounts = useAccountsStore();
