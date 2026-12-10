@@ -7,8 +7,6 @@ import { useI18n } from 'vue-i18n';
 import { bootstrapPersistence } from '@/persistence/bootstrap';
 import {
   backendConsumePendingMobileNotification,
-  backendNotificationReplyTarget,
-  backendDismissMobileNotifications,
   backendGetNotificationPreferences,
   backendImportIcs,
   backendImportIcsPath,
@@ -32,11 +30,10 @@ import {
 import {
   MAIL_ACTION_TYPE,
   MAIL_ACTIONS,
-  notificationAction,
-  notificationReplyText,
   notificationThreadId,
+  type NotificationActionPayload,
 } from '@/utils/notificationNavigation';
-import type { IosNotificationResponses, NotificationActionOutcome } from '@/mobile/iosNotificationResponses';
+import type { IosNotificationResponses } from '@/mobile/iosNotificationResponses';
 import { useAccountsStore } from '@/stores/accounts';
 import { useFeedsStore } from '@/stores/feeds';
 import { useAccountQuotaStore } from '@/stores/accountQuota';
@@ -56,7 +53,7 @@ import { useThreadsStore } from '@/stores/threads';
 import { useTopicsStore } from '@/stores/topics';
 import { useUiStore } from '@/stores/ui';
 import { useFollowUpsStore } from '@/stores/followUps';
-import { useComposerStore, type ComposerRequest } from '@/stores/composer';
+import { useComposerStore } from '@/stores/composer';
 import { useAppUpdateStore } from '@/stores/appUpdate';
 import { useToast } from '@/composables/useToast';
 import type { CalendarReminderPayload } from '@/types/calendar';
@@ -428,95 +425,17 @@ export function useAppBootstrap(): void {
   });
   const refreshMobileMailState = mobileResume.refreshMailState;
 
-  /**
-   * The backend says the mail is gone. Nothing a retry could change, so the
-   * response is final; the notification goes too, and the user learns why
-   * nothing happened.
-   */
-  async function settleMissingThread(threadId: string): Promise<NotificationActionOutcome> {
-    useToast().info(t('app.notifications.mailGone'));
-    await backendDismissMobileNotifications([threadId]).catch(() => {});
-    return 'done';
-  }
-
   // Loaded on the first banner click, not with the app.
   const openNotificationTarget = async (target: BackendNotificationTarget) =>
     (await import('@/utils/notificationTarget')).openNotificationTarget(router, composer, target);
 
-  /**
-   * Act on a notification without making the user open the app first.
-   *
-   * Filing and marking read finish in place; only replying needs the composer,
-   * because a reply the user cannot see before it leaves is not a favour. The
-   * text they typed into the notification is carried into it.
-   */
-  async function handleNotificationAction(
-    notification: Parameters<typeof notificationThreadId>[0],
-    threadId: string,
-  ): Promise<NotificationActionOutcome> {
-    const action = notificationAction(notification);
-
-    if (action === MAIL_ACTIONS.archive) {
-      if ((await threadsStore.ensureThreadLoaded(threadId)) === 'missing') return settleMissingThread(threadId);
-      if (!(await threadActions.archive([threadId]))) return 'failed';
-      await backendDismissMobileNotifications([threadId]).catch(() => {});
-      return 'done';
-    }
-    if (action === MAIL_ACTIONS.read) {
-      if ((await threadsStore.ensureThreadLoaded(threadId)) === 'missing') return settleMissingThread(threadId);
-      return (await threadActions.setRead([threadId], true)) ? 'done' : 'failed';
-    }
-
-    let replyToMessageId: string | undefined;
-    if (action === MAIL_ACTIONS.reply) {
-      await threadsStore.ensureThreadLoaded(threadId);
-      let target: BackendNotificationTarget;
-      try {
-        target = await backendNotificationReplyTarget(
-          threadId,
-          typeof notification.messageId === 'string' ? notification.messageId : null,
-          notification.chat === true,
-          notificationReplyText(notification),
-        );
-      } catch (error) {
-        // It may be a chat: no mail composer without an answer.
-        console.warn('notification reply target unavailable', error);
-        await router.push({ name: 'thread', params: { id: threadId } });
-        return 'failed';
-      }
-      if (target.action === 'chat') {
-        await openNotificationTarget(target);
-        await backendDismissMobileNotifications([threadId]).catch(() => {});
-        return 'done';
-      }
-      replyToMessageId = target.message_id ?? undefined;
-    }
-    // Reply, or a plain tap on the body: both land in the conversation. The
-    // route renders immediately and loads a missing thread by id itself.
-    await router.push({ name: 'thread', params: { id: threadId } });
-    if (action === MAIL_ACTIONS.reply) {
-      // Opened rather than sent: a reply the user cannot re-read before it
-      // leaves is not a favour, and the notification field has no formatting,
-      // no recipient list and no signature.
-      const reply: ComposerRequest = {
-        mode: 'reply',
-        threadId,
-        replyToMessageId,
-        body: notificationReplyText(notification),
-        unsavedContent: true,
-        ...(typeof notification.responseId === 'string' ? { sourceId: notification.responseId } : {}),
-      };
-      const opened = await composer.openWithOutcome(reply);
-      // Nobody answered the replacement question, or the user agreed but the
-      // open draft could not be saved: the reply text exists nowhere else yet.
-      if (opened === 'unsaved' || opened === 'interrupted') return opened;
-      if (opened !== 'opened') return 'cancelled';
-      // 'done' ACKs the response, so the composer has to hold the text on disk first.
-      await composer.whenStored(reply);
-      await backendDismissMobileNotifications([threadId]).catch(() => {});
-    }
-    return 'done';
-  }
+  // Likewise: the first notification action brings its handling along.
+  const handleNotificationAction = async (notification: NotificationActionPayload, threadId: string) =>
+    (await import('@/mobile/notificationActions')).handleNotificationAction(
+      { router, composer, threads: threadsStore, actions: threadActions },
+      notification,
+      threadId,
+    );
 
   /**
    * Restore notification delivery before loading the mailbox UI.
