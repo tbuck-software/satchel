@@ -18,7 +18,7 @@ use objc2::runtime::{AnyObject, Bool, Imp, NSObject, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, sel, ClassType, Encoding, MainThreadMarker, RefEncode};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSModalResponse, NSModalResponseAbort, NSWindow,
+    NSApplicationTerminateReply, NSModalResponse, NSModalResponseCancel, NSWindow,
 };
 use objc2_foundation::{
     NSAppleEventDescriptor, NSAppleEventManager, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer,
@@ -348,18 +348,24 @@ fn close_dialogs(mtm: MainThreadMarker) {
 }
 
 fn close_sheet(parent: &NSWindow) {
-    let Some(sheet) = parent.attachedSheet() else {
-        return;
-    };
-    close_sheet(&sheet);
-    sheet.setPreventsApplicationTerminationWhenModal(false);
-    // SAFETY: a panel's `cancel:` takes a nullable sender.
-    unsafe {
-        let panel: bool = msg_send![&sheet, respondsToSelector: sel!(cancel:)];
-        if panel {
-            let _: () = msg_send![&sheet, cancel: None::<&AnyObject>];
-        } else {
-            parent.endSheet_returnCode(&sheet, NSModalResponseAbort);
+    // Ending one presents the next queued; one that will not end stops this.
+    for _ in 0..4 {
+        let Some(sheet) = parent.attachedSheet() else {
+            return;
+        };
+        close_sheet(&sheet);
+        sheet.setPreventsApplicationTerminationWhenModal(false);
+        // SAFETY: a panel's `cancel:` takes a nullable sender.
+        unsafe {
+            let panel: bool = msg_send![&sheet, respondsToSelector: sel!(cancel:)];
+            if panel {
+                let _: () = msg_send![&sheet, cancel: None::<&AnyObject>];
+            }
+        }
+        // Alerts and the print sheet answer `cancel:` and stay. Only `Cancel`
+        // ends a print sheet without printing; `Abort` and `Stop` print.
+        if parent.attachedSheet().is_some_and(|still| still == sheet) {
+            parent.endSheet_returnCode(&sheet, NSModalResponseCancel);
         }
     }
 }
