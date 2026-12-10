@@ -9,6 +9,7 @@ import { useI18n } from 'vue-i18n';
 import ComposeView from '@/views/ComposeView.vue';
 import {
   composerModeTitleKey,
+  holdsOnlyCopy,
   useComposerStore,
   type ComposerReplaceOutcome,
   type ComposerRequest,
@@ -224,11 +225,9 @@ onBeforeUnmount(
  * Resolves `true` once the composer is gone, `false` when it had to stay.
  * `save` keeps content the form calls untouched but that is on no disk yet.
  */
-function hasUnsavedNotificationReply(form: ComposeViewHandle | null): boolean {
-  const open = composer.request;
+function hasOnlyCopy(form: ComposeViewHandle | null): boolean {
   // A local ID is allocated before the first write confirms, even on failure.
-  const content = Boolean(open?.body?.trim()) || (open?.attachments?.length ?? 0) > 0;
-  return Boolean(open?.unsavedBody && content) && !form?.hasSavedDraft();
+  return holdsOnlyCopy(composer.request) && !form?.hasSavedDraft();
 }
 
 async function requestCloseComposer({ save = false }: { save?: boolean } = {}): Promise<boolean> {
@@ -236,7 +235,7 @@ async function requestCloseComposer({ save = false }: { save?: boolean } = {}): 
   closeBusy.value = true;
   popoutError.value = '';
   try {
-    if (!save && !hasUnsavedNotificationReply(formRef.value) && !formRef.value?.shouldConfirmClose()) {
+    if (!save && !hasOnlyCopy(formRef.value) && !formRef.value?.shouldConfirmClose()) {
       await formRef.value?.closeWithoutSaving();
       composer.close();
       return true;
@@ -293,8 +292,8 @@ async function confirmReplace(next: ComposerRequest): Promise<ComposerReplaceOut
   // The form measures edits from what it opened with, so a notification reply
   // looks untouched, yet until its first save it exists nowhere else.
   if (closeBusy.value) return 'interrupted';
-  const unsavedReply = hasUnsavedNotificationReply(form);
-  if (!unsavedReply && !form.shouldConfirmClose()) {
+  const onlyCopy = hasOnlyCopy(form);
+  if (!onlyCopy && !form.shouldConfirmClose()) {
     await form.closeWithoutSaving();
     return 'replaced';
   }
@@ -305,7 +304,7 @@ async function confirmReplace(next: ComposerRequest): Promise<ComposerReplaceOut
   });
   if (decision === 'preempted') return 'interrupted';
   if (decision === 'declined') return 'kept';
-  return (await requestCloseComposer({ save: unsavedReply })) ? 'replaced' : 'unsaved';
+  return (await requestCloseComposer({ save: onlyCopy })) ? 'replaced' : 'unsaved';
 }
 
 onBeforeUnmount(composer.setReplaceGuard(confirmReplace));
@@ -328,7 +327,7 @@ async function openInOwnWindow() {
     // The standalone route only receives a draft ID, not reply context.
     const needsReplyContext = composer.request?.mode === 'reply' || composer.request?.mode === 'reply-all';
     const draftId = await formRef.value?.persistDraft({ silent: true, forWindowHandoff: needsReplyContext });
-    if (!draftId && (needsReplyContext || hasUnsavedNotificationReply(formRef.value) || formRef.value?.shouldConfirmClose())) {
+    if (!draftId && (needsReplyContext || hasOnlyCopy(formRef.value) || formRef.value?.shouldConfirmClose())) {
       popoutError.value = t('compose.draft.saveFailedStaysOpen');
       return;
     }
@@ -463,7 +462,7 @@ onBeforeUnmount(() => {
           :initial-subject="request.subject ?? ''"
           :initial-body="request.body ?? ''"
           :initial-attachments="request.attachments ?? []"
-          :initial-body-unsaved="request.unsavedBody ?? false"
+          :initial-content-unsaved="request.unsavedContent ?? false"
           :initial-reply-to-message-id="request.replyToMessageId ?? null"
           @update:title="composer.setTitle"
           @update:mode="composer.adoptDraftMode"

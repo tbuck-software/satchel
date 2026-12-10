@@ -83,4 +83,27 @@ describe('ShellStatusChip', () => {
     await flushPromises();
     expect(wrapper.find('[data-testid="status-details"]').exists()).toBe(true);
   });
+
+  it('keeps an open sheet mounted when the last status clears, so closing it still animates', async () => {
+    useAccountsStore().accounts = [{
+      id: 'a', email: 'a@gmail.test', provider: 'gmail', displayName: 'A', kind: 'email', color: '',
+      oauthScopes: ['https://www.googleapis.com/auth/gmail.modify'],
+    } as Account];
+    const wrapper = mount(ShellStatusChip, { global: { stubs: {
+      ShellStatusSheet: {
+        props: ['open'],
+        emits: ['close'],
+        template: '<div data-testid="status-details" :data-open="open" @click="$emit(\'close\')" />',
+      },
+    } } });
+    await wrapper.get('button').trigger('click');
+    await flushPromises();
+
+    useAccountsStore().accounts = [];
+    await flushPromises();
+    await wrapper.get('[data-testid="status-details"]').trigger('click');
+
+    expect(wrapper.find('.shell-status').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="status-details"]').attributes('data-open')).toBe('false');
+  });
 });

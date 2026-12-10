@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { defineAsyncSurface } from '@/composables/useFocusReturn';
+import { useLastTruthy } from '@/composables/useLastTruthy';
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -13,6 +14,9 @@ import { formatListTime } from '@/utils/listTime';
 const SyncFailures = defineAsyncSurface(() => import('./SyncFailures.vue'));
 const failuresOpen = ref(false);
 const progressOpen = ref(false);
+// Mounted from the first opening, so closing still slides the sheet down.
+const failuresUsed = useLastTruthy(() => failuresOpen.value);
+const progressUsed = useLastTruthy(() => progressOpen.value);
 const SyncProgressDetails = defineAsyncSurface(() => import('./SyncProgressDetails.vue'));
 const { t } = useI18n();
 const connection = useConnectionStore();
@@ -78,8 +82,8 @@ const title = computed(() => failureCount.value > 0 ? t('app.sync.failures.label
     <span v-if="failureCount > 0" class="sync-button__failure" aria-hidden="true" />
     <span class="sr-only" role="status">{{ statusLabel }}</span>
   </IconButton>
-  <SyncFailures v-if="failureCount > 0 || failuresOpen" :open="failuresOpen" @close="failuresOpen = false" />
-  <SyncProgressDetails v-if="progressOpen" :open="progressOpen" @close="progressOpen = false" />
+  <SyncFailures v-if="failureCount > 0 || failuresUsed" :open="failuresOpen" @close="failuresOpen = false" />
+  <SyncProgressDetails v-if="progressUsed" :open="progressOpen" @close="progressOpen = false" />
   </span>
 </template>
 

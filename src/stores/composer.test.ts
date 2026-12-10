@@ -32,11 +32,11 @@ describe('composer store', () => {
     const composer = useComposerStore();
     const shared = [{ filename: 'a.pdf', mime_type: 'application/pdf', content_base64: 'QQ==', inline: false }];
 
-    await composer.open({ mode: 'new', body: 'see attached', attachments: shared, unsavedBody: true });
+    await composer.open({ mode: 'new', body: 'see attached', attachments: shared, unsavedContent: true });
     shared.pop();
 
     expect(composer.request?.attachments).toHaveLength(1);
-    expect(composer.request?.unsavedBody).toBe(true);
+    expect(composer.request?.unsavedContent).toBe(true);
     composer.close();
     await composer.openEmail(['a@example.org']);
     expect(composer.request).not.toHaveProperty('attachments');
@@ -142,11 +142,11 @@ describe('replacing an open composer', () => {
 
   it('carries the mark of a body that exists nowhere else, and only when set', async () => {
     const composer = useComposerStore();
-    await composer.open({ mode: 'reply', threadId: 'thread-1', body: 'typed in a notification', unsavedBody: true });
-    expect(composer.request).toMatchObject({ body: 'typed in a notification', unsavedBody: true });
+    await composer.open({ mode: 'reply', threadId: 'thread-1', body: 'typed in a notification', unsavedContent: true });
+    expect(composer.request).toMatchObject({ body: 'typed in a notification', unsavedContent: true });
     composer.close();
     await composer.openReply('thread-1');
-    expect(composer.request).not.toHaveProperty('unsavedBody');
+    expect(composer.request).not.toHaveProperty('unsavedContent');
   });
 
   it.each(['kept', 'unsaved', 'interrupted'] as const)('tells a caller that the open composer answered %s', async (outcome) => {
@@ -173,10 +173,10 @@ describe('replacing an open composer', () => {
   // used to replace text that existed nowhere else without a question.
   it('waits for the host to register its guard before replacing a body that exists nowhere else', async () => {
     const composer = useComposerStore();
-    await expect(composer.openWithOutcome({ mode: 'reply', threadId: 'a', body: 'reply text A', unsavedBody: true }))
+    await expect(composer.openWithOutcome({ mode: 'reply', threadId: 'a', body: 'reply text A', unsavedContent: true }))
       .resolves.toBe('opened');
 
-    const second = composer.openWithOutcome({ mode: 'reply', threadId: 'b', body: 'reply text B', unsavedBody: true });
+    const second = composer.openWithOutcome({ mode: 'reply', threadId: 'b', body: 'reply text B', unsavedContent: true });
     await new Promise(resolve => setTimeout(resolve, 20));
     expect(composer.request?.body).toBe('reply text A');
 
@@ -191,7 +191,7 @@ describe('replacing an open composer', () => {
     vi.useFakeTimers();
     onTestFinished(() => { vi.useRealTimers(); });
     const composer = useComposerStore();
-    await composer.open({ mode: 'reply', threadId: 'a', body: 'reply text A', unsavedBody: true });
+    await composer.open({ mode: 'reply', threadId: 'a', body: 'reply text A', unsavedContent: true });
 
     const second = composer.openWithOutcome({ mode: 'reply', threadId: 'b', body: 'reply text B' });
     await vi.advanceTimersByTimeAsync(REPLACE_GUARD_WAIT_MS);
@@ -204,7 +204,7 @@ describe('replacing an open composer', () => {
 
   it('opens at once when that composer closes while the request waits for a host', async () => {
     const composer = useComposerStore();
-    await composer.open({ mode: 'reply', threadId: 'a', body: 'reply text A', unsavedBody: true });
+    await composer.open({ mode: 'reply', threadId: 'a', body: 'reply text A', unsavedContent: true });
     const second = composer.openWithOutcome({ mode: 'reply', threadId: 'b', body: 'reply text B' });
     await Promise.resolve();
 

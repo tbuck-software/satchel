@@ -19,13 +19,21 @@ export interface ComposerRequest {
   /** Files that arrive with the request, such as a share from another app. */
   attachments?: BackendOutgoingAttachment[];
   /**
-   * `body` is text the user wrote outside the composer, such as a notification
-   * reply, and exists nowhere else until it is saved. The host asks and saves
-   * it before a replacement, even while the form reports it untouched.
+   * The request was acknowledged to the platform (native share, notification
+   * reply), so its content may exist nowhere else until a draft is saved.
+   * Every close path asks `holdsOnlyCopy`, even while the form reports it untouched.
    */
-  unsavedBody?: boolean;
+  unsavedContent?: boolean;
   /** Reply to this message of the thread, not to the latest external sender. */
   replyToMessageId?: string | null;
+}
+
+/** Whether dropping `request` would lose content that nothing else holds. */
+export function holdsOnlyCopy(request: ComposerRequest | null): boolean {
+  if (!request?.unsavedContent) return false;
+  const { to, cc, bcc, subject, body, attachments } = request;
+  return [to, cc, bcc, attachments].some((list) => Boolean(list?.length))
+    || Boolean(subject?.trim() || body?.trim());
 }
 
 /** The message key of the heading a composer opened in `mode` carries. */
@@ -75,6 +83,8 @@ export const useComposerStore = defineStore('composer', () => {
   const isOpen = computed(() => request.value !== null);
 
   let replaceGuard: ComposerReplaceGuard | null = null;
+  /** Counts requests that found no host; App.vue passes it on, so a failed load is tried again. */
+  const hostAsked = ref(0);
   /** Requests waiting for a host to register its guard, or for the composer to close. */
   const hostWaiters = new Set<() => void>();
   /** Settles once every request so far is decided; `null` while idle. */
@@ -133,7 +143,7 @@ export const useComposerStore = defineStore('composer', () => {
       body: next.body ?? '',
       bodyHtml: next.bodyHtml ?? null,
       ...(next.attachments?.length ? { attachments: [...next.attachments] } : {}),
-      ...(next.unsavedBody ? { unsavedBody: true } : {}),
+      ...(next.unsavedContent ? { unsavedContent: true } : {}),
       ...(next.replyToMessageId ? { replyToMessageId: next.replyToMessageId } : {}),
     };
     // One request at a time, in arrival order. A second one waits for the
@@ -160,9 +170,10 @@ export const useComposerStore = defineStore('composer', () => {
     // The host mounts, and registers its guard, only after the first request
     // opened. Text that exists nowhere else waits for it instead of being
     // replaced unasked; if no host comes, it stays and nobody answered.
-    if (request.value?.unsavedBody && !replaceGuard) {
+    if (holdsOnlyCopy(request.value) && !replaceGuard) {
+      hostAsked.value += 1;
       await waitForHost();
-      if (request.value?.unsavedBody && !replaceGuard) return 'interrupted';
+      if (holdsOnlyCopy(request.value) && !replaceGuard) return 'interrupted';
     }
     if (request.value && replaceGuard) {
       const replaced = await replaceGuard(normalized);
@@ -187,13 +198,11 @@ export const useComposerStore = defineStore('composer', () => {
     return open({ mode: 'new' });
   }
 
-  function openEmail(to: string[], options: { subject?: string; body?: string } = {}) {
-    return open({
-      mode: 'new',
-      to,
-      subject: options.subject,
-      body: options.body,
-    });
+  function openEmail(
+    to: string[],
+    options: { subject?: string; body?: string } = {},
+  ) {
+    return open({ mode: 'new', to, ...options });
   }
 
   function openDraft(draftId: string) {
@@ -222,9 +231,17 @@ export const useComposerStore = defineStore('composer', () => {
     wakeHostWaiters();
   }
 
+  /** Close while the host is still loading; refused where that would lose content. */
+  function cancelPending(): boolean {
+    if (holdsOnlyCopy(request.value)) return false;
+    close();
+    return true;
+  }
+
   return {
     request,
     instance,
+    hostAsked,
     title,
     isOpen,
     open,
@@ -238,6 +255,7 @@ export const useComposerStore = defineStore('composer', () => {
     setTitle,
     adoptDraftMode,
     close,
+    cancelPending,
     setReplaceGuard,
   };
 });

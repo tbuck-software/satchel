@@ -182,7 +182,17 @@ function gzipBytes(file) {
   return gzipSync(readFileSync(path.join(root, 'dist', file))).byteLength;
 }
 
+/* Reached only by a navigation or a failure: a chunk of their own, outside the first frame. */
+const LOADED_ON_USE = ['surfaceFailure', 'draftsDestination'];
+
 let failed = false;
+for (const name of LOADED_ON_USE) {
+  const keys = Object.keys(manifest).filter((key) => manifest[key]?.name === name);
+  if (!keys.length || keys.some((key) => staticGraph('index.html').has(key))) {
+    failed = true;
+    process.stderr.write(`${name} must be a chunk of its own, loaded on use\n`);
+  }
+}
 for (const [entry, budget] of Object.entries(budgets)) {
   const chunk = manifest[entry];
   if (!chunk?.isEntry || !chunk.file) throw new Error(`missing Vite entry: ${entry}`);

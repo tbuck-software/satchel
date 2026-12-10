@@ -2,6 +2,7 @@ import type { Router } from 'vue-router';
 import { useAccountsStore } from '@/stores/accounts';
 import { useThreadsStore } from '@/stores/threads';
 import type { WorkflowFilter } from '@/types/workflow';
+import { activeMailboxNavNode } from '@/utils/mailboxNav';
 import type { MailboxFilter } from '@/utils/threadList';
 
 /**
@@ -46,4 +47,22 @@ export function openView(router: Router, name: string) {
     return router.push({ name: 'inbox' });
   }
   return router.push({ name });
+}
+
+/**
+ * Change the account scope. `redirect` shows Drafts again if they were on screen,
+ * and the answer is then `true`: the view is settled.
+ */
+export function scopeToAccount(router: Router, accountId: string, redirect: () => void): boolean {
+  const accounts = useAccountsStore();
+  const threads = useThreadsStore();
+  const onDrafts = activeMailboxNavNode({
+    routeName: String(router.currentRoute.value.name ?? ''),
+    workflowFilter: threads.workflowFilter,
+    mailboxFilter: threads.mailboxFilter,
+    activeAccountId: accounts.activeAccountId,
+  }) === 'section:drafts';
+  accounts.setActiveAccount(accountId);
+  if (onDrafts) redirect();
+  return onDrafts;
 }

@@ -14,6 +14,7 @@ const router = vi.hoisted(() => ({ push: vi.fn() }));
 vi.mock('vue-router', () => ({ useRouter: () => router }));
 
 import SidebarAccounts from './SidebarAccounts.vue';
+import SidebarAccountMenu from './SidebarAccountMenu.vue';
 
 function account(id: string, displayName: string): Account {
   return { id, email: `${id}@example.test`, provider: 'imap', displayName, kind: 'email', color: '#000000' } as Account;
@@ -74,7 +75,7 @@ describe('account markers in the sidebar', () => {
     await wrapper.get('.sidebar-accounts__row').trigger('contextmenu');
     await vi.waitFor(async () => {
       await vi.dynamicImportSettled();
-      expect(wrapper.findComponent({ name: 'SidebarAccountMenu' }).props('returnTo')).toBeInstanceOf(WeakRef);
+      expect(wrapper.findComponent(SidebarAccountMenu).props('returnTo')).toBeInstanceOf(WeakRef);
     });
     wrapper.unmount();
   });

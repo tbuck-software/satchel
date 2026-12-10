@@ -1,4 +1,7 @@
 {
+  "app": {
+    "surfaceFailed": "Couldn't load this window. Nothing in it is lost."
+  },
   "backend": {
     "errors": {
       "mailActionFailed": "The mail action could not be saved. Please try again.",
@@ -12,6 +15,7 @@
     "cancel": "Cancel",
     "date": "Date",
     "from": "From",
+    "retry": "Try again",
     "to": "To"
   },
   "compose": {

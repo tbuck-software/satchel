@@ -2,7 +2,7 @@
 import { useActionClock } from '@/composables/useActionClock';
 import { useResizeObserver, useTextareaAutosize } from '@vueuse/core';
 import { registerComposerChords, runComposerChord } from '@/composables/composerChords';
-import { defineAsyncComponent, computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
 import { isValidRecipient, recipientChipLabel } from '@/utils/recipients';
 import type { AnchorBox } from '@/utils/popoverPlacement';
 import { attachmentBytes, encodeBase64 } from '@/utils/attachmentBytes';
@@ -84,7 +84,7 @@ import { composerDraftInput, composerDraftSnapshot, composerRecoveryContent, has
 import type { ComposerBackup, ComposerBackupContent } from '@/persistence/composerBackup';
 import { defineAsyncSurface } from '@/composables/useFocusReturn';
 
-const SendLaterMenu = defineAsyncComponent(() => import('@/components/mail/SendLaterMenu.vue'));
+const SendLaterMenu = defineAsyncSurface(() => import('@/components/mail/SendLaterMenu.vue'), { transient: true });
 // Free slots and their text load the first time someone asks for them.
 const InsertAvailabilityDialog = defineAsyncSurface(() => import('@/components/mail/InsertAvailabilityDialog.vue'));
 
@@ -98,7 +98,7 @@ const props = withDefaults(defineProps<{
   initialBcc?: string[];
   initialSubject?: string;
   initialBody?: string;
-  initialBodyUnsaved?: boolean;
+  initialContentUnsaved?: boolean;
   initialBodyHtml?: string | null;
   initialReplyToMessageId?: string | null;
   initialAttachments?: BackendOutgoingAttachment[];
@@ -112,7 +112,7 @@ const props = withDefaults(defineProps<{
   initialBcc: () => [],
   initialSubject: '',
   initialBody: '',
-  initialBodyUnsaved: false,
+  initialContentUnsaved: false,
   initialBodyHtml: null,
   initialReplyToMessageId: null,
   initialAttachments: () => [],
@@ -168,9 +168,16 @@ const contextThreadId = ref<string | null>(props.threadId);
 const replyToMessageId = ref<string | null>(null);
 const attachments = ref<BackendOutgoingAttachment[]>([...props.initialAttachments]);
 
-/** Text or files the request brought that exist nowhere else yet. */
+/** Content the request brought that exists nowhere else yet. */
 function startsWithUnsavedContent() {
-  return props.initialBodyUnsaved && (Boolean(props.initialBody.trim()) || props.initialAttachments.length > 0);
+  return props.initialContentUnsaved && hasMeaningfulComposerContent({
+    to: props.initialTo,
+    cc: props.initialCc,
+    bcc: props.initialBcc,
+    subject: props.initialSubject,
+    body: props.initialBody,
+    attachments: props.initialAttachments,
+  });
 }
 const sending = ref(false);
 const discarding = ref(false);

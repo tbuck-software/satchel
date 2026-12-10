@@ -503,7 +503,7 @@ export function useAppBootstrap(): void {
         threadId,
         replyToMessageId,
         body: notificationReplyText(notification),
-        unsavedBody: true,
+        unsavedContent: true,
       });
       // Nobody answered the replacement question, or the user agreed but the
       // open draft could not be saved: the reply text exists nowhere else yet.

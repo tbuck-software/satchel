@@ -112,7 +112,8 @@
         "title": "Sync and accounts",
         "details": "Show details",
         "syncNow": "Sync now"
-      }
+      },
+      "surfaceFailed": "Couldn't load this window. Nothing in it is lost."
     },
     "commands": {
       "compose": "Compose new email",
@@ -620,7 +621,8 @@
         "title": "Abgleich und Konten",
         "details": "Details anzeigen",
         "syncNow": "Jetzt abgleichen"
-      }
+      },
+      "surfaceFailed": "Dieses Fenster ließ sich nicht laden. Es geht nichts davon verloren."
     },
     "commands": {
       "compose": "Neue E-Mail verfassen",

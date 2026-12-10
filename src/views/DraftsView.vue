@@ -40,6 +40,10 @@ const connection = useConnectionStore();
 const draftActions = useDraftActions();
 
 const selectedId = ref('');
+/** The sidebar's account scope; resting accounts stay out of the aggregate. */
+const inScope = computed(() => drafts.sorted.filter((draft) => accounts.activeAccountId
+  ? draft.account_id === accounts.activeAccountId
+  : accounts.isVisible(draft.account_id)));
 const loadError = computed(() => connection.backendErrorFor('drafts'));
 
 onMounted(() => {
@@ -50,7 +54,7 @@ onMounted(() => {
 // threads are already in the inbox store; fetch only contexts outside its
 // loaded page (archived and older conversations are common here).
 watch(
-  () => drafts.sorted.filter((draft) => !draft.content_error).map((draft) => draft.thread_id).filter((id): id is string => Boolean(id)),
+  () => inScope.value.filter((draft) => !draft.content_error).map((draft) => draft.thread_id).filter((id): id is string => Boolean(id)),
   (threadIds) => {
     for (const threadId of new Set(threadIds)) void threads.ensureThreadLoaded(threadId);
   },
@@ -58,6 +62,7 @@ watch(
 );
 
 const scheduledIds = computed(() => new Set(drafts.scheduled.map((draft) => draft.id)));
+const scheduledCount = computed(() => inScope.value.filter((draft) => scheduledIds.value.has(draft.id)).length);
 
 /**
  * A scheduled draft sends itself at a fixed time; an ordinary one waits for
@@ -67,7 +72,7 @@ const scheduledIds = computed(() => new Set(drafts.scheduled.map((draft) => draf
 const groups = computed(() => {
   const scheduled: BackendDraft[] = [];
   const open: BackendDraft[] = [];
-  for (const draft of drafts.sorted) {
+  for (const draft of inScope.value) {
     if (scheduledIds.value.has(draft.id)) scheduled.push(draft);
     else open.push(draft);
   }
@@ -78,7 +83,7 @@ const groups = computed(() => {
 });
 
 const selectedDraft = computed(() =>
-  drafts.sorted.find((draft) => draft.id === selectedId.value),
+  inScope.value.find((draft) => draft.id === selectedId.value),
 );
 const selectedThread = computed(() => {
   const threadId = selectedDraft.value?.thread_id;
@@ -87,7 +92,7 @@ const selectedThread = computed(() => {
 
 // Keep the preview on something that still exists.
 watch(
-  () => drafts.sorted,
+  inScope,
   (sorted) => {
     if (!sorted.some((draft) => draft.id === selectedId.value)) {
       selectedId.value = ui.isSinglePane ? '' : sorted[0]?.id ?? '';
@@ -106,8 +111,8 @@ onBeforeUnmount(ui.registerBackNavigation({
 }));
 
 const subtitle = computed(() => {
-  if (drafts.sorted.length === 0) return t('drafts.subtitle.nothing');
-  const count = drafts.scheduled.length;
+  if (inScope.value.length === 0) return t('drafts.subtitle.nothing');
+  const count = scheduledCount.value;
   if (count === 0) return t('drafts.subtitle.waiting');
   return t('drafts.subtitle.scheduled', count);
 });
@@ -179,7 +184,7 @@ usePageListKeys({
   current: () => selectedId.value,
   onMove: (id) => { if (!ui.isSinglePane) selectedId.value = id; },
   open: (id) => {
-    const draft = drafts.sorted.find((candidate) => candidate.id === id);
+    const draft = inScope.value.find((candidate) => candidate.id === id);
     if (draft && !draft.content_error) void composer.openDraft(id);
   },
   remove: (id) => void discardDraft(id),
@@ -190,19 +195,19 @@ usePageListKeys({
   <ListDetailLayout :has-detail="!!selectedDraft">
     <template #list>
     <div ref="listRef" class="drafts">
-      <PaneHeader :title="$t('drafts.title')" :subtitle="subtitle" :count="drafts.sorted.length">
+      <PaneHeader :title="$t('drafts.title')" :subtitle="subtitle" :count="inScope.length">
         <template #actions>
           <AppButton size="sm" variant="soft" @click="composer.openNew()">{{ $t('drafts.newMail') }}</AppButton>
         </template>
       </PaneHeader>
 
       <div class="drafts__body">
-        <SkeletonRow v-if="drafts.loading && drafts.sorted.length === 0" :count="4" height="76px" />
+        <SkeletonRow v-if="drafts.loading && inScope.length === 0" :count="4" height="76px" />
 
         <!-- A failed list leaves it empty. Without this branch the empty state
              would claim there are no drafts. -->
         <ErrorState
-          v-else-if="loadError && drafts.sorted.length === 0"
+          v-else-if="loadError && inScope.length === 0"
           :title="$t('drafts.loadFailed')"
           :detail="backendErrorLabel(loadError)"
           :busy="drafts.loading"
@@ -210,7 +215,7 @@ usePageListKeys({
         />
 
         <EmptyState
-          v-else-if="drafts.sorted.length === 0"
+          v-else-if="inScope.length === 0"
           :title="$t('drafts.empty.title')"
           :description="$t('drafts.empty.description')"
           :action-label="$t('drafts.empty.action')"

@@ -187,10 +187,20 @@ function applyWorkflowSelection(accountId: string | null, workflowState: Workflo
   resetToInboxView();
 }
 
+function openRoute(name: string) {
+  emit('navigate');
+  void router.push({ name });
+}
+
 function selectSection(section: SectionSpec, accountId: string | null = null) {
   if (section.source === 'route') {
+    openRoute(section.routeName!);
+    return;
+  }
+  if (section.id === 'drafts') {
+    if (accountId !== null) accounts.setActiveAccount(accountId);
     emit('navigate');
-    void router.push({ name: section.routeName });
+    void import('@/router/draftsDestination').then(({ showDrafts }) => showDrafts(router));
     return;
   }
   if (section.source === 'workflow') {
@@ -201,7 +211,8 @@ function selectSection(section: SectionSpec, accountId: string | null = null) {
 }
 
 function selectFavoriteFolder(accountId: string, path: string) {
-  applyMailboxSelection(accountId, { kind: 'folder', value: path });
+  emit('navigate');
+  void import('@/router/draftsDestination').then(({ openFolder }) => openFolder(router, accountId, path));
 }
 
 const dragHoverFolderKey = ref<string>('');

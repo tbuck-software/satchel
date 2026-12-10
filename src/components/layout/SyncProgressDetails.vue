@@ -16,7 +16,7 @@ const props = defineProps<{ open: boolean }>();
 const emit = defineEmits<{ close: [] }>();
 const content = ref<HTMLElement | null>(null);
 // Keep the sheet's non-modal Tab behavior, with shared focus entry and return.
-useFocusTrap(content);
+useFocusTrap(content, { isOpen: () => props.open });
 const connection = useConnectionStore();
 const progress = useSyncProgress();
 const { t, n } = useI18n();

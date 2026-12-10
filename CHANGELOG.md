@@ -4,6 +4,9 @@ Notes per published stable release. Changes that have not shipped yet are listed
 
 ## Unreleased
 
+- Drafts: the sidebar shows a POP3 account's drafts, and the Drafts view follows the account chosen there.
+- Escape and Back cancel a dialog, menu or sheet that is still loading. A window that fails to load offers a retry and keeps its content.
+- Bottom sheets slide up on their first opening and slide down when closed.
 - iOS: share text, links, images and files from other apps into a new message.
 - Android: Satchel now uses exact alarms for calendar reminders on Android 13 and later. On Android 12, calendar settings say when exact alarms are switched off.
 - DeepL translation, mail merge and tags are removed. Data you already saved stays on your device, unused, and old backups still restore. Rules that added a tag keep their other actions.

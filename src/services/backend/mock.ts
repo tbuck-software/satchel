@@ -554,6 +554,13 @@ if (typeof window !== 'undefined') {
 
 const drafts: BackendDraft[] = mockDrafts.map((draft) => ({ ...draft, revision: draft.revision ?? 0 }));
 const queuedDrafts = new Map<string, BackendDraft>();
+// `?mockPop3` adds an account without server folders, with a draft saved on this device.
+if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('mockPop3')) {
+  accounts.push({ ...accounts[0]!, id: 'acc-pop3', displayName: 'Old mail', email: 'tom@pop.example', provider: 'pop3' });
+  drafts.push({ id: 'dr-pop3', account_id: 'acc-pop3', to: ['anna@example.net'], cc: [], bcc: [],
+    subject: 'Allotment rota for May', body: 'I can take the first two weekends.', revision: 0,
+    updated_at: new Date(Date.now() - 3_600_000).toISOString() });
+}
 for (const item of outbox.filter((entry) => entry.status === 'scheduled')) {
   const draft = drafts.find((entry) => entry.account_id === item.account_id && entry.subject === item.subject);
   if (draft) queuedDrafts.set(item.id, { ...draft });
@@ -3599,7 +3606,10 @@ const handlers: Record<string, Handler> = {
   list_plugin_audit_log: () => [],
   list_mailboxes: () => accounts.filter(account => account.kind === 'email').flatMap(account => {
     const rows = threads.filter(thread => thread.accountId === account.id);
-    const folders = [...new Set(rows.flatMap(thread => thread.mailboxNames ?? []))];
+    // POP3 has the one INBOX; its local Drafts folder appears with the first saved draft.
+    const folders = account.provider === 'pop3'
+      ? ['INBOX', ...(drafts.some(draft => draft.account_id === account.id) ? ['Drafts'] : [])]
+      : [...new Set(rows.flatMap(thread => thread.mailboxNames ?? []))];
     return folders.map(name => {
       const type = /^inbox$/i.test(name) ? 'inbox' : /^sent$/i.test(name) ? 'sent'
         : /^drafts?$/i.test(name) ? 'drafts' : /^trash$/i.test(name) ? 'trash'

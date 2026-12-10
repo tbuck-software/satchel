@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref, shallowRef } from 'vue';
+import { computed, ref, shallowRef } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { useAccountsStore } from '@/stores/accounts';
@@ -21,8 +21,10 @@ import { backendErrorKey, backendErrorStringParam } from '@/utils/backendErrors'
 import { accountCertificateRejection } from '@/utils/certificateRejection';
 import { formatMoment } from '@/utils/listTime';
 import type { AnchorBox } from '@/utils/popoverPlacement';
+import { defineAsyncSurface } from '@/composables/useFocusReturn';
+import { scopeToAccount } from '@/router/mailViews';
 
-const SidebarAccountMenu = defineAsyncComponent(() => import('./SidebarAccountMenu.vue'));
+const SidebarAccountMenu = defineAsyncSurface(() => import('./SidebarAccountMenu.vue'), { request: 'anchor', transient: true });
 
 const { t } = useI18n();
 const accounts = useAccountsStore();
@@ -123,7 +125,7 @@ function openMarker(accountId: string, marker: Marker) {
  */
 function open(accountId: string) {
   if (accounts.activeAccountId === accountId) return;
-  accounts.setActiveAccount(accountId);
+  if (scopeToAccount(router, accountId, () => void import('@/router/draftsDestination').then(({ showDrafts }) => showDrafts(router, { keepSwitcher: true })))) return;
   if (threads.mailboxFilter.kind === 'folder') {
     threads.workflowFilter = 'all';
     threads.setMailboxFilter({ kind: 'section', value: 'inbox' });
