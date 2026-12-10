@@ -112,7 +112,7 @@ const menuOpen = ref(false);
 const menuAnchor = ref<AnchorBox | null>(null);
 const activeSubmenu = ref<Submenu | null>(null);
 const submenuAnchor = ref<AnchorBox | null>(null);
-const submenuTrigger = shallowRef<HTMLElement | null>(null);
+const submenuTrigger = shallowRef<WeakRef<HTMLElement> | null>(null);
 const submenuFocusFirst = ref(false);
 const moreRef = ref<HTMLElement | null>(null);
 
@@ -155,9 +155,10 @@ function toggleMenu() {
 
 /** Hover opens a flyout in place; Enter, Space or → also moves focus into it. */
 function openSubmenu(submenu: Submenu, event: Event) {
-  submenuTrigger.value = event.currentTarget as HTMLElement | null;
-  const trigger = submenuTrigger.value?.getBoundingClientRect();
-  if (!trigger) return;
+  const element = event.currentTarget as HTMLElement | null;
+  if (!element) return;
+  submenuTrigger.value = new WeakRef(element);
+  const trigger = element.getBoundingClientRect();
   submenuAnchor.value = { left: trigger.left, top: trigger.top - 7, right: trigger.right, bottom: trigger.bottom };
   submenuFocusFirst.value = event.type === 'click' && (event as MouseEvent).detail === 0;
   activeSubmenu.value = submenu;

@@ -252,6 +252,11 @@ main {
   overflow: hidden;
 }
 
+/* Focused only as a navigation's destination (goToDestination). */
+main:focus {
+  outline: none;
+}
+
 /*
  * Flex rather than fixed grid rows: the drag strip and the reauth banner both
  * come and go, and with `grid-template-rows: auto 1fr` a missing one pushed

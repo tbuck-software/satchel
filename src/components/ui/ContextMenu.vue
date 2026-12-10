@@ -26,7 +26,7 @@ const props = withDefaults(
     /** Skip the fade for controls whose popup should appear immediately. */
     animated?: boolean;
     /** The invoking row or button, where a click cannot name it: right-click, hover, ArrowRight. */
-    returnTo?: HTMLElement | null;
+    returnTo?: WeakRef<HTMLElement> | null;
   }>(),
   { width: 232, nested: false, focusFirst: undefined, animated: true },
 );
@@ -126,7 +126,7 @@ watch(
     }
     // A flyout re-anchored by another trigger returns to that trigger.
     if (props.returnTo || !menuRef.value?.contains(document.activeElement)) {
-      focusReturn.remember(props.returnTo);
+      focusReturn.remember(props.returnTo?.deref());
     }
     void reposition().then(() => {
       if (props.focusFirst ?? !props.nested) items()[0]?.focus({ preventScroll: true });

@@ -14,6 +14,7 @@ import { useThreadsStore } from '@/stores/threads';
 import { useToast } from '@/composables/useToast';
 import { useConfirm } from '@/composables/useConfirm';
 import { useFocusReturn } from '@/composables/useFocusReturn';
+import { goToDestination } from '@/utils/focusReturn';
 
 const props = defineProps<{
   open: boolean;
@@ -157,6 +158,7 @@ function toggleOpen(accountId: string, path: string) {
 }
 
 function selectFolder(accountId: string, path: string) {
+  goToDestination();
   emit('navigate');
   accounts.setActiveAccount(accountId);
   threads.workflowFilter = 'all';

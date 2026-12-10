@@ -24,7 +24,6 @@ import { isPersonalMailboxDomain, senderDomain } from '@/utils/senderDomains';
 import { matchingBodyProvenance, splitRenderSegments, type RenderSegment } from '@/utils/emailSegments';
 import { hasHoverCapablePointer } from '@/utils/pointerCapabilities';
 import { installReaderCopy } from '@/utils/selectionClipboard';
-import ExternalLinkDialog from './ExternalLinkDialog.vue';
 import LinkDestinationPreview, { type LinkPreviewStatus } from './LinkDestinationPreview.vue';
 import PlainTextLinks from './PlainTextLinks.vue';
 import SafeMarkdownBody from './SafeMarkdownBody.vue';
@@ -38,6 +37,8 @@ import { formattingFreeText, isFormattingFreeHtml } from '@/utils/formattingFree
 import { defineAsyncSurface } from '@/composables/useFocusReturn';
 
 const MailContextMenu = defineAsyncSurface(() => import('./MailContextMenu.vue'));
+// Loaded with the first link to confirm: the message-file viewer has no room for it up front.
+const ExternalLinkDialog = defineAsyncSurface(() => import('./ExternalLinkDialog.vue'), 'assessment');
 const ImageGuardDomainConfirm = defineAsyncComponent(() => import('./ImageGuardDomainConfirm.vue'));
 
 const settings = useSettingsStore();
@@ -84,6 +85,8 @@ const linkOpener = useLinkOpener({
   onOpenFailed: (href, anchor) => showLinkError(href, anchor, t('mail.link.browserFailed')),
 });
 const pendingExternalLink = linkOpener.pending;
+const linkDialogUsed = ref(false);
+watch(pendingExternalLink, (assessment) => { if (assessment) linkDialogUsed.value = true; });
 type LinkPreviewState = {
   href: string;
   status: LinkPreviewStatus;
@@ -677,6 +680,7 @@ const hasPgpSegments = computed(() =>
       @open-link="requestExternalLink"
     />
     <ExternalLinkDialog
+      v-if="linkDialogUsed"
       :assessment="pendingExternalLink"
       @cancel="linkOpener.cancel"
       @confirm="linkOpener.confirm"

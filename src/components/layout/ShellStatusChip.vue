@@ -14,6 +14,7 @@
  * opens the same progress details as the desktop sidebar.
  */
 import { defineAsyncSurface } from '@/composables/useFocusReturn';
+import { settleFocus } from '@/utils/focusReturn';
 import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import CardButton from '@/components/ui/CardButton.vue';
@@ -36,30 +37,20 @@ const title = computed(() => showProgress.value
   ? [status.progress.counts.value, status.progress.phase.value, t('app.sync.progress.details')].filter(Boolean).join(' · ')
   : [status.label.value, t('app.status.details')].join(' · '));
 
-let opener: HTMLElement | null = null;
+const root = ref<HTMLElement | null>(null);
 function open(event: MouseEvent) {
-  opener = event.currentTarget as HTMLElement;
-  opener.focus();
+  (event.currentTarget as HTMLElement).focus();
   if (showProgress.value) progressOpen.value = true;
   else if (status.needsSheet.value) sheetOpen.value = true;
   else failuresOpen.value = true;
 }
 
-/*
- * The sheet hands the focus back to what opened it, but on a busy page that
- * hand-back can miss and the focus drops to <body> with the leaving sheet.
- * Then the chip takes it.
- */
 function close() {
   progressOpen.value = false;
   sheetOpen.value = false;
   failuresOpen.value = false;
-  requestAnimationFrame(() => requestAnimationFrame(() => {
-    const active = document.activeElement;
-    if (active && active !== document.body && !active.closest('.sheet-root')) return;
-    const target = opener?.isConnected ? opener : document.querySelector<HTMLElement>('.large-title__switch');
-    target?.focus({ preventScroll: true });
-  }));
+  settleFocus(() => root.value?.querySelector<HTMLElement>('button')
+    ?? document.querySelector<HTMLElement>('.large-title__switch'));
 }
 
 /** From the sheet to the queue: one sheet at a time. */
@@ -70,7 +61,7 @@ function review() {
 </script>
 
 <template>
-  <span v-if="status.kind.value || sheetOpen || failuresOpen || progressOpen" class="shell-status">
+  <span v-if="status.kind.value || sheetOpen || failuresOpen || progressOpen" ref="root" class="shell-status">
     <CardButton
       v-if="actionable"
       class="shell-status__chip"

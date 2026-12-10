@@ -157,14 +157,15 @@ const stack = computed(() => {
 
 const menuAccountId = ref('');
 const menuAnchor = ref<AnchorBox | null>(null);
-const menuTrigger = shallowRef<HTMLElement | null>(null);
+const menuTrigger = shallowRef<WeakRef<HTMLElement> | null>(null);
 function openMenu(accountId: string, event: MouseEvent) {
   // Beside the row, not under the pointer: opened on top of it, the menu hid
   // the row's own state ("Resting") and the accounts below it. The
   // context-menu key fires at the focused row the same way.
   const wrapper = event.currentTarget as HTMLElement;
   const row = wrapper.getBoundingClientRect();
-  menuTrigger.value = wrapper.querySelector('button');
+  const button = wrapper.querySelector('button');
+  menuTrigger.value = button && new WeakRef(button);
   menuAccountId.value = accountId;
   menuAnchor.value = { left: row.right, top: row.top, right: row.right, bottom: row.top };
 }

@@ -81,7 +81,7 @@ if (!sheetMode) {
       </section>
     </BottomSheet>
 
-    <Transition v-else name="link-dialog">
+    <Transition v-else name="link-dialog" appear>
       <div
         v-if="assessment"
         class="link-dialog-backdrop"

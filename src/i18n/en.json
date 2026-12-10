@@ -914,6 +914,7 @@
     },
     "view": {
       "day": "Day",
+      "dayColumn": "Events on {date}",
       "dayTitle": "Day view (3)",
       "label": "Calendar view",
       "month": "Month",

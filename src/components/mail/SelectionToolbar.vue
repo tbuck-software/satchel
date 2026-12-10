@@ -72,11 +72,12 @@ async function classifySelected() {
   toast.success(t('inbox.classifiedToast', selectedThreads.length));
 }
 
-const menuTrigger = shallowRef<HTMLElement | null>(null);
+const menuTrigger = shallowRef<WeakRef<HTMLElement> | null>(null);
 
 function openMenu(event: MouseEvent) {
-  menuTrigger.value = event.currentTarget as HTMLElement;
-  menuAnchor.value = menuTrigger.value.getBoundingClientRect();
+  const element = event.currentTarget as HTMLElement;
+  menuTrigger.value = new WeakRef(element);
+  menuAnchor.value = element.getBoundingClientRect();
   menuOpen.value = true;
 }
 

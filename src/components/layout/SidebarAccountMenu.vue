@@ -17,7 +17,7 @@ import { ACCOUNT_COLORS } from '@/config/accountColors';
 import { useAccountsStore } from '@/stores/accounts';
 import type { AnchorBox } from '@/utils/popoverPlacement';
 
-const props = defineProps<{ accountId: string; anchor: AnchorBox | null; returnTo?: HTMLElement | null }>();
+const props = defineProps<{ accountId: string; anchor: AnchorBox | null; returnTo?: WeakRef<HTMLElement> | null }>();
 const emit = defineEmits<{ close: [] }>();
 
 const { t } = useI18n();

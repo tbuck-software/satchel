@@ -12,6 +12,7 @@
  * not a failure that interrupts them.
  */
 import { defineAsyncSurface } from '@/composables/useFocusReturn';
+import { settleFocus } from '@/utils/focusReturn';
 import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useConnectionStore } from '@/stores/connection';
@@ -43,45 +44,26 @@ const SyncProgressDetails = defineAsyncSurface(() => import('./SyncProgressDetai
 const progressOpen = ref(false);
 const connection = useConnectionStore();
 const progress = useSyncProgress();
-let progressTrigger: HTMLElement | null = null;
 function openProgress(event: MouseEvent) {
-  progressTrigger = event.currentTarget as HTMLElement;
-  progressTrigger.focus();
+  (event.currentTarget as HTMLElement).focus();
   progressOpen.value = true;
 }
 
 function closeProgress() {
   progressOpen.value = false;
-  requestAnimationFrame(() => requestAnimationFrame(() => {
-    const active = document.activeElement;
-    if (active && active !== document.body && !active.closest('.sheet-root')) return;
-    const target = progressTrigger?.isConnected ? progressTrigger : document.querySelector<HTMLElement>('.sync-button');
-    target?.focus({ preventScroll: true });
-  }));
+  settleFocus(() => root.value?.querySelector<HTMLElement>('[aria-haspopup="dialog"]')
+    ?? document.querySelector<HTMLElement>('.sync-button'));
 }
 
 const SyncFailures = defineAsyncSurface(() => import('./SyncFailures.vue'));
 const failuresOpen = ref(false);
-let opener: HTMLElement | null = null;
 function openFailures(event: MouseEvent) {
-  opener = event.currentTarget as HTMLElement;
-  opener.focus();
+  (event.currentTarget as HTMLElement).focus();
   failuresOpen.value = true;
 }
-/*
- * The sheet hands the focus back to what opened it, but on a busy page that
- * hand-back can miss and the focus stays in the leaving sheet, then drops to
- * <body>. Then this line's own button takes it.
- */
 function closeFailures() {
   failuresOpen.value = false;
-  requestAnimationFrame(() => requestAnimationFrame(() => {
-    const active = document.activeElement;
-    // Still on <body>, or still inside the sheet that is leaving.
-    if (active && active !== document.body && !active.closest('.sheet-root')) return;
-    const button = opener?.isConnected ? opener : root.value?.querySelector<HTMLElement>('[aria-haspopup="dialog"]');
-    button?.focus({ preventScroll: true });
-  }));
+  settleFocus(() => root.value?.querySelector<HTMLElement>('[aria-haspopup="dialog"]'));
 }
 const root = ref<HTMLElement | null>(null);
 const outbox = useOutboxStore();

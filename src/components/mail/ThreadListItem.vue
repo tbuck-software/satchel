@@ -284,11 +284,12 @@ function emitCheck(event: MouseEvent) {
   });
 }
 
-const contextMenuTrigger = shallowRef<HTMLElement | null>(null);
-const senderMenuTrigger = shallowRef<HTMLElement | null>(null);
+// Weak: a row outlives what its menus opened from.
+const contextMenuTrigger = shallowRef<WeakRef<HTMLElement> | null>(null);
+const senderMenuTrigger = shallowRef<WeakRef<HTMLElement> | null>(null);
 
 function openContextMenu(event: MouseEvent) {
-  contextMenuTrigger.value = event.currentTarget as HTMLElement;
+  contextMenuTrigger.value = new WeakRef(event.currentTarget as HTMLElement);
   contextMenuAnchor.value = {
     left: event.clientX,
     top: event.clientY,
@@ -306,8 +307,9 @@ function closeContextMenu() {
 }
 
 function openSenderMenu(event: MouseEvent) {
-  senderMenuTrigger.value = event.currentTarget as HTMLElement;
-  const trigger = senderMenuTrigger.value.getBoundingClientRect();
+  const element = event.currentTarget as HTMLElement;
+  senderMenuTrigger.value = new WeakRef(element);
+  const trigger = element.getBoundingClientRect();
   senderMenuMounted.value = true;
   senderMenuAnchor.value = {
     left: trigger.left,
