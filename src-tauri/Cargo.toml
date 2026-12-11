@@ -68,7 +68,7 @@ toml = "1.1"
 uuid = { version = "1", features = ["v4", "serde"] }
 webbrowser = "1.2.2"
 scraper = "0.27.0"
-dns-lookup = "3.0.1"
+dns-lookup = "4.0.2"
 hickory-resolver = "0.26"
 zeroize = "1.8"
 
