@@ -431,20 +431,43 @@ mod tests {
     use super::*;
     use crate::sync::leases::sync_run_lock;
 
-    async fn queued(kind: serde_json::Value, provider: &str) -> (SqlitePool, QueuedAction) {
+    /// `account` must be unique per test: the sync run lock is process-global,
+    /// and parallel tests holding the same account's lock defer each other's rows.
+    async fn queued(
+        account: &str,
+        kind: serde_json::Value,
+        provider: &str,
+    ) -> (SqlitePool, QueuedAction) {
         let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
         crate::db::init(&pool).await.unwrap();
         sqlx::query(
             "INSERT INTO accounts
              (id, display_name, email, provider, config, credentials_ref, created_at, updated_at)
-             VALUES ('acc', 'Test', 'test@example.test', ?, '{}', '', '', '')",
+             VALUES (?, 'Test', 'test@example.test', ?, '{}', '', '', '')",
         )
+        .bind(account)
         .bind(provider)
         .execute(&pool)
         .await
         .unwrap();
-        let action = QueuedAction::new("acc".into(), ACTION_REMOTE_MUTATION, kind);
+        let action = QueuedAction::new(account.into(), ACTION_REMOTE_MUTATION, kind);
         (pool, action)
+    }
+
+    /// One IMAP INBOX message, already read locally.
+    async fn inbox_message(pool: &SqlitePool, account: &str) {
+        for statement in [
+            "INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, uidvalidity, created_at, updated_at)
+             VALUES ('folder', ?, 'INBOX', 'INBOX', 'inbox', 'INBOX', 111, '', '')",
+            "INSERT INTO threads (id, account_id, subject, last_message_date, created_at, updated_at)
+             VALUES ('thread', ?, 's', '2026-01-01', '', '')",
+            "INSERT INTO messages (id, account_id, folder_id, thread_id, message_id_header, remote_id,
+                from_address, to_addresses, subject, date, is_read, created_at, updated_at)
+             VALUES ('message', ?, 'folder', 'thread', '<m@example.test>', '1',
+                'a@example.test', '[]', 's', '2026-01-01', 1, '', '')",
+        ] {
+            sqlx::query(statement).bind(account).execute(pool).await.unwrap();
+        }
     }
 
     struct FlagExecutor {
@@ -476,25 +499,15 @@ mod tests {
         use satchel_core::providers::traits::{MessageRef, RemoteMessageState};
         use std::sync::atomic::{AtomicBool, Ordering};
 
-        let (pool, _) = queued(serde_json::json!({}), "imap").await;
-        for statement in [
-            "INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, uidvalidity, created_at, updated_at)
-             VALUES ('folder', 'acc', 'INBOX', 'INBOX', 'inbox', 'INBOX', 111, '', '')",
-            "INSERT INTO threads (id, account_id, subject, last_message_date, created_at, updated_at)
-             VALUES ('thread', 'acc', 's', '2026-01-01', '', '')",
-            "INSERT INTO messages (id, account_id, folder_id, thread_id, message_id_header, remote_id,
-                from_address, to_addresses, subject, date, is_read, created_at, updated_at)
-             VALUES ('message', 'acc', 'folder', 'thread', '<m@example.test>', '1',
-                'a@example.test', '[]', 's', '2026-01-01', 1, '', '')",
-        ] {
-            sqlx::query(statement).execute(&pool).await.unwrap();
-        }
+        const ACCOUNT: &str = "queue-snapshot-pass";
+        let (pool, _) = queued(ACCOUNT, serde_json::json!({}), "imap").await;
+        inbox_message(&pool, ACCOUNT).await;
         let queue = Arc::new(SyncQueue::new());
         queue
             .enqueue(
                 &pool,
                 QueuedAction::new(
-                    "acc".into(),
+                    ACCOUNT.into(),
                     ACTION_REMOTE_MUTATION,
                     serde_json::to_value(RemoteMutationPayload::Flags {
                         refs: vec![MessageRef {
@@ -524,7 +537,7 @@ mod tests {
 
         {
             // One sync run: it reads the snapshot first, reconciles later.
-            let _run = sync_run_lock("acc").lock_owned().await;
+            let _run = sync_run_lock(ACCOUNT).lock_owned().await;
             let snapshot = vec![RemoteMessageState {
                 remote_id: "1".into(),
                 is_read: Some(server_read.load(Ordering::SeqCst)),
@@ -535,7 +548,7 @@ mod tests {
             worker.wait_for_completion().await;
             crate::sync::folder_reconcile::reconcile_imap_folder_snapshot(
                 &pool,
-                "acc",
+                ACCOUNT,
                 "folder",
                 "INBOX",
                 &snapshot,
@@ -592,7 +605,7 @@ mod tests {
             )))
         }
 
-        async fn execute(&self, _action: &QueuedAction) -> SyncResult<()> {
+        async fn execute(&self, action: &QueuedAction) -> SyncResult<()> {
             sqlx::query("UPDATE account_sync_leases SET owner_token = 'successor'")
                 .execute(&self.pool)
                 .await
@@ -610,7 +623,7 @@ mod tests {
             }];
             crate::sync::folder_reconcile::reconcile_imap_folder_snapshot(
                 &self.pool,
-                "acc",
+                &action.account_id,
                 "folder",
                 "INBOX",
                 &snapshot,
@@ -638,7 +651,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_flag_row_whose_lease_is_taken_over_is_retried() {
-        let (pool, action) = queued(serde_json::json!({"kind": "flags"}), "imap").await;
+        let (pool, action) = queued(
+            "queue-lease-retry",
+            serde_json::json!({"kind": "flags"}),
+            "imap",
+        )
+        .await;
         let queue = Arc::new(SyncQueue::new());
         queue.enqueue(&pool, action.clone()).await.unwrap();
         let mut worker = QueueWorker::new(
@@ -675,22 +693,12 @@ mod tests {
     #[tokio::test]
     async fn a_store_finishing_after_a_takeover_leaves_its_row() {
         use satchel_core::providers::traits::MessageRef;
-        let (pool, _) = queued(serde_json::json!({}), "imap").await;
-        for statement in [
-            "INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, uidvalidity, created_at, updated_at)
-             VALUES ('folder', 'acc', 'INBOX', 'INBOX', 'inbox', 'INBOX', 111, '', '')",
-            "INSERT INTO threads (id, account_id, subject, last_message_date, created_at, updated_at)
-             VALUES ('thread', 'acc', 's', '2026-01-01', '', '')",
-            "INSERT INTO messages (id, account_id, folder_id, thread_id, message_id_header, remote_id,
-                from_address, to_addresses, subject, date, is_read, created_at, updated_at)
-             VALUES ('message', 'acc', 'folder', 'thread', '<m@example.test>', '1',
-                'a@example.test', '[]', 's', '2026-01-01', 1, '', '')",
-        ] {
-            sqlx::query(statement).execute(&pool).await.unwrap();
-        }
+        const ACCOUNT: &str = "queue-store-after-takeover";
+        let (pool, _) = queued(ACCOUNT, serde_json::json!({}), "imap").await;
+        inbox_message(&pool, ACCOUNT).await;
         let queue = Arc::new(SyncQueue::new());
         let action = QueuedAction::new(
-            "acc".into(),
+            ACCOUNT.into(),
             ACTION_REMOTE_MUTATION,
             serde_json::to_value(RemoteMutationPayload::Flags {
                 refs: vec![MessageRef {
@@ -736,11 +744,11 @@ mod tests {
     #[tokio::test]
     async fn imap_flag_writes_wait_for_the_account_sync_run() {
         let flags = serde_json::json!({"kind": "flags", "refs": [], "read": true});
-        let (pool, action) = queued(flags.clone(), "imap").await;
+        let (pool, action) = queued("queue-permit-imap", flags.clone(), "imap").await;
         assert!(queued_action_needs_sync_permit(&pool, &action)
             .await
             .unwrap());
-        let (pool, action) = queued(flags, "gmail").await;
+        let (pool, action) = queued("queue-permit-gmail", flags, "gmail").await;
         assert!(!queued_action_needs_sync_permit(&pool, &action)
             .await
             .unwrap());
