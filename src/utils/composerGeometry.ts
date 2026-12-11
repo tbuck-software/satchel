@@ -11,21 +11,31 @@ export interface ComposerRect {
   height: number;
 }
 
-/** Default dock size yields to the available space on short or narrow windows. */
+/**
+ * Default dock size yields to the available space on short or narrow windows.
+ * With a `column` (the reading pane, in layer coordinates) wide enough for the
+ * minimum, the window docks inside it rather than across its edge.
+ */
 export function dockComposerRect(
   bounds: { width: number; height: number },
   size: { width: number; height: number },
   minimum: { width: number; height: number },
   gap: number,
+  column?: { left: number; right: number },
 ): ComposerRect {
-  const width = Math.min(bounds.width, Math.max(minimum.width, Math.min(size.width, bounds.width - gap * 2)));
-  const height = Math.min(bounds.height, Math.max(minimum.height, Math.min(size.height, bounds.height - gap * 2)));
-  return {
-    x: bounds.width - width - Math.min(gap, (bounds.width - width) / 2),
-    y: bounds.height - height - Math.min(gap, (bounds.height - height) / 2),
-    width,
-    height,
-  };
+  const left = Math.max(0, column?.left ?? 0);
+  const right = Math.min(bounds.width, column?.right ?? bounds.width);
+  const [from, to] = right - left >= minimum.width ? [left, right] : [0, bounds.width];
+  const [x, width] = dockAxis(from, to, size.width, minimum.width, gap);
+  const [y, height] = dockAxis(0, bounds.height, size.height, minimum.height, gap);
+  return { x, y, width, height };
+}
+
+/** Start and length on one axis, at the far end of `from..to`. */
+function dockAxis(from: number, to: number, size: number, minimum: number, gap: number): [number, number] {
+  const available = to - from;
+  const length = Math.min(available, Math.max(minimum, Math.min(size, available - gap * 2)));
+  return [to - length - Math.min(gap, (available - length) / 2), length];
 }
 
 export function fitComposerRect(

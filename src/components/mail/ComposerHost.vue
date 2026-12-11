@@ -124,8 +124,22 @@ function fitIntoLayer() {
   ({ x: x.value, y: y.value, width: width.value, height: height.value } = next);
 }
 
+/** The reading pane the window docks in; views mark it `data-composer-dock`. */
+function dockPane() {
+  return Array.from(document.querySelectorAll('[data-composer-dock]'))
+    .find((element) => element.getBoundingClientRect().width > 0) ?? null;
+}
+
+function dockColumn() {
+  const layer = layerRef.value?.getBoundingClientRect();
+  const pane = dockPane()?.getBoundingClientRect();
+  if (!layer || !pane) return undefined;
+  return { left: pane.left - layer.left, right: pane.right - layer.left };
+}
+
 function placeInitially() {
-  const next = dockComposerRect(layerBounds(), COMPOSER_DEFAULT_SIZE, COMPOSER_MINIMUM_SIZE, GAP);
+  observeDock();
+  const next = dockComposerRect(layerBounds(), COMPOSER_DEFAULT_SIZE, COMPOSER_MINIMUM_SIZE, GAP, dockColumn());
   ({ x: x.value, y: y.value, width: width.value, height: height.value } = next);
 }
 
@@ -378,10 +392,20 @@ watch(
 watch([x, y, width, height, maximized], refreshToastClearance, { flush: 'post' });
 
 let layerObserver: ResizeObserver | null = null;
+// The pane also changes width when the list beside it is resized.
+let observedDock: Element | null = null;
+function observeDock() {
+  const pane = dockPane();
+  if (!layerObserver || pane === observedDock) return;
+  if (observedDock) layerObserver.unobserve(observedDock);
+  if (pane) layerObserver.observe(pane);
+  observedDock = pane;
+}
 onMounted(() => {
   if (typeof ResizeObserver === 'undefined' || !layerRef.value) return;
   layerObserver = new ResizeObserver(onResize);
   layerObserver.observe(layerRef.value);
+  observeDock();
 });
 
 if (typeof window !== 'undefined') window.addEventListener('resize', onResize);

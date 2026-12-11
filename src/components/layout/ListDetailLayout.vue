@@ -83,7 +83,7 @@ onBeforeUnmount(stopResize);
       :aria-label="$t('ui.resizeList')"
       @mousedown.prevent="startResize"
     />
-    <article v-if="showDetail" class="split-layout__detail">
+    <article v-if="showDetail" class="split-layout__detail" data-composer-dock>
       <!-- Nothing selected on a wide screen: the pane stays, empty, rather than
            the layout collapsing and shifting the list under the pointer. -->
       <slot v-if="hasDetail" name="detail" />

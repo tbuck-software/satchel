@@ -1154,7 +1154,7 @@ function acceptExistingSenders() {
     />
 
     <!-- Detail Pane -->
-    <article v-if="!ui.isSinglePane" class="detail-pane min-h-0 overflow-hidden bg-surface">
+    <article v-if="!ui.isSinglePane" class="detail-pane min-h-0 overflow-hidden bg-surface" data-composer-dock>
       <TopicDetail
         v-if="topicsStore.activeTopicId"
         :topic-id="topicsStore.activeTopicId"
