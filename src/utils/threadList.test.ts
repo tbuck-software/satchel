@@ -162,7 +162,7 @@ describe('buildNewSenderStack', () => {
     ]);
   });
 
-  it('attaches a brand-mismatch warning to the review card', () => {
+  it('keeps the raw display name for the spoofing check', () => {
     const phishing = thread({
       id: 'n26',
       participants: [{ name: 'N26', email: 'kundensicherheitscenter@hashtagmediapoint.com' }],
@@ -176,8 +176,8 @@ describe('buildNewSenderStack', () => {
     const stack = buildNewSenderStack([phishing, honest], newSenderIds([phishing, honest]));
 
     const byEmail = new Map(stack?.senders.map((sender) => [sender.senderEmail, sender]));
-    expect(byEmail.get('kundensicherheitscenter@hashtagmediapoint.com')?.spoofingText).toContain('N26');
-    expect(byEmail.get('person@example.com')?.spoofingText).toBeNull();
+    expect(byEmail.get('kundensicherheitscenter@hashtagmediapoint.com')?.displayName).toBe('N26');
+    expect(byEmail.get('person@example.com')?.displayName).toBe('Neue Person');
   });
 });
 

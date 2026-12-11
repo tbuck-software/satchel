@@ -165,7 +165,7 @@ const ThreadGroupListStub = defineComponent({
             lastMessageAtMs: Date.parse('2026-08-31T10:00:00.000Z'),
             threadIds: ['thread-1'],
             topThreadId: 'thread-1',
-            spoofingText: null,
+            displayName: 'Ada Lovelace',
           },
           action: 'block',
         })"

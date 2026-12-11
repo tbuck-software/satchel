@@ -15,6 +15,7 @@ import { useNewSenderActions } from '@/composables/useNewSenderActions';
 import { useSettingsStore } from '@/stores/settings';
 import { useThreadsStore, type NewSenderGroup } from '@/stores/threads';
 import { isPersonalMailboxDomain, senderDomain } from '@/utils/senderDomains';
+import { detectSenderSpoofing } from '@/utils/senderSpoofing';
 import { senderReviewInScope } from '@/utils/threadList';
 import { selectMailListView } from '@/router/mailViews';
 import Avatar from '@/components/common/Avatar.vue';
@@ -65,6 +66,8 @@ function openSender(sender: NewSenderGroup) {
 
 // ── Keyboard: j/k between senders; the mail keys act on that sender's mail ──
 const senders = computed(() => threads.newSenderStack?.senders ?? []);
+const spoofing = computed(() => new Map(senders.value
+  .map((sender) => [sender.id, detectSenderSpoofing(sender.displayName, sender.senderEmail)?.text ?? null])));
 const focusIndex = ref(-1);
 const listRef = ref<HTMLElement | null>(null);
 
@@ -137,7 +140,7 @@ async function block(sender: NewSenderGroup) {
               <CountBadge v-if="sender.count > 1" :value="sender.count" />
             </strong>
             <span>{{ sender.senderEmail }}</span>
-            <span v-if="sender.spoofingText" class="spoofing">{{ sender.spoofingText }}</span>
+            <span v-if="spoofing.get(sender.id)" class="spoofing">{{ spoofing.get(sender.id) }}</span>
             <span v-else>{{ sender.subject || sender.previewText }}</span>
           </CardButton>
           <div class="sender-row__actions">

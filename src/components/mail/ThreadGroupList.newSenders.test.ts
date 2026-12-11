@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { shallowMount } from '@vue/test-utils';
-import { describe, expect, it } from 'vitest';
+import { flushPromises, mount } from '@vue/test-utils';
+import { describe, expect, it, vi } from 'vitest';
 import ThreadGroupList from './ThreadGroupList.vue';
 import type { NewSenderGroup, NewSenderStack } from '@/stores/threads';
 
@@ -18,7 +18,7 @@ function sender(index: number): NewSenderGroup {
     lastMessageAtMs: Date.parse('2026-10-26T12:00:00Z'),
     threadIds: [`thread-${index}`],
     topThreadId: `thread-${index}`,
-    spoofingText: null,
+    displayName: `Sender ${index}`,
   };
 }
 
@@ -35,8 +35,8 @@ function stack(count: number): NewSenderStack {
   };
 }
 
-function mountReview(options: { expanded: boolean; setupComplete?: boolean; count?: number }) {
-  return shallowMount(ThreadGroupList, {
+function mountSync(options: { expanded: boolean; setupComplete?: boolean; count?: number }) {
+  return mount(ThreadGroupList, {
     props: {
       items: [{ kind: 'new-sender-stack', id: 'new-sender-stack', stack: stack(options.count ?? 5) }],
       selectedThreadIds: [],
@@ -44,16 +44,33 @@ function mountReview(options: { expanded: boolean; setupComplete?: boolean; coun
       newSendersExpanded: options.expanded,
       bulkBusy: false,
     },
-    global: { stubs: { CardButton: false, AppButton: false, ThreadListNewSenders: false } },
+    global: { stubs: { Avatar: true } },
   });
 }
 
-const sectionHeight = (wrapper: ReturnType<typeof mountReview>) =>
-  wrapper.get('section[aria-label="New senders"]').attributes('style');
+/** The section loads as its own chunk. */
+async function mountReview(options: Parameters<typeof mountSync>[0]) {
+  const wrapper = mountSync(options);
+  await vi.waitFor(async () => {
+    await flushPromises();
+    expect(wrapper.find('section[aria-label="New senders"]').exists()).toBe(true);
+  });
+  return wrapper;
+}
+
+const sectionHeight = (wrapper: ReturnType<typeof mountSync>) =>
+  wrapper.get('section[aria-label="New senders"]').element.parentElement!.getAttribute('style');
 
 describe('new-sender review in the list', () => {
+  it('holds the row height while the section chunk loads', () => {
+    const wrapper = mountSync({ expanded: false });
+
+    expect(wrapper.find('section').exists()).toBe(false);
+    expect(wrapper.find('[style*="height: 60px"]').exists()).toBe(true);
+  });
+
   it('collapses to one line that names the senders and offers the review', async () => {
-    const wrapper = mountReview({ expanded: false });
+    const wrapper = await mountReview({ expanded: false });
 
     const toggle = wrapper.get('[data-list-target-key="new-senders:new-sender-stack"]');
     expect(toggle.attributes('aria-expanded')).toBe('false');
@@ -71,7 +88,7 @@ describe('new-sender review in the list', () => {
   });
 
   it('expands to the newest senders with their actions and both footer lines', async () => {
-    const wrapper = mountReview({ expanded: true });
+    const wrapper = await mountReview({ expanded: true });
 
     expect(wrapper.get('[data-list-target-key="new-senders:new-sender-stack"]').attributes('aria-expanded')).toBe('true');
     const rows = wrapper.findAll('[data-list-target-key^="new-sender:"]');
@@ -95,16 +112,32 @@ describe('new-sender review in the list', () => {
     expect(wrapper.emitted('acceptExistingSenders')).toHaveLength(1);
   });
 
-  it('drops the rest line when every sender is shown and setup is done', () => {
-    const wrapper = mountReview({ expanded: true, setupComplete: true, count: 2 });
+  it('drops the rest line when every sender is shown and setup is done', async () => {
+    const wrapper = await mountReview({ expanded: true, setupComplete: true, count: 2 });
 
     expect(wrapper.findAll('[data-list-target-key^="new-sender:"]')).toHaveLength(2);
     expect(wrapper.text()).not.toContain('more sender');
     expect(sectionHeight(wrapper)).toContain(`height: ${16 + 44 + 2 * 72 + 32 + 4}px`);
   });
 
+  it('shows the brand-mismatch warning in place of the subject', async () => {
+    const wrapper = await mountReview({ expanded: true, count: 2 });
+    await wrapper.setProps({
+      items: [{
+        kind: 'new-sender-stack',
+        id: 'new-sender-stack',
+        stack: { ...stack(2), senders: [{ ...sender(1), displayName: 'N26', senderEmail: 'kundensicherheitscenter@hashtagmediapoint.com' }, sender(2)] },
+      }],
+    });
+
+    const rows = wrapper.findAll('.review-card__row');
+    expect(rows[0]!.get('.text-accent-red').text()).toContain('N26');
+    expect(rows[1]!.find('.text-accent-red').exists()).toBe(false);
+    expect(rows[1]!.text()).toContain('Subject 2');
+  });
+
   it('keeps Allow and Block out of the sender button, so neither opens the sender', async () => {
-    const wrapper = mountReview({ expanded: true });
+    const wrapper = await mountReview({ expanded: true });
     const row = wrapper.get('[data-list-target-key="new-sender:new-sender-1"]');
 
     expect(row.find('button').exists()).toBe(false);
