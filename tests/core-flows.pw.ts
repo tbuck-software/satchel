@@ -330,7 +330,7 @@ test('keeps the draft and reports the failure when the send command refuses', as
 });
 
 test('cancels a queued outbox item', async ({ page }) => {
-  await page.goto('/outbox');
+  await page.goto('/outbox?mockOutbox=failed');
   const queued = page.getByRole('listitem').filter({ hasText: 'Angebot Websiterelaunch' });
   await expect(queued).toHaveCount(1);
 
@@ -409,7 +409,7 @@ test('asks the backend for nothing it cannot answer', async ({ page }) => {
 });
 
 test('discards a failed move from the outbox', async ({ page }) => {
-  await page.goto('/outbox');
+  await page.goto('/outbox?mockOutbox=failed');
   const move = page.getByRole('listitem').filter({ hasText: 'Project archive' });
   await move.click();
   await expect(page.getByText('Discard stops retrying this move and returns the conversation to its last confirmed folder. It does not delete any email.')).toBeVisible();
@@ -505,11 +505,12 @@ async function isUncovered(locator: Locator) {
 }
 
 /**
- * The mock starts with two error toasts (a failed sync, a failed send). The
- * stack sat in the corner where the reply bar and the composer's send row
- * end, and at 900x700 it took the click meant for Send.
+ * `?mockOutbox=failed` starts with two error toasts (a failed move, a failed
+ * send). The stack sat in the corner where the reply bar and the composer's
+ * send row end, and at 900x700 it took the click meant for Send.
  */
 test('keeps error toasts off the draft in the reply bar and the send button', async ({ page }) => {
+  await page.goto('/?mockOutbox=failed');
   await expect(page.locator('.toast--error').first()).toBeVisible();
   // Queue failures announce themselves for seven seconds. Keep them up until
   // the composer has opened, so its send row is checked against them.
@@ -536,7 +537,7 @@ test('keeps error toasts off the draft in the reply bar and the send button', as
 });
 
 test('keeps error toasts off the reply bar of a thread without a draft', async ({ page }) => {
-  await page.goto('/thread/th-2');
+  await page.goto('/thread/th-2?mockOutbox=failed');
   await expect(page.locator('.toast--error').first()).toBeVisible();
   await expect.poll(() => isUncovered(page.locator('.reply-bar').getByRole('button', { name: /^Reply to / }))).toBe(true);
 });

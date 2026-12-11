@@ -11,7 +11,7 @@ for (const theme of ['dark', 'light'] as const) {
       test(`queue failure ${surface}, ${theme}, ${viewport.width}`, async ({ page }, testInfo) => {
         await page.setViewportSize(viewport);
         await page.addInitScript((value) => localStorage.setItem('satchel.theme', value), theme);
-        await page.goto('/');
+        await page.goto('/?mockOutbox=failed');
         await expect(page.getByText('Staging login 500 after deployment', { exact: true }).first()).toBeVisible();
         if (viewport.width >= 640) {
           // The desktop announces standing failures once, then the toast expires.

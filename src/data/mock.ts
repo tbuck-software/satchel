@@ -865,7 +865,10 @@ for (const thread of mockThreads) {
 
 export const mockMessagesByThread = seededMessagesByThread;
 
-/** One outgoing mail per queue status, so the Outbox can be seen without a live account. */
+/**
+ * One outgoing mail per queue status, so the Outbox can be seen without a live
+ * account. The failed ones load only with `?mockOutbox=failed`.
+ */
 export const mockOutboxItems: BackendOutboxItem[] = [
   {
     id: 'failed-move', account_id: 'acc-1', action_type: 'remote_mutation', status: 'failed',

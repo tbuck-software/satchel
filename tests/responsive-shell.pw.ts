@@ -35,7 +35,7 @@ test('nightly updates keep the same app and announce a download without moving t
 test('sync activity keeps the sidebar geometry stable', async ({ page }) => {
   // An area without the agenda, which loads late and would grow the footer;
   // Settings, which had none either, is a dialog over the mail now.
-  await page.goto('/calendar');
+  await page.goto('/calendar?mockOutbox=failed');
   const sidebar = page.locator('aside').first();
   const footer = sidebar.locator('.sidebar-footer');
   await expect(footer.getByRole('button', { name: 'Calendar', exact: true })).toHaveAttribute('aria-current', 'page');
