@@ -275,6 +275,7 @@ struct BackgroundMailNotification {
     reply_target: Option<String>,
     otp_code: Option<String>,
     otp_archive_on_copy: bool,
+    avatar: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -500,6 +501,8 @@ async fn execute_background_mail_sync_inner(
             Some(otp) => format!("{} · {}", otp.display, base_sender),
             None => base_sender,
         };
+        let avatar =
+            crate::commands::notifications::sender_avatar(&pool, &notification.event_id).await;
         notifications.push(BackgroundMailNotification {
             event_id: notification.event_id,
             thread_id: Some(notification.thread_id),
@@ -513,6 +516,7 @@ async fn execute_background_mail_sync_inner(
             reply_target,
             otp_code: otp.map(|code| code.code),
             otp_archive_on_copy,
+            avatar,
         });
     }
     let (retry, error) = match sync_result {
@@ -624,6 +628,15 @@ pub(crate) async fn execute_notification_action_inner(
                     Some(&queue_prefix),
                 )
                 .await?
+            }
+            "satchel.trash" => {
+                satchel_core::mail_actions::trash_threads_queued(
+                    &pool,
+                    &state.queue,
+                    &[thread_id.to_string()],
+                )
+                .await?
+                .0
             }
             _ => return Err("unsupported notification action".to_string()),
         };

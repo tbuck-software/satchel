@@ -6,6 +6,8 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.graphics.Bitmap
+import android.util.Base64
 import android.os.Process
 import androidx.core.app.NotificationCompat
 import androidx.work.ListenableWorker.Result
@@ -104,6 +106,30 @@ class BackgroundMailSyncTest {
     val replaced = manager.activeNotifications.single { it.tag == "replaced" }
     assertEquals("Changed subject", replaced.notification.extras.getString(SatchelNotifications.EXTRA_SUBJECT))
     assertEquals("replaced", receipt.getJSONObject(0).getString("eventId"))
+  }
+
+  @Test fun mailOffersDeleteInsteadOfReplyAndShowsTheSenderPicture() {
+    val context: Context = RuntimeEnvironment.getApplication()
+    val manager = context.getSystemService(NotificationManager::class.java)
+    val png = java.io.ByteArrayOutputStream().also {
+      Bitmap.createBitmap(4, 2, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it)
+    }.toByteArray()
+    val avatar = "data:image/png;base64," + Base64.encodeToString(png, Base64.NO_WRAP)
+    assertNull(SatchelNotifications.showMail(
+      context, "mail", "thread", "account", "Inbox", "Sender", "Subject", "Test", false,
+      SatchelNotifications.REPLY_DIRECT, "sender@example.test", avatar = avatar,
+    ))
+    assertNull(SatchelNotifications.showMail(
+      context, "chat", "chat-thread", "account", "Inbox", "Sender", "Subject", "Test", false,
+      SatchelNotifications.REPLY_CHAT_COMPOSER,
+    ))
+
+    val mail = manager.activeNotifications.single { it.tag == "mail" }.notification
+    assertEquals(listOf("Done", "Mark as read", "Delete"), mail.actions.map { it.title.toString() })
+    assertNotNull(mail.getLargeIcon())
+    val chat = manager.activeNotifications.single { it.tag == "chat" }.notification
+    assertEquals("Reply", chat.actions.last().title.toString())
+    assertNull(chat.getLargeIcon())
   }
 
   private fun summary(manager: NotificationManager, accountId: String): Notification? =

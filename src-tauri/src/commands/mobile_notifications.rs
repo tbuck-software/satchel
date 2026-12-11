@@ -44,6 +44,9 @@ struct NativeMailNotification<'a> {
     reply_target: Option<&'a str>,
     otp_code: Option<&'a str>,
     otp_archive_on_copy: bool,
+    /// Android only: the sender's picture as a raster data URL.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    avatar: Option<&'a str>,
 }
 
 #[cfg(target_os = "ios")]
@@ -122,6 +125,7 @@ pub async fn show_mobile_mail_notification(
     reply_target: Option<&str>,
     otp_code: Option<&str>,
     otp_archive_on_copy: bool,
+    avatar: Option<&str>,
 ) -> Result<serde_json::Value, String> {
     let input = NativeMailNotification {
         event_id,
@@ -136,6 +140,7 @@ pub async fn show_mobile_mail_notification(
         reply_target,
         otp_code,
         otp_archive_on_copy,
+        avatar,
     };
     app.state::<NativeMailNotifications<tauri::Wry>>()
         .0

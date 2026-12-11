@@ -61,6 +61,7 @@ class ShowMailNotificationArgs {
   var replyTarget: String? = null
   var otpCode: String? = null
   var otpArchiveOnCopy: Boolean = true
+  var avatar: String? = null
 }
 
 /**
@@ -237,6 +238,7 @@ class MailNotificationPlugin(private val activity: Activity) : Plugin(activity) 
         args.replyTarget,
         args.otpCode,
         args.otpArchiveOnCopy,
+        args.avatar,
       )
       // A notification Android dropped resolves as well, carrying why. Only a
       // real handover failure rejects, so Rust can tell "not shown" from

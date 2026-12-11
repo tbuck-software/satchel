@@ -14,6 +14,9 @@ use crate::utils::mime::clean_mailbox_display_name;
 const CONTACT_LIST_LIMIT: i64 = 500;
 const AVATAR_TARGET_LIMIT: i64 = 500;
 const FALLBACK_AVATAR_TARGET_LIMIT: i64 = 300;
+/// Stored avatars are at most 192 px; this only keeps an outlier from
+/// travelling through the plugin bridge with every notification.
+const NOTIFICATION_AVATAR_MAX_LEN: i64 = 256 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, FromRow)]
 pub struct ContactRecord {
@@ -429,6 +432,30 @@ impl<'a> ContactRepository<'a> {
         Ok(())
     }
 
+    /// The picture of a message's sender as a raster data URL, for a
+    /// notification icon. SVG and remote URLs stay out: the platform decoders
+    /// that draw notifications cannot read them.
+    pub async fn sender_avatar_for_message(
+        &self,
+        message_id: &str,
+    ) -> Result<Option<String>, ContactError> {
+        sqlx::query_scalar::<_, String>(
+            "SELECT c.avatar_url FROM messages m
+             JOIN contacts c ON c.email = LOWER(TRIM(m.from_address))
+             WHERE m.id = ?
+               AND (c.avatar_url LIKE 'data:image/png;base64,%'
+                    OR c.avatar_url LIKE 'data:image/jpeg;base64,%'
+                    OR c.avatar_url LIKE 'data:image/webp;base64,%')
+               AND LENGTH(c.avatar_url) <= ?
+             LIMIT 1",
+        )
+        .bind(message_id)
+        .bind(NOTIFICATION_AVATAR_MAX_LEN)
+        .fetch_optional(self.pool)
+        .await
+        .map_err(Into::into)
+    }
+
     pub async fn avatar_targets(
         &self,
         limit: i64,
@@ -639,6 +666,64 @@ mod tests {
         .execute(pool)
         .await
         .expect("insert contact");
+    }
+
+    #[tokio::test]
+    async fn a_notification_gets_the_senders_raster_avatar_only() {
+        let pool = pool().await;
+        for statement in [
+            "INSERT INTO accounts (id, display_name, email, provider, config, credentials_ref, created_at, updated_at)
+             VALUES ('acc', 'Me', 'me@example.test', 'imap', '{}', '', '', '')",
+            "INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, created_at, updated_at)
+             VALUES ('inbox', 'acc', 'INBOX', 'INBOX', 'inbox', 'INBOX', '', '')",
+            "INSERT INTO messages (id, account_id, folder_id, remote_id, from_address, to_addresses, date, created_at, updated_at)
+             VALUES ('png', 'acc', 'inbox', '1', ' Mike@Example.test', '[]', '', '', ''),
+                    ('svg', 'acc', 'inbox', '2', 'logo@example.test', '[]', '', '', ''),
+                    ('none', 'acc', 'inbox', '3', 'nobody@example.test', '[]', '', '', '')",
+        ] {
+            sqlx::query(statement).execute(&pool).await.expect("seed");
+        }
+        let png = "data:image/png;base64,iVBORw0KGgo=";
+        insert_contact(
+            &pool,
+            "c1",
+            "mike@example.test",
+            0,
+            "",
+            Some(png),
+            Some("provider_contact"),
+            0,
+        )
+        .await;
+        insert_contact(
+            &pool,
+            "c2",
+            "logo@example.test",
+            0,
+            "",
+            Some("data:image/svg+xml;base64,PHN2Zz4="),
+            Some("bimi"),
+            0,
+        )
+        .await;
+
+        let contacts = ContactRepository::new(&pool);
+        assert_eq!(
+            contacts
+                .sender_avatar_for_message("png")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some(png)
+        );
+        assert_eq!(
+            contacts.sender_avatar_for_message("svg").await.unwrap(),
+            None
+        );
+        assert_eq!(
+            contacts.sender_avatar_for_message("none").await.unwrap(),
+            None
+        );
     }
 
     #[tokio::test]

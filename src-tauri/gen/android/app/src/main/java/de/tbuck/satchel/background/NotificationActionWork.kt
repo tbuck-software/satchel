@@ -61,7 +61,8 @@ object NotificationActionWorkScheduler {
 
   internal fun actionId(params: WorkerParameters): String? =
     params.inputData.getString(ACTION_ID)?.takeIf {
-      it == SatchelNotifications.ACTION_ARCHIVE || it == SatchelNotifications.ACTION_READ
+      it == SatchelNotifications.ACTION_ARCHIVE || it == SatchelNotifications.ACTION_READ ||
+        it == SatchelNotifications.ACTION_TRASH
     }
 }
 
@@ -136,11 +137,14 @@ internal object NotificationActionFeedback {
 
   private fun showFailure(context: Context, threadId: String, actionId: String) {
     SatchelNotifications.ensureChannel(context)
-    val label = if (actionId == SatchelNotifications.ACTION_READ) {
-      NativeUiStrings.get(context, NativeUiStrings.READ)
-    } else {
-      NativeUiStrings.get(context, NativeUiStrings.ARCHIVE)
-    }
+    val label = NativeUiStrings.get(
+      context,
+      when (actionId) {
+        SatchelNotifications.ACTION_READ -> NativeUiStrings.READ
+        SatchelNotifications.ACTION_TRASH -> NativeUiStrings.TRASH
+        else -> NativeUiStrings.ARCHIVE
+      },
+    )
     val notification = NotificationCompat.Builder(context, SatchelNotifications.CHANNEL_ID)
       .setSmallIcon(R.drawable.ic_notification)
       .setContentTitle(NativeUiStrings.get(context, NativeUiStrings.ACTION_FAILED_TITLE))
@@ -331,6 +335,7 @@ internal fun runBackgroundMailSync(
           notification.optString("replyTarget", "").takeIf { !notification.isNull("replyTarget") && it.isNotEmpty() },
           notification.optString("otpCode", "").takeIf { !notification.isNull("otpCode") && it.isNotEmpty() },
           notification.optBoolean("otpArchiveOnCopy", true),
+          notification.optString("avatar", "").takeIf { !notification.isNull("avatar") && it.isNotEmpty() },
         )
         acknowledgements.put(
           JSONObject()
