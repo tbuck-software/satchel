@@ -18,4 +18,4 @@ doctest = false
 
 [dependencies]
 satchel-plugin-sdk = { path = "../../plugin-sdk" }
-wit-bindgen = "0.53.1"
+wit-bindgen = "0.56.0"
