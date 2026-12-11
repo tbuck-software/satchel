@@ -12,6 +12,10 @@ import { useMailboxesStore } from '@/stores/mailboxes';
 import { useMessagesStore } from '@/stores/messages';
 import { useThreadsStore } from '@/stores/threads';
 
+// Idle prefetch only loads chunks; left running, its dynamic imports can land
+// after the file's environment is torn down (EnvironmentTeardownError).
+vi.mock('@/utils/idleWork', () => ({ scheduleIdleWork: () => () => {} }));
+
 vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn(async () => () => {}),
   emit: vi.fn(async () => {}),

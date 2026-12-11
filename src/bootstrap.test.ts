@@ -54,6 +54,10 @@ import { emit, listen } from '@tauri-apps/api/event';
 import { onAction, registerActionTypes } from '@tauri-apps/plugin-notification';
 import { getCurrent, onOpenUrl } from '@tauri-apps/plugin-deep-link';
 
+// Idle prefetch only loads chunks; left running, its dynamic imports can land
+// after the file's environment is torn down (EnvironmentTeardownError).
+vi.mock('@/utils/idleWork', () => ({ scheduleIdleWork: () => () => {} }));
+
 vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn(async () => () => {}),
   emit: vi.fn(async () => {}),
