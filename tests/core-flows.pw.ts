@@ -438,17 +438,22 @@ test('opening a scheduled draft cancels sending before editing', async ({ page }
 test('requires an explicit opt-in for third-party contact pictures and remembers it', async ({ page }) => {
   // Settings is a dialog over the mail: a reload lands in the mail, so each
   // check opens the section again from its link.
-  await page.goto('/settings?section=contacts');
   const consent = page.getByRole('switch', { name: 'Allow third-party contact pictures' });
+  // A cold dev server serves the lazy section behind the idle prefetch; on CI that took over 5 s.
+  const openSection = async () => {
+    await page.goto('/settings?section=contacts');
+    await expect(consent).toBeVisible({ timeout: 30_000 });
+  };
+  await openSection();
   await expect(consent).not.toBeChecked();
   await expect(page.getByText(/share address hashes with Gravatar and sender domains with Google and Cloudflare/)).toBeVisible();
   await page.getByText("Allow third-party contact pictures", { exact: true }).click();
   await expect(consent).toBeChecked();
-  await page.goto('/settings?section=contacts');
+  await openSection();
   await expect(consent).toBeChecked();
   await page.getByText("Allow third-party contact pictures", { exact: true }).click();
   await expect(consent).not.toBeChecked();
-  await page.goto('/settings?section=contacts');
+  await openSection();
   await expect(consent).not.toBeChecked();
 });
 
