@@ -29,6 +29,9 @@ const PREFS = {
   undo_send_seconds: 5,
   trash_auto_delete_days: 30,
   send_read_receipts: false,
+  body_window_days: 0,
+  otp_auto_copy: false,
+  otp_archive_on_copy: true,
 };
 
 beforeEach(() => {
@@ -292,5 +295,31 @@ describe('VIP senders', () => {
     await flushPromises();
     expect(backend.backendSetVipSender).not.toHaveBeenCalled();
     expect(wrapper.text()).toContain('Enter a full email address.');
+  });
+});
+
+describe('one-time code settings', () => {
+  it('defaults archive-on-copy on and auto-copy off, and persists changes', async () => {
+    vi.useFakeTimers();
+    try {
+      backend.backendGetNotificationPreferences.mockResolvedValue({ ...PREFS, enabled: true });
+      const wrapper = await mountSettings();
+      const otpBlock = wrapper.find('[data-testid="otp-settings"]');
+      const switches = otpBlock.findAll('input[role="switch"]');
+      expect(switches).toHaveLength(2);
+      expect((switches[0]!.element as HTMLInputElement).checked).toBe(false);
+      expect((switches[1]!.element as HTMLInputElement).checked).toBe(true);
+
+      await switches[0]!.setValue(true);
+      await switches[1]!.setValue(false);
+      vi.advanceTimersByTime(450);
+      await flushPromises();
+
+      expect(backend.backendSetNotificationPreferences).toHaveBeenCalledWith(
+        expect.objectContaining({ otp_auto_copy: true, otp_archive_on_copy: false }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

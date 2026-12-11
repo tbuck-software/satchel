@@ -104,6 +104,8 @@ export interface Message {
   sourcePayload?: { kind?: string; level?: string; url?: string; data?: unknown };
   /** Set from the preview, which omits the payload: marks a feed or hook item with no sender or recipients. */
   sourceKind?: string;
+  /** One-time passcode extracted locally from the message, when present. */
+  otpCode?: string | null;
 }
 
 export type ThreadCategory = 'personal' | 'updates' | 'promotions' | 'social';

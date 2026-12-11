@@ -6,7 +6,8 @@ import { useI18n } from 'vue-i18n';
 import Avatar from '@/components/common/Avatar.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
-import { Check, ChevronRight, Clock, Settings, SquarePen } from 'lucide';
+import { Check, ChevronRight, Clock, Copy, Settings, SquarePen } from 'lucide';
+import { formatOtpDisplay } from '@/utils/otp';
 import IconButton from '@/components/ui/IconButton.vue';
 import SectionHeading from '@/components/ui/SectionHeading.vue';
 import SkeletonRow from '@/components/ui/SkeletonRow.vue';
@@ -26,6 +27,8 @@ const snapshot = ref<BackendTraySnapshot | null>(null);
 const loading = ref(true);
 const loadError = ref('');
 const actingThreadId = ref<string | null>(null);
+const copiedOtpThreadId = ref<string | null>(null);
+let copiedOtpTimer: ReturnType<typeof setTimeout> | null = null;
 const actionError = ref('');
 let loadPromise: Promise<void> | null = null;
 
@@ -164,6 +167,34 @@ async function openThread(threadId: string) {
   await backendOpenTrayThread(threadId);
 }
 
+async function copyThreadOtp(thread: BackendTrayThread, event: MouseEvent) {
+  event.stopPropagation();
+  if (!thread.otp_code || actingThreadId.value) return;
+  actingThreadId.value = thread.id;
+  actionError.value = '';
+  try {
+    await backendActOnTrayThread(thread.id, 'copy_otp');
+    if (snapshot.value?.otp_archive_on_copy) {
+      snapshot.value = {
+        ...snapshot.value,
+        new_threads: snapshot.value.new_threads.filter((item) => item.id !== thread.id),
+      };
+    } else {
+      copiedOtpThreadId.value = thread.id;
+      if (copiedOtpTimer) clearTimeout(copiedOtpTimer);
+      copiedOtpTimer = setTimeout(() => {
+        copiedOtpThreadId.value = null;
+        copiedOtpTimer = null;
+      }, 2000);
+    }
+  } catch (error) {
+    const detail = backendErrorLabel(error);
+    actionError.value = t('tray.actionFailed', { detail });
+  } finally {
+    actingThreadId.value = null;
+  }
+}
+
 async function actOnThread(
   threadId: string,
   action: 'done' | 'waiting',
@@ -221,6 +252,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  if (copiedOtpTimer) clearTimeout(copiedOtpTimer);
   window.removeEventListener('keydown', onKeydown);
   window.removeEventListener('focus', onFocus);
   document.removeEventListener('visibilitychange', onVisibilityChange);
@@ -287,6 +319,20 @@ onBeforeUnmount(() => {
                 <span class="mail-subject">{{ threadSubject(thread) }}</span>
               </span>
             </button>
+            <div v-if="thread.otp_code" class="mail-card__otp">
+              <AppButton
+                size="sm"
+                :variant="copiedOtpThreadId === thread.id ? 'soft' : 'primary'"
+                :disabled="actingThreadId !== null"
+                :aria-label="t('tray.copyCode', { code: formatOtpDisplay(thread.otp_code) })"
+                @click="copyThreadOtp(thread, $event)"
+              >
+                <AppIcon :icon="copiedOtpThreadId === thread.id ? Check : Copy" size="sm" />
+                <span class="mail-card__otp-code">
+                  {{ copiedOtpThreadId === thread.id ? t('tray.codeCopied') : formatOtpDisplay(thread.otp_code) }}
+                </span>
+              </AppButton>
+            </div>
             <div
               class="mail-card__actions"
               :aria-busy="actingThreadId === thread.id"
@@ -512,6 +558,15 @@ onBeforeUnmount(() => {
   background: transparent;
   text-align: left;
   cursor: pointer;
+}
+
+.mail-card__otp {
+  padding: 6px 0 2px 46px;
+}
+
+.mail-card__otp-code {
+  font-family: var(--font-mono);
+  letter-spacing: 0.06em;
 }
 
 .mail-sender {

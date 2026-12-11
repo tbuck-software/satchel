@@ -30,6 +30,8 @@ export function nativeUiStrings(
     dock_settings: t('nativeUi.dock.settings'),
     dock_close_other_windows: t('nativeUi.dock.closeOtherWindows'),
     notification_archive: t('nativeUi.notifications.archive'),
+    notification_copy_code: t('nativeUi.notifications.copyCode'),
+    notification_code_copied: t('nativeUi.notifications.codeCopied'),
     notification_read: t('nativeUi.notifications.read'),
     notification_trash: t('nativeUi.notifications.trash'),
     notification_send_failed: t('nativeUi.notifications.sendFailed'),

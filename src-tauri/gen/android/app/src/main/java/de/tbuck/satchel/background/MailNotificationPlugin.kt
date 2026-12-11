@@ -59,6 +59,8 @@ class ShowMailNotificationArgs {
   var sound: Boolean = true
   var reply: String = SatchelNotifications.REPLY_COMPOSER
   var replyTarget: String? = null
+  var otpCode: String? = null
+  var otpArchiveOnCopy: Boolean = true
 }
 
 /**
@@ -233,6 +235,8 @@ class MailNotificationPlugin(private val activity: Activity) : Plugin(activity) 
         args.sound,
         args.reply,
         args.replyTarget,
+        args.otpCode,
+        args.otpArchiveOnCopy,
       )
       // A notification Android dropped resolves as well, carrying why. Only a
       // real handover failure rejects, so Rust can tell "not shown" from

@@ -256,7 +256,7 @@ export async function backendOpenTrayDestination(
 
 export async function backendActOnTrayThread(
   threadId: string,
-  action: 'done' | 'waiting',
+  action: 'done' | 'waiting' | 'copy_otp',
 ): Promise<void> {
   return invoke<void>('act_on_tray_thread', {
     input: { thread_id: threadId, action },

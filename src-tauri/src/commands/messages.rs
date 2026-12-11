@@ -155,6 +155,10 @@ pub struct MessageDto {
     /// Preview-only: the kind of source an item came from, which the preview
     /// cannot read off the payload it leaves out.
     pub source_kind: Option<String>,
+    /// One-time passcode extracted locally from the message, when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-types", ts(optional = nullable))]
+    pub otp_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -196,6 +200,10 @@ pub struct MessageBodyDto {
     /// Structured item data for source messages (feeds, webhooks). Sent with
     /// the body rather than the preview: it is only rendered beside a body.
     pub source_payload: Option<String>,
+    /// One-time passcode extracted locally from the loaded message body.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-types", ts(optional = nullable))]
+    pub otp_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -543,6 +551,16 @@ async fn message_bodies(
         };
 
         let body_loaded = dto.body_loaded || content_error.is_some();
+        let otp_code = if content_error.is_none() && !dto.is_draft && dto.source_payload.is_none() {
+            satchel_core::email::otp::extract_otp(
+                &dto.subject,
+                Some(&dto.body_text),
+                dto.body_html.as_deref(),
+            )
+            .map(|otp| otp.code)
+        } else {
+            None
+        };
         bodies.push(MessageBodyDto {
             id: dto.id,
             remote_uidvalidity: dto.remote_uidvalidity,
@@ -567,6 +585,7 @@ async fn message_bodies(
             auth_dkim: dto.auth_dkim,
             auth_dmarc: dto.auth_dmarc,
             source_payload: dto.source_payload,
+            otp_code,
         });
     }
 
@@ -599,6 +618,7 @@ fn withdraw_content(body: &mut MessageBodyDto, content_error: String) {
     body.body_html = None;
     body.snippet.clear();
     body.source_payload = None;
+    body.otp_code = None;
     body.body_loaded = true;
     // A verdict covers the body it was shown with, which is gone.
     body.pgp_state = None;
@@ -707,6 +727,13 @@ fn map_stored_message_row(row: MessageReadRecord) -> MessageDto {
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| snippet.clone());
     let body_html = row.body_html.filter(|value| !value.trim().is_empty());
+    let is_draft = row.is_draft.unwrap_or(0) > 0;
+    let otp_code = if !is_draft && row.source_payload.is_none() {
+        satchel_core::email::otp::extract_otp(&subject, Some(&body_text), body_html.as_deref())
+            .map(|otp| otp.code)
+    } else {
+        None
+    };
     MessageDto {
         id: row.id,
         remote_uidvalidity: saved_uidvalidity(row.remote_uidvalidity),
@@ -726,7 +753,7 @@ fn map_stored_message_row(row: MessageReadRecord) -> MessageDto {
         body_html,
         body_loaded: true,
         is_read: row.is_read.unwrap_or(1) > 0,
-        is_draft: row.is_draft.unwrap_or(0) > 0,
+        is_draft,
         pgp_state: None,
         pgp_error_detail: None,
         pgp_signer_name: None,
@@ -742,6 +769,7 @@ fn map_stored_message_row(row: MessageReadRecord) -> MessageDto {
         auth_dmarc: row.auth_dmarc.filter(|_| auth_verified),
         source_payload: row.source_payload,
         source_kind: None,
+        otp_code,
     }
 }
 
@@ -2037,6 +2065,7 @@ fn map_message_preview_row(row: MessagePreviewRecord) -> MessageDto {
         auth_dmarc: None,
         source_payload: None,
         source_kind: row.source_kind,
+        otp_code: None,
     }
 }
 
@@ -5048,6 +5077,7 @@ mod tests {
             auth_dkim: None,
             auth_dmarc: None,
             source_payload: None,
+            otp_code: None,
         };
         super::withdraw_content(&mut body, "changed".into());
         assert_eq!(body.content_error.as_deref(), Some("changed"));

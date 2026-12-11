@@ -7,7 +7,13 @@ import UIKit
 /// notification plugin used numeric identifiers and never wrote this metadata.
 enum SatchelManagedMailNotification {
     static let category = "satchel.mail"
+    static let otpCategory = "satchel.mail.otp"
+    static let copyOtpAction = "satchel.copy_otp"
     private static let identifierPrefix = "satchel-mail:"
+
+    static func isMailCategory(_ value: String) -> Bool {
+        value == category || value == otpCategory
+    }
 
     static func identifier(for eventId: String) -> String? {
         guard bounded(eventId) == eventId else { return nil }
@@ -22,16 +28,36 @@ enum SatchelManagedMailNotification {
         return trimmed
     }
 
-    static func userInfo(eventId: String, threadId: String?, accountId: String, sound: Bool) -> [String: Any] {
-        var info: [String: Any] = [
-            "satchel": ["eventId": eventId, "accountId": accountId, "sound": sound],
-        ]
+    static func userInfo(
+        eventId: String,
+        threadId: String?,
+        accountId: String,
+        sound: Bool,
+        otpCode: String? = nil,
+        otpArchiveOnCopy: Bool = true
+    ) -> [String: Any] {
+        var satchel: [String: Any] = ["eventId": eventId, "accountId": accountId, "sound": sound]
+        if let otp = bounded(otpCode) {
+            satchel["otpCode"] = otp
+            satchel["otpArchiveOnCopy"] = otpArchiveOnCopy
+        }
+        var info: [String: Any] = ["satchel": satchel]
         if let threadId = bounded(threadId) { info["__EXTRA__"] = ["threadId": threadId] }
         return info
     }
 
+    static func otpCode(userInfo: [AnyHashable: Any]) -> String? {
+        let managed = userInfo["satchel"] as? [String: Any]
+        return bounded(managed?["otpCode"] as? String)
+    }
+
+    static func otpArchiveOnCopy(userInfo: [AnyHashable: Any]) -> Bool {
+        let managed = userInfo["satchel"] as? [String: Any]
+        return managed?["otpArchiveOnCopy"] as? Bool ?? true
+    }
+
     static func eventId(identifier: String, category actualCategory: String, userInfo: [AnyHashable: Any]) -> String? {
-        guard actualCategory == category,
+        guard isMailCategory(actualCategory),
               let managed = userInfo["satchel"] as? [String: Any],
               let eventId = managed["eventId"] as? String,
               self.identifier(for: eventId) == identifier else { return nil }
@@ -113,8 +139,8 @@ enum SatchelNotificationResponse {
         actionId: String,
         inputValue: String? = nil
     ) -> SatchelNotificationResponse {
-        guard category == SatchelManagedMailNotification.category else { return .unrelated }
-        let supported = ["tap", "satchel.read", "satchel.archive", "satchel.reply"]
+        guard SatchelManagedMailNotification.isMailCategory(category) else { return .unrelated }
+        let supported = ["tap", "satchel.read", "satchel.archive", "satchel.reply", SatchelManagedMailNotification.copyOtpAction]
         guard supported.contains(actionId) else { return .ignored }
 
         // Also accept the direct and payload dictionaries used by earlier builds.

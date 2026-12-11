@@ -119,10 +119,23 @@ pub struct TrayThreadDto {
     pub subject: String,
     pub received_at: String,
     pub is_unread: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-types", ts(optional = nullable))]
+    pub otp_code: Option<String>,
 }
 
 impl From<satchel_core::db::tray::TrayThreadRow> for TrayThreadDto {
     fn from(row: satchel_core::db::tray::TrayThreadRow) -> Self {
+        let otp_code = if row.is_draft.unwrap_or(0) == 0 && row.is_sent.unwrap_or(0) == 0 {
+            satchel_core::email::otp::extract_otp(
+                &row.subject,
+                row.body_text.as_deref(),
+                row.body_html.as_deref(),
+            )
+            .map(|otp| otp.code)
+        } else {
+            None
+        };
         Self {
             id: row.id,
             sender_name: row.sender_name,
@@ -130,6 +143,7 @@ impl From<satchel_core::db::tray::TrayThreadRow> for TrayThreadDto {
             subject: row.subject,
             received_at: row.received_at,
             is_unread: row.is_unread,
+            otp_code,
         }
     }
 }
@@ -151,6 +165,7 @@ pub struct TrayCalendarEventDto {
 pub struct TraySnapshotDto {
     pub new_threads: Vec<TrayThreadDto>,
     pub upcoming_events: Vec<TrayCalendarEventDto>,
+    pub otp_archive_on_copy: bool,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -160,6 +175,7 @@ pub struct TraySnapshotDto {
 pub enum TrayThreadAction {
     Done,
     Waiting,
+    CopyOtp,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -781,9 +797,15 @@ pub async fn tray_snapshot(
     persist_current_pending_thread_ids(&app, write_pool.inner()).await?;
     refresh_account_visibility(&app, write_pool.inner()).await;
 
+    let otp_archive_on_copy =
+        crate::commands::notifications::load_preferences(pool.inner().as_ref())
+            .await
+            .otp_archive_on_copy;
+
     Ok(TraySnapshotDto {
         new_threads,
         upcoming_events,
+        otp_archive_on_copy,
     })
 }
 
@@ -827,6 +849,40 @@ pub async fn act_on_tray_thread(app: AppHandle, input: TrayThreadActionInput) ->
     }
 
     let pool = app.state::<SqlitePool>();
+    if input.action == TrayThreadAction::CopyOtp {
+        let Some(otp) = satchel_core::db::tray::latest_thread_otp(pool.inner(), thread_id)
+            .await
+            .map_err(CommandError::unexpected)?
+        else {
+            return Err(CommandError::new("backend.errors.trayMessageNotFound"));
+        };
+        use tauri_plugin_clipboard_manager::ClipboardExt;
+        app.clipboard()
+            .write_text(otp.code)
+            .map_err(CommandError::unexpected)?;
+        let prefs = crate::commands::notifications::load_preferences(pool.inner()).await;
+        if prefs.otp_archive_on_copy {
+            let state = app.state::<AppState>();
+            let outcome = crate::commands::threads::archive_threads_inner(
+                pool.inner(),
+                state.inner(),
+                crate::commands::threads::ThreadIdsInput {
+                    thread_ids: vec![thread_id.to_string()],
+                },
+            )
+            .await?;
+            let changes = crate::commands::threads::committed_changes(&outcome.committed);
+            #[cfg(target_os = "macos")]
+            crate::utils::mac_notify::dismiss_threads(vec![thread_id.to_string()]);
+            if !changes.is_empty() {
+                state
+                    .events
+                    .publish(crate::events::bus::AppEvent::ThreadsChanged(changes));
+            }
+        }
+        return Ok(());
+    }
+
     let current = satchel_core::db::tray::workflow_state(pool.inner(), thread_id)
         .await
         .map_err(CommandError::unexpected)?;
@@ -837,6 +893,7 @@ pub async fn act_on_tray_thread(app: AppHandle, input: TrayThreadActionInput) ->
     let to = match input.action {
         TrayThreadAction::Done => WorkflowState::Done,
         TrayThreadAction::Waiting => WorkflowState::Waiting,
+        TrayThreadAction::CopyOtp => unreachable!(),
     };
 
     if from == to {
@@ -1389,7 +1446,8 @@ mod tests {
              );
              CREATE TABLE messages (
                id TEXT PRIMARY KEY, thread_id TEXT, from_name TEXT,
-               from_address TEXT, date TEXT
+               from_address TEXT, date TEXT,
+               body_text TEXT, body_html TEXT, is_draft INTEGER, is_sent INTEGER
              );
              CREATE TABLE calendar_events (
                id TEXT PRIMARY KEY, account_id TEXT, uid TEXT, title TEXT,
@@ -1482,6 +1540,29 @@ mod tests {
         assert_eq!(threads.len(), 1);
         assert_eq!(threads[0].sender_name, "Mara Hoffmann");
         assert!(threads[0].is_unread);
+        assert_eq!(threads[0].otp_code, None);
+
+        // An incoming verification-code message surfaces its extracted code on the tray briefing.
+        sqlx::query(
+            "INSERT INTO threads (id, account_id, subject, last_message_date, unread_count)
+             VALUES ('otp-thread', 'account', 'Ihr Sicherheitscode', '2026-08-04T10:05:00Z', 1)",
+        )
+        .execute(&pool)
+        .await
+        .expect("otp thread");
+        sqlx::query(
+            "INSERT INTO messages (id, thread_id, from_name, from_address, date, body_text, is_draft, is_sent)
+             VALUES ('otp-msg', 'otp-thread', 'GitHub', 'noreply@github.com', '2026-08-04T10:05:00Z',
+                     'Ihr Sicherheitscode lautet: 482910', 0, 0)",
+        )
+        .execute(&pool)
+        .await
+        .expect("otp message");
+        let otp_threads = load_tray_threads(&pool, &["otp-thread".into()])
+            .await
+            .expect("otp tray threads");
+        assert_eq!(otp_threads.len(), 1);
+        assert_eq!(otp_threads[0].otp_code.as_deref(), Some("482910"));
 
         let events = load_upcoming_calendar_events(&pool)
             .await

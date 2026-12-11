@@ -6,4 +6,5 @@ export type TrayThreadDto = {
     subject: string;
     received_at: string;
     is_unread: boolean;
+    otp_code?: string | null;
 };

@@ -139,6 +139,16 @@ pub struct NotificationPreferences {
     /// keeps everything, which is what offline search over years of mail rests
     /// on.
     pub body_window_days: i64,
+    /// Desktop opt-in: copy recognized one-time codes to the clipboard on arrival.
+    #[serde(default)]
+    pub otp_auto_copy: bool,
+    /// Archive (mark as done) the email automatically after copying its one-time code.
+    #[serde(default = "default_true")]
+    pub otp_archive_on_copy: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for NotificationPreferences {
@@ -151,6 +161,8 @@ impl Default for NotificationPreferences {
             trash_auto_delete_days: 30,
             send_read_receipts: false,
             body_window_days: default_body_window_days(),
+            otp_auto_copy: false,
+            otp_archive_on_copy: true,
         }
     }
 }
@@ -583,6 +595,71 @@ async fn send_to_notification_daemon(title: &str, body: &str) -> Result<(), Stri
     Ok(())
 }
 
+/// Deliver an OTP notification through the desktop D-Bus notification daemon
+/// with a "Copy code" action button.
+#[cfg(target_os = "linux")]
+async fn send_linux_otp_notification(
+    app: &AppHandle,
+    title: &str,
+    body: &str,
+    thread_id: &str,
+    otp_code: &str,
+    archive_on_copy: bool,
+) -> Result<(), String> {
+    let copy_label = crate::commands::ui_strings::current().notification_copy_code;
+    let handle = notify_rust::Notification::new()
+        .summary(&decode_html_entities(title))
+        .body(&notification_body(&decode_html_entities(body)))
+        .action("copy_otp", &copy_label)
+        .auto_icon()
+        .show_async()
+        .await
+        .map_err(|error| reason_note(reason::DISPATCH_ERROR, error))?;
+
+    let app = app.clone();
+    let thread_id = thread_id.to_string();
+    let otp_code = otp_code.to_string();
+    tokio::task::spawn_blocking(move || {
+        handle.wait_for_action(|action| {
+            if action != "copy_otp" {
+                return;
+            }
+            use tauri_plugin_clipboard_manager::ClipboardExt;
+            if let Err(err) = app.clipboard().write_text(otp_code.clone()) {
+                tracing::warn!(target: "notify", %err, "linux OTP copy failed");
+                return;
+            }
+            if !archive_on_copy {
+                return;
+            }
+            let app_handle = app.clone();
+            let tid = thread_id.clone();
+            tauri::async_runtime::spawn(async move {
+                use tauri::Manager;
+                let pool = app_handle.state::<SqlitePool>();
+                let state = app_handle.state::<crate::AppState>();
+                if let Ok(outcome) = crate::commands::threads::archive_threads_inner(
+                    pool.inner(),
+                    state.inner(),
+                    crate::commands::threads::ThreadIdsInput {
+                        thread_ids: vec![tid],
+                    },
+                )
+                .await
+                {
+                    let changes = crate::commands::threads::committed_changes(&outcome.committed);
+                    if !changes.is_empty() {
+                        state
+                            .events
+                            .publish(crate::events::bus::AppEvent::ThreadsChanged(changes));
+                    }
+                }
+            });
+        });
+    });
+    Ok(())
+}
+
 /// Show a notification for a new mail that navigates to `thread_id` when clicked.
 ///
 /// On macOS the native `UserNotifications` path carries the thread id in the
@@ -616,6 +693,47 @@ pub async fn show_mail_notification(
     let subject = decode_html_entities(subject);
     let preview = decode_html_entities(preview);
 
+    let otp = satchel_core::db::messages::message_otp(pool.inner(), event_id)
+        .await
+        .ok()
+        .flatten();
+    let prefs = load_preferences(pool.inner()).await;
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let auto_copied = if let Some(ref otp) = otp {
+        if prefs.otp_auto_copy {
+            use tauri_plugin_clipboard_manager::ClipboardExt;
+            match app.clipboard().write_text(otp.code.clone()) {
+                Ok(()) => true,
+                Err(err) => {
+                    tracing::warn!(target: "notify", %err, "auto-copying OTP to clipboard failed");
+                    false
+                }
+            }
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let auto_copied = false;
+
+    let display_sender = match &otp {
+        Some(otp) => format!("{} · {}", otp.display, sender),
+        None => sender,
+    };
+    let display_subject = if auto_copied {
+        let copied = crate::commands::ui_strings::current().notification_code_copied;
+        if subject.is_empty() {
+            copied
+        } else {
+            format!("{copied} · {subject}")
+        }
+    } else {
+        subject
+    };
+
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         // Handing the mail over can succeed while the mobile OS still shows nothing.
@@ -640,13 +758,15 @@ pub async fn show_mail_notification(
             event_id,
             account_id,
             account_label,
-            &sender,
-            &subject,
+            &display_sender,
+            &display_subject,
             &preview,
             thread_id,
             sound,
             reply,
             reply_target.as_deref(),
+            otp.as_ref().map(|code| code.code.as_str()),
+            prefs.otp_archive_on_copy,
         )
         .await?;
         return Ok(mobile_delivery_outcome(&response));
@@ -654,7 +774,7 @@ pub async fn show_mail_notification(
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
-        let body = format!("{subject}\n{preview}");
+        let body = format!("{display_subject}\n{preview}");
 
         #[cfg(not(target_os = "macos"))]
         let fallback_reason: Option<String> = None;
@@ -674,7 +794,7 @@ pub async fn show_mail_notification(
             .await;
             match crate::utils::mac_notify::deliver(
                 event_id,
-                &sender,
+                &display_sender,
                 &body,
                 thread_id,
                 account_id,
@@ -682,6 +802,7 @@ pub async fn show_mail_notification(
                 sound,
                 reply,
                 reply_target.as_deref(),
+                otp.as_ref().map(|code| code.code.as_str()),
             )
             .await?
             {
@@ -700,6 +821,23 @@ pub async fn show_mail_notification(
             }
         };
 
+        #[cfg(target_os = "linux")]
+        if let Some(ref otp) = otp {
+            if send_linux_otp_notification(
+                app,
+                &display_sender,
+                &body,
+                thread_id,
+                &otp.code,
+                prefs.otp_archive_on_copy,
+            )
+            .await
+            .is_ok()
+            {
+                return Ok(MailDeliveryOutcome::Native);
+            }
+        }
+
         let body = notification_body(&body);
         // The category the frontend registered its actions under, the thread id the
         // action needs to act on, and a group so the system stacks a morning's mail
@@ -707,7 +845,7 @@ pub async fn show_mail_notification(
         let mut builder = app
             .notification()
             .builder()
-            .title(&sender)
+            .title(&display_sender)
             .body(&body)
             .large_body(&body)
             .action_type_id(MAIL_ACTION_TYPE)
@@ -1261,6 +1399,28 @@ pub async fn set_notification_preferences(
         &now,
     )
     .await?;
+    set_setting(
+        pool.inner(),
+        "notifications.otp_auto_copy",
+        if preferences.otp_auto_copy {
+            "true"
+        } else {
+            "false"
+        },
+        &now,
+    )
+    .await?;
+    set_setting(
+        pool.inner(),
+        "notifications.otp_archive_on_copy",
+        if preferences.otp_archive_on_copy {
+            "true"
+        } else {
+            "false"
+        },
+        &now,
+    )
+    .await?;
     Ok(preferences)
 }
 
@@ -1326,6 +1486,12 @@ pub async fn load_preferences(pool: &SqlitePool) -> NotificationPreferences {
         .and_then(|raw| raw.parse::<i64>().ok())
         .map(|n| n.clamp(0, 3650))
         .unwrap_or_else(default_body_window_days);
+    let otp_auto_copy = read_bool(pool, "notifications.otp_auto_copy")
+        .await
+        .unwrap_or(false);
+    let otp_archive_on_copy = read_bool(pool, "notifications.otp_archive_on_copy")
+        .await
+        .unwrap_or(true);
     NotificationPreferences {
         body_window_days,
         enabled,
@@ -1334,6 +1500,8 @@ pub async fn load_preferences(pool: &SqlitePool) -> NotificationPreferences {
         undo_send_seconds,
         trash_auto_delete_days,
         send_read_receipts,
+        otp_auto_copy,
+        otp_archive_on_copy,
     }
 }
 

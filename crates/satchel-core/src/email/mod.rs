@@ -4,6 +4,7 @@ pub mod composer;
 pub mod decrypted;
 pub mod mbox;
 pub mod mime_type;
+pub mod otp;
 pub mod pgp_mime;
 pub mod renderer;
 pub mod sanitizer;

@@ -31,6 +31,7 @@ import InvitationCard from './InvitationCard.vue';
 import PgpStatusCard from './PgpStatusCard.vue';
 import SmimeStatusCard from './SmimeStatusCard.vue';
 import MessageSecurityBadge from './MessageSecurityBadge.vue';
+import OtpCodeBanner from './OtpCodeBanner.vue';
 import UnsubscribeBanner from './UnsubscribeBanner.vue';
 import MessageSourceDialog from './MessageSourceDialog.vue';
 import MessageRecipientDetails from './MessageRecipientDetails.vue';
@@ -775,6 +776,14 @@ function openSenderDetails() {
 
     <!-- Calendar invite (auto-detected ICS) -->
     <InvitationCard v-if="matchingInvite" :invite="matchingInvite" />
+
+    <!-- One-time passcode (extracted locally) -->
+    <OtpCodeBanner
+      v-if="props.message.otpCode"
+      class="message-notice"
+      :code="props.message.otpCode"
+      :thread-id="props.message.threadId"
+    />
 
     <!-- Newsletter / List-Unsubscribe -->
     <UnsubscribeBanner

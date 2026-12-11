@@ -5196,6 +5196,18 @@ export default {
                         "kind": "value"
                     }
                 },
+                "otp_archive_on_copy": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "otp_auto_copy": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
                 "scope": {
                     "required": true,
                     "shape": {
@@ -7436,6 +7448,18 @@ export default {
                     }
                 },
                 "notification_channel_name": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "notification_code_copied": {
+                    "required": false,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "notification_copy_code": {
                     "required": false,
                     "shape": {
                         "kind": "value"

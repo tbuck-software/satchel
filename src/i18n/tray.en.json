@@ -32,6 +32,8 @@
     "briefing": "Satchel briefing",
     "calendar": "Calendar",
     "calendarSettings": "Calendar settings",
+    "codeCopied": "Copied",
+    "copyCode": "Copy code {code}",
     "demo": {
       "projectMeeting": "Project meeting",
       "releaseApproval": "Sign-off for the next Satchel release",

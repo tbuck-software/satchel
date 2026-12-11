@@ -22,6 +22,7 @@ pub struct TrayPreferencesDto {
 pub struct TraySnapshotDto {
     pub new_threads: Vec<serde_json::Value>,
     pub upcoming_events: Vec<serde_json::Value>,
+    pub otp_archive_on_copy: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

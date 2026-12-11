@@ -13,8 +13,10 @@ export interface NotificationActionPayload {
 
 /** Identifiers shared with the Rust side and the registered action type. */
 export const MAIL_ACTION_TYPE = 'satchel.mail';
+export const MAIL_OTP_ACTION_TYPE = 'satchel.mail.otp';
 export const MAIL_ACTIONS = {
   archive: 'satchel.archive',
+  copyOtp: 'satchel.copy_otp',
   read: 'satchel.read',
   reply: 'satchel.reply',
 } as const;

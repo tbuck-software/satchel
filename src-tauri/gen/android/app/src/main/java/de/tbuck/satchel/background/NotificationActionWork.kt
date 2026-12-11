@@ -329,6 +329,8 @@ internal fun runBackgroundMailSync(
           notification.optBoolean("sound", true),
           notification.optString("reply", SatchelNotifications.REPLY_COMPOSER),
           notification.optString("replyTarget", "").takeIf { !notification.isNull("replyTarget") && it.isNotEmpty() },
+          notification.optString("otpCode", "").takeIf { !notification.isNull("otpCode") && it.isNotEmpty() },
+          notification.optBoolean("otpArchiveOnCopy", true),
         )
         acknowledgements.put(
           JSONObject()

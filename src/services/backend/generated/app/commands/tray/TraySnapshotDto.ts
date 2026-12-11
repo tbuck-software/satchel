@@ -4,4 +4,5 @@ import type { TrayThreadDto } from "./TrayThreadDto";
 export type TraySnapshotDto = {
     new_threads: Array<TrayThreadDto>;
     upcoming_events: Array<TrayCalendarEventDto>;
+    otp_archive_on_copy: boolean;
 };
