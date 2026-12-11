@@ -491,6 +491,16 @@ pub async fn trash_threads(
         .map(|(_, receipt)| receipt)
 }
 
+/// Trash for a caller that drains the provider moves itself, such as
+/// Android's notification worker: the queued row ids beside the receipt.
+pub async fn trash_threads_queued(
+    pool: &SqlitePool,
+    queue: &SyncQueue,
+    ids: &[String],
+) -> Result<(Vec<String>, TrashReceipt), String> {
+    move_threads_with_receipt(pool, queue, ids, MoveTarget::Trash, true).await
+}
+
 /// Spam reuses the trash receipt, so the same Undo moves every message back to
 /// the folder it came from and restores the workflow state. The filter learns
 /// the messages as spam under that receipt; the Undo unlearns them.

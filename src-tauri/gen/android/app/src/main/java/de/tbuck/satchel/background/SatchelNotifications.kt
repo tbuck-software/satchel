@@ -13,6 +13,14 @@ import android.content.Context
 import android.content.Intent
 import android.os.PersistableBundle
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.BitmapShader
+import android.graphics.Canvas
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Shader
+import android.util.Base64
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -36,6 +44,7 @@ object NativeUiStrings {
   const val ARCHIVE = "notification_archive"
   const val COPY_CODE = "notification_copy_code"
   const val READ = "notification_read"
+  const val TRASH = "notification_trash"
   const val CHANNEL_NAME = "notification_channel_name"
   const val CHANNEL_DESCRIPTION = "notification_channel_description"
   const val NEW_MESSAGE = "notification_new_message"
@@ -99,6 +108,7 @@ object SatchelNotifications {
   const val ACTION_ARCHIVE = "satchel.archive"
   const val ACTION_COPY_OTP = "satchel.copy_otp"
   const val ACTION_READ = "satchel.read"
+  const val ACTION_TRASH = "satchel.trash"
   const val ACTION_REPLY = "satchel.reply"
   const val EXTRA_OTP_CODE = "satchel.otpCode"
   const val EXTRA_OTP_ARCHIVE_ON_COPY = "satchel.otpArchiveOnCopy"
@@ -158,6 +168,7 @@ object SatchelNotifications {
     replyTarget: String? = null,
     otpCode: String? = null,
     otpArchiveOnCopy: Boolean = true,
+    avatar: String? = null,
   ): String? {
     ensureChannel(context)
     if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return REASON_PERMISSION_DENIED
@@ -187,6 +198,7 @@ object SatchelNotifications {
       .setContentTitle(safeSender)
       .setContentText(safeSubject)
       .setSubText(safeAccountLabel)
+      .setLargeIcon(avatarBitmap(avatar))
       .setStyle(
         NotificationCompat.BigTextStyle()
           .setBigContentTitle(safeSender)
@@ -222,9 +234,13 @@ object SatchelNotifications {
       notification
         .addAction(R.drawable.ic_notification, NativeUiStrings.get(context, NativeUiStrings.ARCHIVE), backgroundActionIntent(context, eventId, threadId, ACTION_ARCHIVE))
         .addAction(R.drawable.ic_notification, NativeUiStrings.get(context, NativeUiStrings.READ), backgroundActionIntent(context, eventId, threadId, ACTION_READ))
-      if (cleanOtp == null) {
-        val encrypted = reply == REPLY_CHAT_ENCRYPTED
-        val chat = encrypted || reply == REPLY_CHAT || reply == REPLY_CHAT_COMPOSER
+      val encrypted = reply == REPLY_CHAT_ENCRYPTED
+      val chat = encrypted || reply == REPLY_CHAT || reply == REPLY_CHAT_COMPOSER
+      // Mail is answered after a tap opens it; Delete is what it lacks without
+      // opening. A chat line keeps Reply, as messengers do.
+      if (cleanOtp == null && !chat) {
+        notification.addAction(R.drawable.ic_notification, NativeUiStrings.get(context, NativeUiStrings.TRASH), backgroundActionIntent(context, eventId, threadId, ACTION_TRASH))
+      } else if (cleanOtp == null) {
         val inline = (reply == REPLY_DIRECT || reply == REPLY_CHAT || encrypted) &&
           NotificationReplyScheduler.supported
         if (inline && !replyTarget.isNullOrBlank()) {
@@ -258,6 +274,7 @@ object SatchelNotifications {
       .setContentTitle(kept.getString(EXTRA_SENDER))
       .setContentText(kept.getString(EXTRA_SUBJECT))
       .setSubText(kept.getString(EXTRA_ACCOUNT_LABEL))
+      .setLargeIcon(posted.getLargeIcon())
       .setContentIntent(posted.contentIntent)
       .setAutoCancel(true)
       .setOnlyAlertOnce(true)
@@ -409,6 +426,28 @@ object SatchelNotifications {
     notificationManager.notify(summaryId, summary)
   }
 
+  /**
+   * The sender's picture, round like the avatars in the app. Rust sends only
+   * raster data URLs; anything Android cannot decode posts without one.
+   */
+  internal fun avatarBitmap(dataUrl: String?): Bitmap? {
+    val encoded = dataUrl?.substringAfter(";base64,", "")?.takeIf(String::isNotEmpty) ?: return null
+    val source = runCatching {
+      val bytes = Base64.decode(encoded, Base64.DEFAULT)
+      BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    }.getOrNull() ?: return null
+    val size = minOf(source.width, source.height)
+    if (size <= 0) return null
+    val round = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val shader = BitmapShader(source, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+      setLocalMatrix(Matrix().apply {
+        setTranslate(-(source.width - size) / 2f, -(source.height - size) / 2f)
+      })
+    }
+    Canvas(round).drawCircle(size / 2f, size / 2f, size / 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { this.shader = shader })
+    return round
+  }
+
   private fun groupKey(accountId: String): String = "$GROUP_KEY.$accountId"
 
   private fun summaryId(groupKey: String): Int = "summary:$groupKey".hashCode() and Int.MAX_VALUE
@@ -438,7 +477,7 @@ object SatchelNotifications {
   }
 
   private fun backgroundActionIntent(context: Context, eventId: String, threadId: String, actionId: String): PendingIntent {
-    require(actionId == ACTION_ARCHIVE || actionId == ACTION_READ)
+    require(actionId == ACTION_ARCHIVE || actionId == ACTION_READ || actionId == ACTION_TRASH)
     val intent = Intent(context, NotificationActionReceiver::class.java).apply {
       action = NotificationActionReceiver.ACTION_NOTIFICATION_ACTION
       data = notificationUri(actionId, eventId)
@@ -571,7 +610,9 @@ class NotificationActionReceiver : BroadcastReceiver() {
       }
       return
     }
-    if (actionId != SatchelNotifications.ACTION_ARCHIVE && actionId != SatchelNotifications.ACTION_READ) return
+    if (actionId != SatchelNotifications.ACTION_ARCHIVE && actionId != SatchelNotifications.ACTION_READ &&
+      actionId != SatchelNotifications.ACTION_TRASH
+    ) return
     val threadId = intent.getStringExtra(SatchelNotifications.EXTRA_THREAD_ID)
       ?.trim()
       ?.takeIf { it.isNotEmpty() && it.length <= 512 }

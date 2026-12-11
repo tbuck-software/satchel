@@ -753,6 +753,10 @@ pub async fn show_mail_notification(
         };
         #[cfg(not(target_os = "android"))]
         let (reply, reply_target) = ("composer", None::<String>);
+        #[cfg(target_os = "android")]
+        let avatar = sender_avatar(pool.inner(), event_id).await;
+        #[cfg(not(target_os = "android"))]
+        let avatar = None::<String>;
         let response = crate::commands::mobile_notifications::show_mobile_mail_notification(
             app,
             event_id,
@@ -767,6 +771,7 @@ pub async fn show_mail_notification(
             reply_target.as_deref(),
             otp.as_ref().map(|code| code.code.as_str()),
             prefs.otp_archive_on_copy,
+            avatar.as_deref(),
         )
         .await?;
         return Ok(mobile_delivery_outcome(&response));
@@ -865,6 +870,20 @@ pub async fn show_mail_notification(
             None => MailDeliveryOutcome::Native,
         })
     }
+}
+
+/// The sender's picture for an Android notification. A failed lookup posts
+/// the notification without one.
+#[cfg(target_os = "android")]
+pub(crate) async fn sender_avatar(pool: &SqlitePool, event_id: &str) -> Option<String> {
+    satchel_core::db::contacts::ContactRepository::new(pool)
+        .sender_avatar_for_message(event_id)
+        .await
+        .inspect_err(
+            |error| tracing::debug!(target: "notify", %error, "sender avatar lookup failed"),
+        )
+        .ok()
+        .flatten()
 }
 
 /// The reason code written to the row for each way a banner is dropped.

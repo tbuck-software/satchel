@@ -5947,13 +5947,15 @@ pub fn build_snippet(subject: &str, body_text: Option<&str>, body_html: Option<&
     };
 
     if let Some(body) = body_text {
-        if let Some(snippet) = snippet_from(body) {
+        if let Some(snippet) = snippet_from(&crate::email::preview::preview_body(body)) {
             return snippet;
         }
     }
 
     if let Some(html) = body_html {
-        if let Some(snippet) = snippet_from(&html_snippet_text(html)) {
+        if let Some(snippet) = snippet_from(&crate::email::preview::preview_body(
+            &html_snippet_text(html),
+        )) {
             return snippet;
         }
     }
@@ -5971,10 +5973,15 @@ fn html_snippet_text(html: &str) -> String {
         .add_clean_content_tags(&["title"])
         .clean(html)
         .to_string();
-    crate::email::text::strip_html_tags(&visible_html)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    // Line breaks the markup draws, so the preview can find where the
+    // signature starts. Ammonia has already normalised the tag spelling.
+    let mut lined = visible_html;
+    for tag in [
+        "<br>", "</p>", "</div>", "</li>", "</tr>", "</h1>", "</h2>", "</h3>",
+    ] {
+        lined = lined.replace(tag, &format!("{tag}\n"));
+    }
+    crate::email::text::strip_html_tags(&lined.replace("&nbsp;", " "))
 }
 
 /// How far ahead of the ingest a `Date` header may point before it stops
@@ -7912,6 +7919,20 @@ mod tests {
                 Some("<style>* { margin: 0; }</style>")
             ),
             "Antwort abgegeben"
+        );
+    }
+
+    #[test]
+    fn snippet_stops_before_the_signature_and_skips_inline_image_markers() {
+        let text = "Hi Torben,\r\nvielen Dank.\r\n\r\nFreundliche Grüße\r\nMike Vormann | Inhaber\r\n[cid:image004.jpg@01DD7B68.39CBDDA0]\r\nSEOSCHEUNE";
+        assert_eq!(
+            build_snippet("Re: Anmeldung", Some(text), None),
+            "Hi Torben, vielen Dank."
+        );
+        let html = "<div>Hi Torben,<br>vielen Dank.</div><p>Freundliche Gr&uuml;&szlig;e<br>Mike Vormann</p><p><img src=\"cid:image004.jpg\"> SEOSCHEUNE</p>";
+        assert_eq!(
+            build_snippet("Re: Anmeldung", None, Some(html)),
+            "Hi Torben, vielen Dank."
         );
     }
 

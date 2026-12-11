@@ -33,22 +33,29 @@ class NotificationReplyTest {
 
   private fun replyActions() = banner().actions.filter { it.title == "Reply" }
 
-  @Test fun onlyADirectReplyHasATextField() {
-    post("direct", "ann@x.test")
+  @Test fun onlyADirectChatReplyHasATextField() {
+    post("chat", "ann@x.test")
     assertEquals(SatchelNotifications.KEY_REPLY_TEXT, replyActions().single().remoteInputs.single().resultKey)
     manager.cancelAll()
-    post("composer", null)
+    post("chat_composer", null)
     assertNull(replyActions().single().remoteInputs)
     manager.cancelAll()
-    post("direct", null)
+    post("chat", null)
     assertNull(replyActions().single().remoteInputs)
-    manager.cancelAll()
-    post("none", null)
-    assertTrue(replyActions().isEmpty())
+  }
+
+  /** Mail is answered after a tap opens it; its third action is Delete. */
+  @Test fun mailOffersDeleteInsteadOfReply() {
+    for (mode in listOf("direct", "composer", "none")) {
+      post(mode, "ann@x.test")
+      assertTrue(replyActions().isEmpty())
+      assertEquals("Delete", banner().actions.last().title)
+      manager.cancelAll()
+    }
   }
 
   @Test fun theTypedTextIsKeptBeforeAnythingElseRuns() {
-    post("direct", "ann@x.test")
+    post("chat", "ann@x.test")
     val action = replyActions().single()
     val intent = shadowOf(action.actionIntent).savedIntent
     RemoteInput.addResultsToIntent(
@@ -163,12 +170,12 @@ class NotificationReplyTest {
   @Test
   @Config(sdk = [26, 30])
   fun belowAndroid12ReplyOpensTheAppAndNoWorkerRuns() {
-    for (mode in listOf("direct", "chat", "chat_encrypted", "chat_composer", "composer")) {
+    for (mode in listOf("chat", "chat_encrypted", "chat_composer")) {
       post(mode, "ann@x.test")
       val action = replyActions().single()
       assertNull(action.remoteInputs)
       assertTrue(shadowOf(action.actionIntent).isActivityIntent)
-      assertCarriesTheTarget(shadowOf(action.actionIntent).savedIntent, mode.startsWith("chat"))
+      assertCarriesTheTarget(shadowOf(action.actionIntent).savedIntent, true)
       manager.cancelAll()
     }
     assertFalse(NotificationReplyScheduler.enqueue(context, "r-1"))
@@ -181,13 +188,13 @@ class NotificationReplyTest {
   @Test
   @Config(sdk = [31, 34])
   fun fromAndroid12ReplyAsksForTheUnlock() {
-    for (mode in listOf("direct", "chat", "chat_encrypted")) {
+    for (mode in listOf("chat", "chat_encrypted")) {
       post(mode, "ann@x.test")
       val action = replyActions().single()
       assertNotNull(action.remoteInputs)
       assertTrue(action.isAuthenticationRequired)
       val intent = shadowOf(action.actionIntent).savedIntent
-      assertEquals(mode != "direct", intent.getBooleanExtra(SatchelNotifications.EXTRA_REPLY_CHAT, false))
+      assertTrue(intent.getBooleanExtra(SatchelNotifications.EXTRA_REPLY_CHAT, false))
       assertEquals(
         mode == "chat_encrypted",
         intent.getBooleanExtra(SatchelNotifications.EXTRA_REPLY_ENCRYPTED, false),
