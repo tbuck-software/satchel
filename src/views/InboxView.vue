@@ -1269,6 +1269,11 @@ function acceptExistingSenders() {
   border-bottom: 1px solid var(--border-color-muted);
 }
 
+/* The title starts on the list's icon column: avatars, glyphs, the search icon. */
+.list-pane .inbox-header {
+  padding-inline-start: var(--space-5);
+}
+
 .inbox-layout--single {
   grid-template-columns: minmax(0, 1fr);
 }
@@ -1285,7 +1290,7 @@ function acceptExistingSenders() {
   display: flex;
   align-items: center;
   gap: var(--space-xs);
-  padding: 0 var(--space-lg) var(--space-2-5);
+  padding: 0 var(--space-sm) var(--space-2-5);
   background: var(--bg-list);
   overflow-x: auto;
   scrollbar-width: none;

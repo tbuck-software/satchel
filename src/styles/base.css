@@ -10,6 +10,7 @@
     --satchel-safe-area-bottom: env(safe-area-inset-bottom, 0px);
     --satchel-safe-area-left: env(safe-area-inset-left, 0px);
     --satchel-window-chrome-height: 38px;
+    --scrollbar-size: 6px;
   }
 
   *,
@@ -44,8 +45,8 @@
 
   /* Thin custom scrollbars */
   ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
+    width: var(--scrollbar-size);
+    height: var(--scrollbar-size);
   }
 
   ::-webkit-scrollbar-track {
