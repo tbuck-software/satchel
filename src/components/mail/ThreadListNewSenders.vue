@@ -13,6 +13,7 @@ import {
   newSenderNames,
   visibleNewSenders,
 } from '@/utils/newSenderStack';
+import { detectSenderSpoofing } from '@/utils/senderSpoofing';
 
 /**
  * The new-sender review as a section of the list: one banner line, and while
@@ -41,6 +42,9 @@ const emit = defineEmits<{
 }>();
 
 const footer = computed(() => newSenderFooter(props.stack, props.setupComplete));
+// Checked here, not in the list projection: the confusables table stays out of startup.
+const spoofing = computed(() => new Map(visibleNewSenders(props.stack, props.expanded)
+  .map((sender) => [sender.id, detectSenderSpoofing(sender.displayName, sender.senderEmail)?.text ?? null])));
 </script>
 
 <template>
@@ -106,9 +110,9 @@ const footer = computed(() => newSenderFooter(props.stack, props.setupComplete))
               <span class="mt-0.5 block truncate text-xs text-secondary" :title="sender.senderEmail">{{ sender.senderEmail }}</span>
               <span
                 class="mt-0.5 block truncate text-xs"
-                :class="sender.spoofingText ? 'font-medium text-accent-red' : 'text-tertiary'"
+                :class="spoofing.get(sender.id) ? 'font-medium text-accent-red' : 'text-tertiary'"
               >
-                {{ sender.spoofingText || sender.subject || sender.previewText }}
+                {{ spoofing.get(sender.id) || sender.subject || sender.previewText }}
               </span>
             </span>
           </CardButton>

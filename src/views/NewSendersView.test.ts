@@ -97,7 +97,7 @@ function makeSender(overrides: Partial<NewSenderGroup> = {}): NewSenderGroup {
     lastMessageAtMs: Date.parse('2026-08-31T10:00:00.000Z'),
     threadIds: ['thread-1'],
     topThreadId: 'thread-1',
-    spoofingText: null,
+    displayName: 'Ada Lovelace',
     ...overrides,
   };
 }
@@ -358,5 +358,18 @@ describe('NewSendersView', () => {
 
     expect(harness.selectThread).toHaveBeenCalledWith('thread-to-open');
     expect(harness.push).toHaveBeenCalledWith({ name: 'inbox' });
+  });
+
+  it('warns when the display name claims a brand the address does not belong to', async () => {
+    harness.threads.newSenderStack = makeStack([
+      makeSender({ id: 'n26', displayName: 'N26', senderName: 'N26', senderEmail: 'kundensicherheitscenter@hashtagmediapoint.com' }),
+      makeSender({ id: 'honest' }),
+    ]);
+    const wrapper = render();
+    await flushPromises();
+
+    const warnings = wrapper.findAll('.spoofing');
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]!.text()).toContain('N26');
   });
 });

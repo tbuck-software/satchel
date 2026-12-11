@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { shallowMount } from '@vue/test-utils';
-import { describe, expect, it } from 'vitest';
+import { flushPromises, shallowMount } from '@vue/test-utils';
+import { describe, expect, it, vi } from 'vitest';
 import type { NewSenderStack } from '@/stores/threads';
 import type { ThreadListEntry } from '@/utils/threadList';
 import ThreadGroupList from './ThreadGroupList.vue';
@@ -61,8 +61,8 @@ const ITEMS = [
   },
 ] as unknown as ThreadListEntry[];
 
-function mountList(phoneLayout: boolean) {
-  return shallowMount(ThreadGroupList, {
+async function mountList(phoneLayout: boolean) {
+  const wrapper = shallowMount(ThreadGroupList, {
     props: {
       items: ITEMS,
       selectedThreadIds: [],
@@ -71,16 +71,25 @@ function mountList(phoneLayout: boolean) {
       bulkBusy: false,
       phoneLayout,
     },
-    global: { stubs: { CardButton: false, AppButton: false, AppIcon: false, ThreadListNewSenders: false } },
+    // New senders loads as its own chunk, behind Vue's async wrapper.
+    global: { stubs: { CardButton: false, AppButton: false, AppIcon: false, AsyncComponentWrapper: false, ThreadListNewSenders: false } },
   });
+  await vi.waitFor(async () => {
+    await flushPromises();
+    expect(wrapper.find('section[aria-label="New senders"]').exists()).toBe(true);
+  });
+  return wrapper;
 }
 
-const heightOf = (wrapper: ReturnType<typeof mountList>, label: string) =>
-  wrapper.get(`section[aria-label="${label}"]`).attributes('style');
+/** The list sets each section's height; New senders gets it on the wrapper around its chunk. */
+const heightOf = (wrapper: Awaited<ReturnType<typeof mountList>>, label: string) => {
+  const section = wrapper.get(`section[aria-label="${label}"]`).element;
+  return (section.getAttribute('style') ?? section.parentElement!.getAttribute('style')) ?? '';
+};
 
 describe('phone Inbox list', () => {
   it('draws New senders as a plain row with Review as its own target', async () => {
-    const wrapper = mountList(true);
+    const wrapper = await mountList(true);
 
     // The card's surface and padding come off under the phone modifier.
     expect(wrapper.get('.thread-list-scroller').classes()).toContain('thread-list--phone');
@@ -98,7 +107,7 @@ describe('phone Inbox list', () => {
   });
 
   it('shows two priority mails and a 44px row to the rest', async () => {
-    const wrapper = mountList(true);
+    const wrapper = await mountList(true);
 
     // Padding, header, two rows, the "more" row; header and row read the
     // section's own header height.
@@ -113,8 +122,8 @@ describe('phone Inbox list', () => {
     expect(wrapper.emitted('openBucket')).toEqual([['bucket-priority']]);
   });
 
-  it('leaves the desktop card, header and caption as they were', () => {
-    const wrapper = mountList(false);
+  it('leaves the desktop card, header and caption as they were', async () => {
+    const wrapper = await mountList(false);
 
     expect(wrapper.get('.thread-list-scroller').classes()).not.toContain('thread-list--phone');
     expect(heightOf(wrapper, 'New senders')).toContain('height: 60px');

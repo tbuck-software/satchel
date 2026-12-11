@@ -220,6 +220,8 @@ export const FIRST_PAINT = [
   'src/components/layout/SidebarAgenda.vue',
   'src/components/layout/ShellStatusChip.vue',
   'src/components/layout/ComposeFab.vue',
+  // Inbox section whenever new senders wait; lazy for its spoofing table, not its strings.
+  'src/components/mail/ThreadListNewSenders.vue',
 ];
 
 /**

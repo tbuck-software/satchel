@@ -6,7 +6,6 @@ import { t } from '@/i18n/runtime';
 import { localeFormatter } from '@/utils/listTime';
 import { participantDisplayName } from '@/utils/mailIdentity';
 import { isPersonalMailboxDomain, senderDomain } from '@/utils/senderDomains';
-import { detectSenderSpoofing } from '@/utils/senderSpoofing';
 import { detectCiProject } from '@/utils/ciNotifications';
 import { detectNotificationBundle } from '@/utils/notificationBundles';
 
@@ -69,8 +68,8 @@ export interface NewSenderGroup {
   lastMessageAtMs: number;
   threadIds: string[];
   topThreadId: string;
-  /** Display-name brand mismatch warning; null when the sender looks honest. */
-  spoofingText: string | null;
+  /** The sender's own display name, for the spoofing check where the review is shown. */
+  displayName: string | null;
 }
 
 export interface NewSenderDomainSuggestion {
@@ -827,7 +826,7 @@ export function buildNewSenderStack(
         lastMessageAtMs: topThread.lastMessageAtMs,
         threadIds: sortedThreads.map((thread) => thread.id),
         topThreadId: topThread.id,
-        spoofingText: detectSenderSpoofing(sender?.name, senderEmail)?.text ?? null,
+        displayName: sender.name || null,
       } satisfies NewSenderGroup;
     })
     .filter((group): group is NewSenderGroup => group !== null)

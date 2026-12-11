@@ -3,7 +3,7 @@ import AppIcon from '@/components/ui/AppIcon.vue';
 import { Check, ChevronRight, Zap } from 'lucide';
 import EmptyState from '@/components/ui/EmptyState.vue';
 import CardButton from '@/components/ui/CardButton.vue';
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { Thread } from '@/types/mail';
 import type { BackendTopic } from '@/types/topics';
@@ -18,11 +18,12 @@ import ThreadGroupCard from '@/components/mail/ThreadGroupCard.vue';
 import ThreadListBucketRow from '@/components/mail/ThreadListBucketRow.vue';
 import ThreadListFolderSection from '@/components/mail/ThreadListFolderSection.vue';
 import ThreadListItem from '@/components/mail/ThreadListItem.vue';
-import ThreadListNewSenders from '@/components/mail/ThreadListNewSenders.vue';
 import ErrorState from '@/components/ui/ErrorState.vue';
 import SkeletonRow from '@/components/ui/SkeletonRow.vue';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { newSenderFooter, visibleNewSenders } from '@/utils/newSenderStack';
+// Lazy with its spoofing check (confusables table); the wrapper below keeps the row height meanwhile.
+const ThreadListNewSenders = defineAsyncComponent(() => import('@/components/mail/ThreadListNewSenders.vue'));
 import { registerListScrollTop } from '@/composables/listScrollTop';
 
 const props = defineProps<{
@@ -914,22 +915,23 @@ onBeforeUnmount(() => {
               </SectionHeading>
             </div>
 
-            <ThreadListNewSenders
-              v-else-if="item.kind === 'new-sender-stack'"
-              :style="{ height: `${itemHeight(item)}px` }"
-              :stack="item.stack"
-              :expanded="Boolean(props.newSendersExpanded)"
-              :setup-complete="props.senderReviewSetupComplete"
-              :compact="phoneTypeScale"
-              :keyboard-navigation-active="props.keyboardNavigationActive"
-              :focused-target-key="props.focusedTargetKey"
-              @toggle="emit('toggleNewSenders')"
-              @open-all="emit('openNewSenders')"
-              @accept-existing="emit('acceptExistingSenders')"
-              @accept-domain="emit('acceptDomain', $event)"
-              @sender-action="emit('newSenderAction', $event)"
-              @activate-sender="activateSender"
-            />
+            <div v-else-if="item.kind === 'new-sender-stack'" :style="{ height: `${itemHeight(item)}px` }">
+              <ThreadListNewSenders
+                class="h-full"
+                :stack="item.stack"
+                :expanded="Boolean(props.newSendersExpanded)"
+                :setup-complete="props.senderReviewSetupComplete"
+                :compact="phoneTypeScale"
+                :keyboard-navigation-active="props.keyboardNavigationActive"
+                :focused-target-key="props.focusedTargetKey"
+                @toggle="emit('toggleNewSenders')"
+                @open-all="emit('openNewSenders')"
+                @accept-existing="emit('acceptExistingSenders')"
+                @accept-domain="emit('acceptDomain', $event)"
+                @sender-action="emit('newSenderAction', $event)"
+                @activate-sender="activateSender"
+              />
+            </div>
 
             <ThreadListBucketRow
               v-else-if="item.kind === 'bucket'"
