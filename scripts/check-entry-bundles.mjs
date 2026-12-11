@@ -145,9 +145,12 @@ const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
  * Main 226 KiB since 2026-12-11, as a stopgap: 225,683 → 230,359 B over
  * 2026-12-09/10, then email OTP access (#216) added 66 B (messages store, entry)
  * to 230,430 B, 30 B over. Finding and moving that growth back out of startup
- * is a follow-up that should return this to 225 KiB. */
+ * is a follow-up that should return this to 225 KiB.
+ * Back to 225 KiB the same day: the new-sender section and its spoofing check
+ * (confusables table, 3.9 KiB gzip) load on demand instead of with the list
+ * projection; 230,430 → 223,159 B. */
 const budgets = {
-  'index.html': { entryGzip: 108 * 1024, initialGzip: 226 * 1024, locales: ['src/i18n/startup.en.json', 'src/i18n/startup.de.json'] },
+  'index.html': { entryGzip: 108 * 1024, initialGzip: 225 * 1024, locales: ['src/i18n/startup.en.json', 'src/i18n/startup.de.json'] },
   'tray.html': { entryGzip: 5 * 1024, initialGzip: 75 * 1024, locales: ['src/i18n/tray.en.json', 'src/i18n/tray.de.json'] },
   'viewer.html': { entryGzip: 5 * 1024, initialGzip: 134 * 1024, locales: ['src/i18n/viewer.en.json', 'src/i18n/viewer.de.json'] },
 };
