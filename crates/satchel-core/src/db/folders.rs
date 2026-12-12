@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use serde::{Deserialize, Serialize};
 use sqlx::{Executor, Sqlite, SqlitePool, Transaction};
 use thiserror::Error;
@@ -318,7 +320,7 @@ impl<'a> FolderRepository<'a> {
                 }
                 if [folder.remote_path(), new_path.as_str()]
                     .into_iter()
-                    .any(|path| rename.overlaps(path, separator))
+                    .any(|path| rename.overlaps(path))
                 {
                     return Err(FolderError::PendingMove);
                 }
@@ -409,13 +411,7 @@ impl<'a> FolderRepository<'a> {
         .fetch_one(&mut *tx)
         .await?;
         let uidvalidity = if provider.eq_ignore_ascii_case("imap") {
-            ensure_no_unconfirmed_rename(
-                &mut tx,
-                &folder.account_id,
-                folder.remote_path(),
-                separator,
-            )
-            .await?;
+            ensure_no_unconfirmed_rename(&mut tx, &folder.account_id, folder.remote_path()).await?;
             let generation = uidvalidity
                 .and_then(|value| u32::try_from(value).ok())
                 .filter(|value| *value != 0)
@@ -614,21 +610,33 @@ struct QueuedFolderRename {
 }
 
 impl QueuedFolderRename {
-    fn overlaps(&self, path: &str, fallback_separator: char) -> bool {
+    fn contains(&self, parent: &str, child: &str) -> bool {
+        let parent = parent.trim();
+        let child = child.trim();
         let separator = self
             .separator
             .as_deref()
-            .and_then(|value| value.chars().next())
-            .unwrap_or(fallback_separator);
-        let contains = |parent: &str, child: &str| {
-            parent == child
-                || child
-                    .strip_prefix(parent)
-                    .is_some_and(|tail| tail.starts_with(separator))
-        };
-        [&self.from_path, &self.to_path]
-            .into_iter()
-            .any(|candidate| contains(candidate, path) || contains(path, candidate))
+            .and_then(|value| value.chars().next());
+        parent == child
+            || child
+                .strip_prefix(parent)
+                .and_then(|tail| tail.chars().next())
+                .is_some_and(|delimiter| match separator {
+                    Some(separator) => delimiter == separator,
+                    // Legacy actions did not record which delimiter the old
+                    // client inferred when it projected the new paths.
+                    None => matches!(delimiter, '/' | '.'),
+                })
+    }
+
+    fn touches(&self, path: &str) -> bool {
+        self.contains(&self.from_path, path) || self.contains(&self.to_path, path)
+    }
+
+    fn overlaps(&self, path: &str) -> bool {
+        self.touches(path)
+            || self.contains(path, &self.from_path)
+            || self.contains(path, &self.to_path)
     }
 }
 
@@ -637,15 +645,16 @@ async fn queued_folder_renames(
     account_id: &str,
 ) -> Result<Vec<QueuedFolderRename>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT status, json_extract(payload, '$.from_path') AS from_path,
+        "SELECT q.status, json_extract(payload, '$.from_path') AS from_path,
                 json_extract(payload, '$.to_path') AS to_path,
                 json_extract(payload, '$.imap_rename.separator') AS separator
-         FROM sync_queue
-         WHERE account_id = ? AND action_type = 'remote_mutation'
-           AND status IN ('pending', 'scheduled', 'sending', 'failed')
+         FROM sync_queue q JOIN accounts a ON a.id = q.account_id
+         WHERE q.account_id = ? AND lower(a.provider) = 'imap'
+           AND q.action_type = 'remote_mutation'
+           AND q.status IN ('pending', 'scheduled', 'sending', 'failed')
+           AND (CASE WHEN json_valid(payload) THEN json_extract(payload, '$.kind') END) = 'rename_folder'
            AND CASE WHEN json_valid(payload)
-                    THEN json_extract(payload, '$.kind') = 'rename_folder'
-                         AND json_type(payload, '$.from_path') = 'text'
+                    THEN json_type(payload, '$.from_path') = 'text'
                          AND json_type(payload, '$.to_path') = 'text'
                          AND json_extract(payload, '$.imap_rename.state') IS NOT 'applied'
                END",
@@ -659,17 +668,73 @@ async fn ensure_no_unconfirmed_rename(
     tx: &mut Transaction<'_, Sqlite>,
     account_id: &str,
     path: &str,
-    separator: char,
 ) -> Result<(), FolderError> {
     if queued_folder_renames(tx, account_id)
         .await?
         .iter()
-        .any(|rename| rename.overlaps(path, separator))
+        .any(|rename| rename.overlaps(path))
     {
         return Err(FolderError::UnverifiedImapFolder {
             account_id: account_id.to_owned(),
         });
     }
+    Ok(())
+}
+
+/// A pending IMAP rename reserves both path trees. Check the paths the move
+/// will actually send under the same write reservation as the queue insert.
+pub(crate) async fn ensure_move_paths_not_renaming(
+    tx: &mut Transaction<'_, Sqlite>,
+    actions: &[QueuedAction],
+) -> Result<(), String> {
+    let mut paths_by_account: HashMap<&str, HashSet<&str>> = HashMap::new();
+    for action in actions {
+        let payload = &action.payload;
+        if action.action_type != ACTION_REMOTE_MUTATION
+            || !matches!(
+                payload.get("kind").and_then(serde_json::Value::as_str),
+                Some("move" | "workflow_move" | "blocked_move")
+            )
+        {
+            continue;
+        }
+        let paths = paths_by_account.entry(&action.account_id).or_default();
+        paths.extend(
+            payload
+                .get("target_remote_folder_id")
+                .and_then(serde_json::Value::as_str),
+        );
+        paths.extend(
+            payload
+                .get("refs")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|reference| reference.get("source_folder")?.as_str()),
+        );
+    }
+    for (account_id, paths) in paths_by_account {
+        let renames = queued_folder_renames(tx, account_id)
+            .await
+            .map_err(|error| error.to_string())?;
+        if renames
+            .iter()
+            .any(|rename| paths.iter().any(|path| rename.touches(path)))
+        {
+            return Err(IMAP_FOLDER_RENAME_UNCONFIRMED.into());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn invalidate_discarded_legacy_imap_rename(
+    tx: &mut Transaction<'_, Sqlite>,
+    action_id: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(include_str!("folders/invalidate_legacy_imap_rename.sql"))
+        .bind(action_id)
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }
 
@@ -684,8 +749,7 @@ pub(crate) async fn verify_imap_folder_delete(
     let unverified = || SyncError::Permanent(FOLDER_DELETE_UNVERIFIED.into());
     let db_error = |error: sqlx::Error| SyncError::Transient(error.to_string());
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_error)?;
-    let separator = hierarchy_separator(&mut *tx, account_id).await;
-    ensure_no_unconfirmed_rename(&mut tx, account_id, path, separator)
+    ensure_no_unconfirmed_rename(&mut tx, account_id, path)
         .await
         .map_err(|error| match error {
             FolderError::Persistence(error) => db_error(error),
@@ -1203,6 +1267,164 @@ mod tests {
             "New"
         );
         assert!(!repository.delete("source").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn discarding_a_legacy_imap_rename_cannot_authorize_delete_on_a_uidvalidity_collision() {
+        let pool = fresh_pool().await;
+        let queue = SyncQueue::new();
+        let repository = FolderRepository::new(&pool, &queue);
+        // A pre-upgrade local projection kept Old's generation on New.
+        // The unrelated server mailbox at New happens to have generation 71 too.
+        sqlx::query(
+            "INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, uidvalidity, created_at, updated_at)
+             VALUES ('source', 'account', 'New', 'New', 'custom', 'New', 71, '', ''),
+                    ('child', 'account', 'Empty', 'New/Empty', 'custom', 'New/Empty', 75, '', ''),
+                    ('neighbor', 'account', 'Neighbor', 'Newish/Empty', 'custom', 'Newish/Empty', 76, '', '')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut action = QueuedAction::new(
+            "account".into(),
+            super::ACTION_REMOTE_MUTATION,
+            serde_json::json!({"kind": "rename_folder", "from_path": "Old", "to_path": "New"}),
+        );
+        action.status = "failed".into();
+        queue.enqueue(&pool, action.clone()).await.unwrap();
+        assert!(matches!(
+            repository.delete("child").await,
+            Err(FolderError::UnverifiedImapFolder { .. })
+        ));
+
+        assert!(
+            crate::mail_actions::discard_failed_sync_action(&pool, &action.id)
+                .await
+                .unwrap()
+        );
+        assert!(matches!(
+            repository.delete("child").await,
+            Err(FolderError::UnverifiedImapFolder { .. })
+        ));
+        for (path, uidvalidity) in [("New", 71), ("New/Empty", 75)] {
+            assert_eq!(
+                super::verify_imap_folder_delete(&pool, "account", path, uidvalidity).await,
+                Err(SyncError::Permanent(
+                    crate::providers::imap::FOLDER_DELETE_UNVERIFIED.into()
+                ))
+            );
+        }
+        let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sync_queue")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(queued, 0);
+        super::verify_imap_folder_delete(&pool, "account", "Newish/Empty", 76)
+            .await
+            .unwrap();
+
+        // A new server read may establish a generation even if the number
+        // happens to match the old one. A new delete still needs confirmation.
+        sqlx::query("UPDATE folders SET uidvalidity = 75 WHERE id = 'child'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(!repository.delete("child").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn queued_imap_rename_rejects_later_moves_without_projecting_the_batch() {
+        use crate::db::threads::{ThreadError, ThreadRepository};
+        use crate::mail_actions::{
+            move_inbox_messages_in_transaction, move_threads_to_folder_with_undo,
+        };
+        use crate::sync::remote_mutations::prepare_blocked_thread_moves_to_folder;
+
+        let pool = fresh_pool().await;
+        let queue = SyncQueue::new();
+        let repository = FolderRepository::new(&pool, &queue);
+        sqlx::query(
+            "INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, uidvalidity, created_at, updated_at)
+             VALUES ('parent', 'account', 'Old', 'Old', 'custom', 'Old', 71, '', ''),
+                    ('child', 'account', 'Child', 'Old/Child', 'custom', 'Old/Child', 75, '', ''),
+                    ('inbox', 'account', 'Inbox', 'INBOX', 'inbox', 'INBOX', 77, '', ''),
+                    ('outside', 'account', 'Outside', 'Oldish/Outside', 'custom', 'Oldish/Outside', 78, '', '');
+             INSERT INTO threads (id, account_id, subject, workflow_state, last_message_date, created_at, updated_at)
+             VALUES ('inbox-thread', 'account', 'Incoming', 'inbox', '2026-01-01', '', ''),
+                    ('child-thread', 'account', 'Filed', 'inbox', '2026-01-01', '', '');
+             INSERT INTO messages (id, account_id, folder_id, thread_id, from_address, to_addresses, date, is_read, remote_id, remote_uid, remote_uidvalidity, created_at, updated_at)
+             VALUES ('inbox-mail', 'account', 'inbox', 'inbox-thread', 'x@example.test', '[]', '2026-01-01', 0, '42', 42, 77, '', ''),
+                    ('child-mail', 'account', 'child', 'child-thread', 'x@example.test', '[]', '2026-01-01', 0, '44', 44, 75, '', '')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        repository.rename("parent", "New").await.unwrap();
+
+        let inbox = ["inbox-thread".to_owned()];
+        let child = ["child-thread".to_owned()];
+        for target in ["parent", "child"] {
+            let error = move_threads_to_folder_with_undo(&pool, &queue, &inbox, target)
+                .await
+                .unwrap_err();
+            assert_eq!(error, super::IMAP_FOLDER_RENAME_UNCONFIRMED);
+        }
+        let error = move_threads_to_folder_with_undo(
+            &pool,
+            &queue,
+            &[inbox[0].clone(), child[0].clone()],
+            "outside",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error, super::IMAP_FOLDER_RENAME_UNCONFIRMED);
+
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let error = move_inbox_messages_in_transaction(&mut tx, &queue, &inbox[0], "child")
+            .await
+            .unwrap_err();
+        assert_eq!(error, super::IMAP_FOLDER_RENAME_UNCONFIRMED);
+        tx.rollback().await.unwrap();
+
+        let actions = prepare_blocked_thread_moves_to_folder(&pool, &child[0], "outside")
+            .await
+            .unwrap();
+        let error = ThreadRepository::new(&pool)
+            .commit_blocked_moves(&queue, &child, &actions)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, ThreadError::Queue(key) if key == super::IMAP_FOLDER_RENAME_UNCONFIRMED)
+        );
+
+        let changes: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM sync_queue),
+                    (SELECT COUNT(*) FROM mail_action_receipts),
+                    (SELECT COUNT(*) FROM messages m JOIN threads t ON t.id = m.thread_id
+                     WHERE m.pending_folder_id IS NOT NULL OR m.is_read <> 0 OR t.workflow_state <> 'inbox')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(changes, (1, 0, 0));
+
+        // The rename does not fence another path that merely starts with Old.
+        move_threads_to_folder_with_undo(&pool, &queue, &inbox, "outside")
+            .await
+            .unwrap();
+        let rename = claim_rename(&pool, &queue).await;
+        run_rename(&pool, &rename, async { Ok(()) }).await.unwrap();
+        move_threads_to_folder_with_undo(&pool, &queue, &child, "outside")
+            .await
+            .unwrap();
+        let source: String = sqlx::query_scalar(
+            "SELECT json_extract(payload, '$.refs[0].source_folder') FROM sync_queue
+             WHERE json_extract(payload, '$.workflow_thread_id') = 'child-thread'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(source, "New/Child");
     }
 
     #[tokio::test]

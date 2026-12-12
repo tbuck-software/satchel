@@ -4,7 +4,7 @@ use sqlx::{Sqlite, SqlitePool, Transaction};
 use crate::db::sender_sweep::SweepScope;
 use crate::mail_actions::{ReadUndoReceipt, ThreadReadResult};
 use crate::sync::queue::SyncQueue;
-use crate::sync::workflow_markers::enqueue_workflow_marker_in_transaction;
+use crate::sync::workflow_markers::enqueue_explicit_workflow_marker_in_transaction;
 use crate::sync::{
     queue::QueuedAction,
     remote_mutations::{
@@ -616,7 +616,7 @@ async fn transition_thread_configured(
     // queued ahead of the moves: MOVE carries a keyword along, while the
     // source UID it is set on stops existing once the move ran.
     queued_ids.extend(
-        enqueue_workflow_marker_in_transaction(
+        enqueue_explicit_workflow_marker_in_transaction(
             &mut tx,
             queue,
             &input.thread_id,

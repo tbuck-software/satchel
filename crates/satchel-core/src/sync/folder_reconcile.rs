@@ -913,6 +913,12 @@ async fn reconcile_imap_folder(
                     .execute(&mut *tx)
                     .await
                     .map_err(|err| err.to_string())?;
+                    crate::sync::workflow_markers::record_workflow_marker_observation(
+                        &mut tx,
+                        account_id,
+                        &message_id,
+                    )
+                    .await?;
                     changes.marker_threads.insert(thread_id.clone());
                 }
             }

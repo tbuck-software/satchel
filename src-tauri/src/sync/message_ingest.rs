@@ -408,6 +408,7 @@ pub(crate) async fn upsert_provider_messages(
     if messages.is_empty() {
         replay_ingest_effects(pool, account_id).await?;
     }
+    replay_ingested_workflow_markers(pool, account_id, events).await?;
     if messages.len() >= INGEST_BATCH_SIZE {
         for table in ["messages_fts", "message_cc_fts"] {
             if let Err(error) = sqlx::query(&format!(
@@ -561,6 +562,7 @@ pub(crate) async fn upsert_gmail_snapshot_message(
             tracing::warn!(%error, remote_id = %message.remote_id, "post-ingest processing deferred");
         }
     }
+    replay_ingested_workflow_markers(pool, account_id, events).await?;
     Ok(SnapshotResolution::Resolved(threads))
 }
 
@@ -576,6 +578,26 @@ pub(crate) async fn replay_ingest_effects(
         crate::commands::rules::run_pending_ingest_rules(pool, chunk).await?;
     }
     Ok(())
+}
+
+pub(crate) async fn replay_ingested_workflow_markers(
+    pool: &SqlitePool,
+    account_id: &str,
+    events: Option<&Arc<EventBus>>,
+) -> Result<(), String> {
+    let changed =
+        satchel_core::sync::workflow_markers::replay_workflow_marker_observations(pool, account_id)
+            .await?;
+    publish_workflow_marker_changes(events, changed);
+    Ok(())
+}
+
+fn publish_workflow_marker_changes(events: Option<&Arc<EventBus>>, changed: HashSet<String>) {
+    if let Some(events) = events.filter(|_| !changed.is_empty()) {
+        events.publish(crate::events::bus::AppEvent::ThreadsUpdated(
+            changed.into_iter().collect(),
+        ));
+    }
 }
 
 async fn prepare_message_html(messages: &[MessageEnvelope]) -> Result<Vec<Option<String>>, String> {
@@ -1189,6 +1211,14 @@ async fn persist_provider_message(
     .execute(&mut **tx)
     .await
     .map_err(|err| err.to_string())?;
+    if workflow_marker_changed {
+        satchel_core::sync::workflow_markers::record_workflow_marker_observation(
+            tx,
+            account_id,
+            &message_id,
+        )
+        .await?;
+    }
     // The version vouches for the contents, so only an envelope that replaced the body sets it.
     let adopted = message.body_text.is_some() || message.body_html.is_some();
     if let Some(version) =
@@ -1578,11 +1608,7 @@ async fn finish_provider_message(
             &HashSet::from([thread_id.clone()]),
         )
         .await?;
-        if let Some(events) = events.filter(|_| !changed.is_empty()) {
-            events.publish(crate::events::bus::AppEvent::ThreadsUpdated(
-                changed.into_iter().collect(),
-            ));
-        }
+        publish_workflow_marker_changes(events, changed);
     }
 
     // Calendar parts and inline images are downloaded from the provider, so
@@ -3902,6 +3928,49 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(state, "inbox");
+    }
+
+    #[tokio::test]
+    async fn a_committed_ingest_clear_replays_after_interrupted_post_processing() {
+        use satchel_core::sync::workflow_markers::mark_snapshot_baseline;
+        use satchel_core::workflow::remote_marker::{Snooze, WorkflowMarker};
+
+        let pool = ingest_pool().await;
+        mark_snapshot_baseline(&pool, "account").await.unwrap();
+        let mut message = envelope("41");
+        message.workflow_marker = Some(WorkflowMarker::Snoozed(Snooze {
+            wake: None,
+            generation: 1,
+        }));
+        ingest(&pool, "inbox", &message).await.unwrap();
+
+        message.workflow_marker = Some(WorkflowMarker::None);
+        // Commit just the ingest, then lose the in-memory post-commit work.
+        persist_new(&pool, "inbox", "inbox", &message).await;
+        let (state, cached, recheck): (String, Option<String>, bool) = sqlx::query_as(
+            "SELECT t.workflow_state, m.remote_workflow_marker, m.workflow_marker_recheck
+             FROM threads t JOIN messages m ON m.thread_id = t.id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((state.as_str(), cached, recheck), ("snoozed", None, false));
+
+        // The retry only sees the same empty flags. Durable work still wakes it.
+        ingest(&pool, "inbox", &message).await.unwrap();
+        let (state, recorded): (String, Option<String>) =
+            sqlx::query_as("SELECT workflow_state, remote_workflow_marker FROM threads")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!((state.as_str(), recorded), ("inbox", None));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM workflow_marker_observations")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
     }
 
     /// The user marked the thread read; the mutation is queued and has not

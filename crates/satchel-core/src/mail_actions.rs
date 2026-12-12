@@ -197,6 +197,9 @@ pub async fn discard_failed_sync_action(pool: &SqlitePool, id: &str) -> Result<b
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| e.to_string())?;
+    crate::db::folders::invalidate_discarded_legacy_imap_rename(&mut tx, id)
+        .await
+        .map_err(|e| e.to_string())?;
     let row: Option<(String, String, String)> = sqlx::query_as(
         "DELETE FROM sync_queue WHERE id = ? AND status = 'failed'
            AND (action_type = 'sync_draft' OR (action_type = ? AND last_error = ?)
@@ -219,6 +222,14 @@ pub async fn discard_failed_sync_action(pool: &SqlitePool, id: &str) -> Result<b
     let kind = serde_json::from_str::<serde_json::Value>(&payload)
         .ok()
         .and_then(|value| value.get("kind")?.as_str().map(str::to_owned));
+    if action_type == "remote_mutation" && kind.as_deref() == Some("workflow_marker") {
+        crate::sync::workflow_markers::remember_discarded_workflow_marker(
+            &mut tx,
+            &account_id,
+            &payload,
+        )
+        .await?;
+    }
     if action_type == "remote_mutation"
         && matches!(kind.as_deref(), Some("workflow_move" | "blocked_move"))
     {

@@ -92,6 +92,8 @@ server. Check the current server state before repeating an operation.
 | --- | --- |
 | Outgoing mail, automatic forwards and Sent-folder copies | The existing Outbox and individual review controls retain their payloads. Check the provider's Sent folder when delivery is uncertain. Reopen unsent mail as a draft or explicitly retry an eligible item. |
 | Mail and folder mutations, draft uploads, contact writes and server-rule queue entries | Their payloads, original states and errors are retained in the private SQLite table `restored_sync_actions`. They are outside the live queue and its retry commands. Refresh the affected account and repeat only a change you still want using the current item or folder. Saving a contact again creates a fresh edit. |
+| IMAP snoozes | The copied timer can still wake the conversation locally. Only the original profile can automatically clear its server keyword. Set a new snooze in the copy to take over the timer. |
+| Unconfirmed IMAP folder renames from older versions | Sync the account to verify the destination again before deleting the folder. |
 | Pending mail moves and reversals | The copied destination and Undo guards are released. Mail displays in its last confirmed local folder until the next sync reconciles it. |
 | Pending permanent deletions in Outlook | The next sync reads the affected folders again. Messages still on the server can reappear even when they have not changed since the backup. |
 | Recurring sender cleanup | Copied rules keep their settings and run history and stay paused. Under **Settings → Rules → Sender cleanup**, open **Review rule**, check the matching conversations and destination, then choose **Save and resume** to run the rule with the current Inbox. New rules run as usual. |

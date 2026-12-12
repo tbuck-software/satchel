@@ -827,8 +827,15 @@ async fn hold_copied_work(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Resul
             .await?
             .into_iter()
             .collect();
-    let has_account_cursors: bool = sqlx::query_scalar(
-        "SELECT COUNT(*) = 2 FROM pragma_table_info('accounts') WHERE name IN ('provider', 'sync_state')",
+    let (has_providers, has_account_cursors, has_folder_identity, has_thread_markers):
+        (bool, bool, bool, bool) = sqlx::query_as(
+        "SELECT
+            (SELECT COUNT(*) = 2 FROM pragma_table_info('accounts') WHERE name IN ('id', 'provider')),
+            EXISTS (SELECT 1 FROM pragma_table_info('accounts') WHERE name = 'sync_state'),
+            (SELECT COUNT(*) = 4 FROM pragma_table_info('folders')
+             WHERE name IN ('account_id', 'full_path', 'remote_id', 'uidvalidity')),
+            (SELECT COUNT(*) = 2 FROM pragma_table_info('threads')
+             WHERE name IN ('account_id', 'remote_workflow_marker'))",
     )
     .fetch_one(&mut **tx)
     .await?;
@@ -862,10 +869,26 @@ async fn hold_copied_work(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Resul
             include_str!("db/migrations/0310_restore_work_quarantine.sql"),
         ),
         (
-            has_account_cursors,
+            has_providers && has_account_cursors,
             include_str!("backup/reset_outlook_delete_cursors.sql"),
         ),
+        (
+            has_providers && has_folder_identity,
+            include_str!("db/folders/invalidate_legacy_imap_rename.sql"),
+        ),
         (true, include_str!("backup/archive_sync_actions.sql")),
+        (
+            has_providers && has_thread_markers,
+            include_str!("backup/release_snooze_ownership.sql"),
+        ),
+        (
+            tables.contains("workflow_marker_observations"),
+            include_str!("backup/reset_marker_observations.sql"),
+        ),
+        (
+            tables.contains("discarded_gmail_workflow_marker_refs"),
+            "DELETE FROM discarded_gmail_workflow_marker_refs;",
+        ),
         (
             draft_schedules,
             include_str!("backup/clear_draft_schedules.sql"),
@@ -2621,6 +2644,58 @@ mod tests {
             queue.claim_next(&restored).await.unwrap().unwrap().id,
             "sent-copy"
         );
+    }
+
+    #[tokio::test]
+    async fn copied_imap_timer_cannot_clear_a_reused_server_keyword() {
+        use crate::sync::{queue::SyncQueue, workflow_markers::enqueue_wake_clear_in_transaction};
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::run_migrations(&pool).await.unwrap();
+        sqlx::raw_sql(
+            r#"INSERT INTO accounts (id, display_name, email, provider, config, credentials_ref, created_at, updated_at)
+               VALUES ('acc', 'Account', 'a@example.test', 'imap', '{}', '', '', '');
+               INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, uidvalidity, created_at, updated_at)
+               VALUES ('inbox', 'acc', 'INBOX', 'INBOX', 'inbox', 'INBOX', 1, '', ''),
+                      ('new', 'acc', 'New', 'New', 'custom', 'New', 71, '', '');
+               INSERT INTO sync_queue (id, account_id, action_type, payload, status, created_at, updated_at)
+               VALUES ('legacy', 'acc', 'remote_mutation', '{"kind":"rename_folder","from_path":"Old","to_path":"New"}', 'failed', '', '');
+               INSERT INTO threads (id, account_id, last_message_date, workflow_state, snooze_until, remote_workflow_marker, created_at, updated_at)
+               VALUES ('t', 'acc', '', 'snoozed', '2020-01-01T00:00:00Z', 'snoozed:1:2020-01-01T00:00:00Z', '', '');
+               INSERT INTO messages (id, account_id, folder_id, thread_id, from_address, to_addresses, date, remote_id, created_at, updated_at)
+               VALUES ('msg', 'acc', 'inbox', 't', 'b@example.test', '[]', '', '42', '', '');
+               INSERT INTO workflow_marker_observations (message_id, account_id) VALUES ('msg', 'acc');"#,
+        ).execute(&pool).await.unwrap();
+
+        suppress_copied_work(&pool, None).await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        let state: (String, String, bool, bool, bool) = sqlx::query_as(
+            "SELECT snooze_until, remote_workflow_marker,
+               (SELECT uidvalidity IS NULL FROM folders WHERE id = 'new'),
+               (SELECT workflow_marker_recheck FROM messages WHERE id = 'msg'),
+               NOT EXISTS (SELECT 1 FROM workflow_marker_observations)
+             FROM threads WHERE id = 't'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(
+            state,
+            (
+                "2020-01-01T00:00:00Z".into(),
+                "snoozed:1:".into(),
+                true,
+                true,
+                true
+            )
+        );
+        let queued = enqueue_wake_clear_in_transaction(&mut tx, &SyncQueue::new(), "t")
+            .await
+            .unwrap();
+        assert!(queued.is_empty());
     }
 
     #[tokio::test]

@@ -1168,8 +1168,7 @@ function findThread(threadId: string): Thread | undefined {
   return threads.find((thread) => thread.id === threadId);
 }
 
-// Each message remembers only its last actual change. A later change followed
-// by a change back must still invalidate the original Undo.
+// Only the latest explicit intent can own Undo, even when it reasserts a flag.
 const readTokens = new WeakMap<Message, string>();
 let nextReadToken = 0;
 
@@ -1177,7 +1176,10 @@ function changeRead(thread: Thread, isRead: boolean, receipt?: BackendReadUndoRe
   const rows = messages[thread.id] ?? [];
   let undo: BackendReadUndoReceipt | null = null;
   for (const message of rows) {
-    if (message.isRead === isRead) continue;
+    if (message.isRead === isRead) {
+      if (!receipt) readTokens.delete(message);
+      continue;
+    }
     if (receipt) {
       if (receipt.account_id !== thread.accountId || readTokens.get(message) !== receipt.token) continue;
       readTokens.delete(message);

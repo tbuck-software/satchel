@@ -3008,18 +3008,27 @@ async fn the_marker_baseline_waits_for_the_inbox_backfill() {
     .execute(&pool)
     .await
     .unwrap();
-    satchel_core::sync::workflow_markers::reconcile_remote_workflow_markers(
-        &pool,
-        &HashSet::from(["old".to_string()]),
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    satchel_core::sync::workflow_markers::record_workflow_marker_observation(
+        &mut tx, "account", "old-copy",
     )
     .await
     .unwrap();
-    let state_now: String =
-        sqlx::query_scalar("SELECT workflow_state FROM threads WHERE id = 'old'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    tx.commit().await.unwrap();
+    assert!(satchel_core::sync::workflow_markers::replay_workflow_marker_observations(
+        &pool, "account",
+    )
+    .await
+    .unwrap()
+    .is_empty());
+    let (state_now, recorded): (String, Option<String>) = sqlx::query_as(
+        "SELECT workflow_state, remote_workflow_marker FROM threads WHERE id = 'old'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(state_now, "inbox", "seen during the download, not adopted");
+    assert_eq!(recorded, stale.as_column());
 
     state.cursors.insert(
         "inbox".into(),

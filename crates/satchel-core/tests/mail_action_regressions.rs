@@ -72,15 +72,6 @@ async fn read_undo_reverses_only_current_changes_from_the_original_account() {
             flag_refs(&pool, &marked.queued[0]).await,
             ["42", "already", "revised"]
         );
-        let unchanged = set_threads_read(&pool, &queue, &["th-1".into()], is_read, None)
-            .await
-            .unwrap();
-        assert_eq!(
-            flag_refs(&pool, &unchanged.queued[0]).await,
-            ["42", "already", "revised"]
-        );
-        assert!(unchanged.threads[0].undo.is_none());
-
         // A sync changes a flag twice, back to the value set by the action.
         // Matching that value alone would incorrectly undo it.
         for flag in [!is_read, is_read] {
@@ -122,6 +113,54 @@ async fn read_undo_reverses_only_current_changes_from_the_original_account() {
         );
         let repeated = undo_threads_read(&pool, &queue, &[receipt]).await.unwrap();
         assert!(repeated.queued.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn read_reassertion_supersedes_undo_even_when_only_a_new_reply_changes() {
+    use satchel_core::mail_actions::{set_threads_read, undo_threads_read};
+
+    for is_read in [true, false] {
+        let pool = seed_pool().await;
+        let queue = SyncQueue::new();
+        let selection = ["th-1".to_string()];
+        sqlx::query("UPDATE messages SET is_read = ?")
+            .bind(!is_read)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let first = set_threads_read(&pool, &queue, &selection, is_read, None)
+            .await
+            .unwrap();
+        let receipt = first.threads[0].undo.clone().unwrap();
+        sqlx::query("INSERT INTO messages (id, account_id, folder_id, thread_id, from_address, to_addresses, date, remote_id, created_at, updated_at, is_read)
+                     SELECT 'reply', account_id, folder_id, thread_id, from_address, to_addresses, date, '43', created_at, updated_at, ? FROM messages WHERE id = 'msg-1'")
+            .bind(!is_read).execute(&pool).await.unwrap();
+        let second = set_threads_read(&pool, &queue, &selection, is_read, None)
+            .await
+            .unwrap();
+        assert_eq!(flag_refs(&pool, &second.queued[0]).await, ["42", "43"]);
+        let ignored = undo_threads_read(&pool, &queue, &[receipt]).await.unwrap();
+        assert!(ignored.queued.is_empty());
+        assert_eq!(ignored.threads[0].unread_count, if is_read { 0 } else { 2 });
+        let undone = undo_threads_read(&pool, &queue, &[second.threads[0].undo.clone().unwrap()])
+            .await
+            .unwrap();
+        assert_eq!(flag_refs(&pool, &undone.queued[0]).await, ["43"]);
+        assert_eq!(undone.threads[0].unread_count, 1);
+
+        let third = set_threads_read(&pool, &queue, &selection, is_read, None)
+            .await
+            .unwrap();
+        let unchanged = set_threads_read(&pool, &queue, &selection, is_read, None)
+            .await
+            .unwrap();
+        assert_eq!(flag_refs(&pool, &unchanged.queued[0]).await, ["42", "43"]);
+        assert!(unchanged.threads[0].undo.is_none());
+        let stale = undo_threads_read(&pool, &queue, &[third.threads[0].undo.clone().unwrap()])
+            .await
+            .unwrap();
+        assert!(stale.queued.is_empty());
     }
 }
 

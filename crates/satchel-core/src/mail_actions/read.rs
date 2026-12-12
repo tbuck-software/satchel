@@ -161,6 +161,21 @@ impl ReadBatch {
             .is_none()
             .then(|| uuid::Uuid::new_v4().to_string());
         let now = chrono::Utc::now().to_rfc3339();
+        // Reasserting the same flag is a new intent too. Supersede an
+        // earlier receipt without including these rows in the new Undo.
+        if undo_token.is_none() {
+            sqlx::query(
+                "UPDATE messages SET read_undo_token = NULL
+                 WHERE thread_id = ? AND account_id = ? AND COALESCE(is_read, 0) = ?
+                   AND read_undo_token IS NOT NULL",
+            )
+            .bind(thread_id)
+            .bind(&account.id)
+            .bind(is_read)
+            .execute(&mut **tx)
+            .await
+            .map_err(|error| error.to_string())?;
+        }
         // The opposite of is_read is the previous value for every changed
         // row. The token tags that exact set and is cleared by any later
         // read change, including changes made outside this command.

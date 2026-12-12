@@ -4,10 +4,12 @@
 //! and parallel tests in this binary would point each other's providers at
 //! the wrong fake.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use chrono::TimeZone;
+use satchel_core::mail_actions::discard_failed_sync_action;
 use satchel_core::providers::gmail::GmailProvider;
 use satchel_core::providers::traits::{
     FlagUpdate, MailProvider, MarkerTarget, MessageRef, WorkflowMarker, WorkflowMarkerReport,
@@ -16,10 +18,18 @@ use satchel_core::providers::traits::{
 use satchel_core::sync::{
     queue::SyncQueue,
     worker::{settle_action, Outcome},
-    workflow_markers::{enqueue_workflow_markers_in_transaction, execute_claimed_marker_write},
+    workflow_markers::{
+        enqueue_workflow_markers_in_transaction, execute_claimed_marker_write,
+        reconcile_remote_workflow_markers, record_workflow_marker_observation,
+    },
 };
-use satchel_core::workflow::remote_marker::Snooze;
+use satchel_core::workflow::{
+    remote_marker::Snooze,
+    states::WorkflowState,
+    transitions::{transition_thread_inner, TransitionInput},
+};
 use serde_json::{json, Value};
+use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::SqlitePool;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
@@ -459,16 +469,18 @@ async fn done_and_snooze_travel_as_satchel_labels() {
     assert!(requests.lock().unwrap().is_empty());
 
     undo_after_a_partially_applied_snooze(&provider, &requests).await;
+    unsnooze_after_discarding_a_partially_applied_snooze(&provider, &requests).await;
     exact_done_label_names(&provider, &requests).await;
 }
 
-async fn undo_after_a_partially_applied_snooze(
+async fn partially_apply_snooze(
+    pool: &SqlitePool,
+    queue: &SyncQueue,
     provider: &GmailProvider,
     requests: &Arc<Mutex<Vec<Request>>>,
-) {
-    let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+) -> String {
     sqlx::migrate!("./src/db/migrations")
-        .run(&pool)
+        .run(pool)
         .await
         .unwrap();
     for sql in [
@@ -476,9 +488,10 @@ async fn undo_after_a_partially_applied_snooze(
          VALUES ('acc', 'Me', 'me@example.test', 'gmail', '{}', '', '', '')",
         "INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, created_at, updated_at)
          VALUES ('inbox', 'acc', 'INBOX', 'INBOX', 'inbox', 'INBOX', '', '')",
-        "INSERT INTO threads (id, account_id, subject, last_message_date, created_at, updated_at)
-         VALUES ('undo', 'acc', 'Undo', '2026-01-01', '', ''),
-                ('keep', 'acc', 'Keep', '2026-01-01', '', '')",
+        "INSERT INTO threads (id, account_id, subject, last_message_date, created_at, updated_at,
+                              workflow_state, board_column, snooze_until)
+         VALUES ('undo', 'acc', 'Undo', '2026-01-01', '', '', 'snoozed', 'snoozed', '2099-01-01T08:00:00Z'),
+                ('keep', 'acc', 'Keep', '2026-01-01', '', '', 'snoozed', 'snoozed', '2099-01-01T08:00:00Z')",
         "WITH RECURSIVE seq(n) AS (VALUES (0) UNION ALL SELECT n + 1 FROM seq WHERE n < 1000)
          INSERT INTO messages (id, account_id, folder_id, thread_id, from_address, to_addresses,
                                date, remote_id, created_at, updated_at)
@@ -486,9 +499,8 @@ async fn undo_after_a_partially_applied_snooze(
                 'a@example.test', '[]', '2026-01-01', printf('batch-id-%04d', n), '', ''
          FROM seq",
     ] {
-        sqlx::query(sql).execute(&pool).await.unwrap();
+        sqlx::query(sql).execute(pool).await.unwrap();
     }
-    let queue = SyncQueue::new();
     let snooze = WorkflowMarker::Snoozed(Snooze {
         wake: Some(chrono::Utc.with_ymd_and_hms(2099, 1, 1, 8, 0, 0).unwrap()),
         generation: 1,
@@ -496,7 +508,7 @@ async fn undo_after_a_partially_applied_snooze(
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
     let ids = enqueue_workflow_markers_in_transaction(
         &mut tx,
-        &queue,
+        queue,
         &["undo".into(), "keep".into()],
         &snooze,
         None,
@@ -505,14 +517,14 @@ async fn undo_after_a_partially_applied_snooze(
     .unwrap();
     tx.commit().await.unwrap();
     assert_eq!(ids.len(), 1);
-    let batch = queue.claim_next(&pool).await.unwrap().unwrap();
+    let batch = queue.claim_next(pool).await.unwrap().unwrap();
     requests.lock().unwrap().clear();
     BATCH_WAKE_LABEL.store(true, Ordering::SeqCst);
     REJECT_BATCH_TAIL.store(true, Ordering::SeqCst);
-    let result = execute_claimed_marker_write(&pool, "acc", &batch.id, provider).await;
+    let result = execute_claimed_marker_write(pool, "acc", &batch.id, provider).await;
     REJECT_BATCH_TAIL.store(false, Ordering::SeqCst);
     assert!(matches!(
-        settle_action(&pool, &queue, &batch, result).await.unwrap(),
+        settle_action(pool, queue, &batch, result).await.unwrap(),
         Outcome::Failed { .. }
     ));
     let writes = batch_modifies(requests);
@@ -521,11 +533,20 @@ async fn undo_after_a_partially_applied_snooze(
     assert_eq!(writes[1]["ids"], json!(["batch-id-1000"]));
     let recorded: Option<String> =
         sqlx::query_scalar("SELECT remote_workflow_marker FROM threads WHERE id = 'undo'")
-            .fetch_one(&pool)
+            .fetch_one(pool)
             .await
             .unwrap();
     assert!(recorded.is_none());
+    batch.id
+}
 
+async fn undo_after_a_partially_applied_snooze(
+    provider: &GmailProvider,
+    requests: &Arc<Mutex<Vec<Request>>>,
+) {
+    let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+    let queue = SyncQueue::new();
+    let failed_id = partially_apply_snooze(&pool, &queue, provider, requests).await;
     // The local copy is gone but Gmail already accepted the snooze for it.
     sqlx::query("DELETE FROM messages WHERE id = 'm0'")
         .execute(&pool)
@@ -551,7 +572,7 @@ async fn undo_after_a_partially_applied_snooze(
     assert_eq!(clear.len(), 1);
 
     requests.lock().unwrap().clear();
-    for id in [&batch.id, &clear[0]] {
+    for id in [&failed_id, &clear[0]] {
         let action = queue.claim_next(&pool).await.unwrap().unwrap();
         assert_eq!(&action.id, id);
         let result = execute_claimed_marker_write(&pool, "acc", id, provider).await;
@@ -579,6 +600,111 @@ async fn undo_after_a_partially_applied_snooze(
     assert_eq!(
         writes[1]["removeLabelIds"],
         json!(["Label_7", "Label_8", "Label_9", "Label_batch"])
+    );
+}
+
+async fn unsnooze_after_discarding_a_partially_applied_snooze(
+    provider: &GmailProvider,
+    requests: &Arc<Mutex<Vec<Request>>>,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let options = SqliteConnectOptions::new()
+        .filename(directory.path().join("mail.db"))
+        .create_if_missing(true);
+    let pool = SqlitePool::connect_with(options.clone()).await.unwrap();
+    let queue = SyncQueue::new();
+    let failed_id = partially_apply_snooze(&pool, &queue, provider, requests).await;
+
+    requests.lock().unwrap().clear();
+    assert!(discard_failed_sync_action(&pool, &failed_id).await.unwrap());
+    assert!(!discard_failed_sync_action(&pool, &failed_id).await.unwrap());
+    assert!(queue.claim_next(&pool).await.unwrap().is_none());
+    assert!(requests.lock().unwrap().is_empty());
+
+    pool.close().await;
+    let pool = SqlitePool::connect_with(options).await.unwrap();
+    let queue = SyncQueue::new();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let background_clear = enqueue_workflow_markers_in_transaction(
+        &mut tx,
+        &queue,
+        &["undo".into()],
+        &WorkflowMarker::None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(background_clear.is_empty());
+    tx.commit().await.unwrap();
+    for sql in [
+        "DELETE FROM messages WHERE id = 'm0'",
+        "UPDATE messages SET thread_id = 'keep' WHERE id = 'm1'",
+        "INSERT INTO messages (id, account_id, folder_id, thread_id, from_address, to_addresses,
+                               date, remote_id, created_at, updated_at)
+         VALUES ('new', 'acc', 'inbox', 'undo', 'a@example.test', '[]', '2026-01-02', 'unattempted', '', '')",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    transition_thread_inner(
+        &pool,
+        &queue,
+        TransitionInput {
+            thread_id: "undo".into(),
+            from: WorkflowState::Snoozed,
+            to: WorkflowState::Inbox,
+            snooze_until: None,
+        },
+    )
+    .await
+    .unwrap();
+    let clear = queue.claim_next(&pool).await.unwrap().unwrap();
+    let result = execute_claimed_marker_write(&pool, "acc", &clear.id, provider).await;
+    assert!(matches!(
+        settle_action(&pool, &queue, &clear, result).await.unwrap(),
+        Outcome::Completed
+    ));
+    assert!(queue.claim_next(&pool).await.unwrap().is_none());
+    BATCH_WAKE_LABEL.store(false, Ordering::SeqCst);
+    let writes = batch_modifies(requests)
+        .into_iter()
+        .filter(|write| write["ids"] != json!(["old"]))
+        .collect::<Vec<_>>();
+    let undone_ids = std::iter::once(0)
+        .chain(2..1000)
+        .map(|n| format!("batch-id-{n:04}"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        writes,
+        vec![json!({
+            "ids": undone_ids,
+            "addLabelIds": [],
+            "removeLabelIds": ["Label_7", "Label_8", "Label_9", "Label_batch"],
+        })]
+    );
+
+    // The other thread has no pending push. An observed server change can
+    // still apply even though its discarded IDs have not been consumed.
+    let later = chrono::Utc.with_ymd_and_hms(2099, 1, 2, 8, 0, 0).unwrap();
+    let marker = WorkflowMarker::Snoozed(Snooze {
+        wake: Some(later),
+        generation: 1,
+    });
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    sqlx::query("UPDATE messages SET remote_workflow_marker = ? WHERE thread_id = 'keep'")
+        .bind(marker.as_db_value())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    record_workflow_marker_observation(&mut tx, "acc", "m1")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let keep = HashSet::from(["keep".to_string()]);
+    assert_eq!(
+        reconcile_remote_workflow_markers(&pool, &keep)
+            .await
+            .unwrap(),
+        keep
     );
 }
 

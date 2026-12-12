@@ -216,6 +216,34 @@ describe('Stable to Daily work holding', () => {
     expect(sql('SELECT count(*) FROM restored_rule_accounts;')).toBe('0');
   }), 30_000);
 
+  it('keeps IMAP timers local and withdraws unconfirmed legacy folder identities', () => withSnapshot((path, sql) => {
+    migrateSnapshot(sql);
+    sql(`
+      INSERT INTO accounts (id, display_name, email, provider, config, credentials_ref, created_at, updated_at)
+      VALUES ('acc', 'Account', 'a@example.test', 'imap', '{}', '', '', ''),
+             ('gmail', 'Gmail', 'g@example.test', 'gmail', '{}', '', '', '');
+      INSERT INTO folders (id, account_id, name, full_path, folder_type, uidvalidity, created_at, updated_at)
+      VALUES ('new', 'acc', 'New', 'New', 'custom', 71, '', ''),
+             ('child', 'acc', 'Child', 'New/Child', 'custom', 72, '', ''),
+             ('other', 'acc', 'Newer', 'Newer', 'custom', 73, '', '');
+      INSERT INTO sync_queue (id, account_id, action_type, payload, status, created_at, updated_at)
+      VALUES ('rename', 'acc', 'remote_mutation', '{"kind":"rename_folder","from_path":"Old","to_path":"New"}', 'failed', '', '');
+      INSERT INTO threads (id, account_id, last_message_date, workflow_state, snooze_until, remote_workflow_marker, created_at, updated_at)
+      VALUES ('a', 'acc', '', 'snoozed', '2030-01-01', 'snoozed:1:2030-01-01T00:00:00Z', '', ''),
+             ('b', 'acc', '', 'snoozed', '2030-01-02', 'snoozed:2:2030-01-02T00:00:00Z', '', ''),
+             ('c', 'gmail', '', 'snoozed', '2030-01-03', 'snoozed:1:2030-01-03T00:00:00Z', '', '');
+      INSERT INTO discarded_gmail_workflow_marker_refs VALUES ('c', 'gmail', 'mail');
+    `);
+    holdImportedSends(path);
+    holdImportedSends(path);
+    expect(sql('SELECT id, uidvalidity FROM folders ORDER BY id;')).toBe('child|\nnew|\nother|73');
+    expect(sql('SELECT queue_id FROM restored_sync_actions;')).toBe('rename');
+    expect(sql('SELECT count(*) FROM discarded_gmail_workflow_marker_refs;')).toBe('0');
+    expect(sql('SELECT snooze_until, remote_workflow_marker FROM threads ORDER BY id;')).toBe([
+      '2030-01-01|snoozed:1:', '2030-01-02|snoozed:2:', '2030-01-03|snoozed:1:2030-01-03T00:00:00Z',
+    ].join('\n'));
+  }), 30_000);
+
   it('holds all copied sender sweeps without changing their settings or holding new rules', () => withSnapshot((path, sql) => {
     migrateSnapshot(sql);
     sql(`

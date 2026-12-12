@@ -6649,8 +6649,11 @@ impl MarkerTally {
                     .iter()
                     .copied()
                     .collect::<std::collections::HashSet<_>>();
-                // Chunks before the interruption were accepted: in INBOX that
-                // shows the server takes keywords, whatever stopped the rest.
+                // Keep both verdicts. Earlier chunks still need recording,
+                // and a later definite INBOX refusal starts the retry hold.
+                if refused && folder.eq_ignore_ascii_case("INBOX") {
+                    self.refused_in_inbox = true;
+                }
                 if self.adds_keywords
                     && folder.eq_ignore_ascii_case("INBOX")
                     && written.iter().any(|target| !skipped.contains(target))
@@ -10587,12 +10590,11 @@ Content-Type: text/html\r\n\r\n\
                 refused: true,
             }
         );
-        // A refusal leaves the rest refused, not skipped; INBOX shows the
-        // server took the first chunk's keywords.
+        // The accepted first chunk and the subsequent refusal both count.
         let mut refused = super::MarkerTally::new(1001, true);
         refused.add("INBOX", &group, outcome.clone());
         let refused = refused.report();
-        assert!(refused.applied_in_inbox && !refused.refused_in_inbox);
+        assert!(refused.applied_in_inbox && refused.refused_in_inbox);
         assert_eq!(
             refused.targets[1000],
             crate::providers::traits::WorkflowMarkerWrite::Refused

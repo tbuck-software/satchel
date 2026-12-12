@@ -696,7 +696,8 @@ pub struct WorkflowMarkerReport {
     /// INBOX answered a keyword STORE with a definite refusal: the account
     /// keeps Done and Snooze on the device for a while.
     pub refused_in_inbox: bool,
-    /// INBOX accepted a keyword write; lifts an earlier refusal.
+    /// INBOX accepted a keyword write. A definite refusal in another
+    /// chunk takes precedence for the account's retry window.
     pub applied_in_inbox: bool,
 }
 

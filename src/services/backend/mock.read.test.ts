@@ -41,3 +41,13 @@ it('rechecks pins before sweeping and restores unread mail with the archive rece
   });
   expect(undone).toMatchObject({ applied: [id], read: [{ thread_id: id, unread_count: 1, undo: null }] });
 });
+
+it('supersedes an older read receipt when the same flag is requested again', async () => {
+  await mark(false);
+  const first = await mark(true);
+  expect(first[0]!.undo).not.toBeNull();
+  const repeated = await mark(true);
+  expect(repeated[0]!.undo).toBeNull();
+  await sendCommand('undo_threads_read', { receipts: [first[0]!.undo] });
+  expect((await flags()).every(Boolean)).toBe(true);
+});

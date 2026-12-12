@@ -24,6 +24,9 @@ export function holdImportedSends(snapshot) {
     holdSends = holdSends.replaceAll("submission_started_at IS NOT NULL", "status = 'sending'");
   }
   const accountColumns = sqlite(snapshot, "SELECT name FROM pragma_table_info('accounts');").split('\n');
+  const hasProviders = accountColumns.includes('id') && accountColumns.includes('provider');
+  const folderColumns = sqlite(snapshot, "SELECT name FROM pragma_table_info('folders');").split('\n');
+  const threadColumns = sqlite(snapshot, "SELECT name FROM pragma_table_info('threads');").split('\n');
   const messageColumns = sqlite(snapshot, "SELECT name FROM pragma_table_info('messages');").split('\n');
   const taskColumns = sqlite(snapshot, "SELECT name FROM pragma_table_info('tasks');").split('\n');
   const tables = sqlite(
@@ -39,9 +42,15 @@ export function holdImportedSends(snapshot) {
     holdSends,
     readSql('backup/hold_sent_copies'),
     readSql('db/migrations/0310_restore_work_quarantine'),
-    accountColumns.includes('provider') && accountColumns.includes('sync_state')
+    hasProviders && accountColumns.includes('sync_state')
       ? readSql('backup/reset_outlook_delete_cursors') : '',
+    hasProviders && ['account_id', 'full_path', 'remote_id', 'uidvalidity'].every((name) => folderColumns.includes(name))
+      ? readSql('db/folders/invalidate_legacy_imap_rename') : '',
     readSql('backup/archive_sync_actions'),
+    hasProviders && threadColumns.includes('account_id') && threadColumns.includes('remote_workflow_marker')
+      ? readSql('backup/release_snooze_ownership') : '',
+    tables.includes('workflow_marker_observations') ? readSql('backup/reset_marker_observations') : '',
+    tables.includes('discarded_gmail_workflow_marker_refs') ? 'DELETE FROM discarded_gmail_workflow_marker_refs;' : '',
     messageColumns.includes('scheduled_for') ? readSql('backup/clear_draft_schedules') : '',
     messageColumns.includes('pending_folder_id') ? readSql('backup/release_mail_projections') : '',
     tables.includes('sender_sweep_rules') ? readSql('backup/hold_sender_sweep_rules') : '',
