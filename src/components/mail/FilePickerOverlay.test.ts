@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 
-import { flushPromises, mount } from '@vue/test-utils';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
+import { shallowRef } from 'vue';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TopicPickerTarget } from '@/stores/topics';
 
 const harness = vi.hoisted(() => ({
   activeTopics: [] as Array<typeof topic>,
@@ -9,7 +11,7 @@ const harness = vi.hoisted(() => ({
   addToTopic: vi.fn(),
   closePicker: vi.fn(),
   create: vi.fn(),
-  pickerTarget: { itemType: 'message', itemIds: ['message-1'] } as { itemType: 'message' | 'thread'; itemIds: string[] },
+  toastError: vi.fn(),
   moveToFolder: vi.fn(),
   focusNeighborThread: vi.fn(),
   threads: {} as Record<string, { accountId: string; mailboxNames: string[] }>,
@@ -19,7 +21,7 @@ const harness = vi.hoisted(() => ({
 vi.mock('@/stores/topics', () => ({
   useTopicsStore: () => ({
     activeTopics: harness.activeTopics,
-    get pickerTarget() { return harness.pickerTarget; },
+    get pickerTarget() { return pickerTarget.value; },
     addItemsToTopic: harness.addItemsToTopic,
     byId: () => undefined,
     closePicker: harness.closePicker,
@@ -49,10 +51,17 @@ vi.mock('@/composables/useThreadActions', () => ({
 }));
 
 vi.mock('@/composables/useToast', () => ({
-  useToast: () => ({ error: vi.fn(), success: vi.fn() }),
+  useToast: () => ({ error: harness.toastError, success: vi.fn() }),
 }));
 
 import FilePickerOverlay from './FilePickerOverlay.vue';
+
+enableAutoUnmount(afterEach);
+const pickerTarget = shallowRef<TopicPickerTarget | null>(null);
+beforeEach(() => {
+  pickerTarget.value = { itemType: 'message', itemIds: ['message-1'] };
+  harness.closePicker.mockImplementation(() => { pickerTarget.value = null; });
+});
 
 const topic = {
   id: 'topic-1',
@@ -84,6 +93,57 @@ describe('topic creation feedback', () => {
     harness.activeTopics.length = 0;
     harness.addItemsToTopic.mockResolvedValue(undefined);
   });
+
+  it.each(['reopening', 'closing'])('assigns a new topic to the original message after %s the picker', async (action) => {
+    let finish!: (value: typeof topic) => void;
+    const persisted = new Promise<typeof topic>((resolve) => { finish = resolve; });
+    harness.create.mockReturnValueOnce({ topic, persisted });
+    const wrapper = render();
+    const input = wrapper.get('input');
+    await input.setValue(topic.name);
+    await input.trigger('keydown', { key: 'Enter' });
+    if (action === 'closing') await wrapper.get('.panel').trigger('keydown', { key: 'Escape' });
+    else {
+      pickerTarget.value = { itemType: 'message', itemIds: ['message-2'] };
+      await input.setValue('Search for message 2');
+    }
+
+    finish(topic);
+    await flushPromises();
+    expect(harness.addItemsToTopic).toHaveBeenCalledExactlyOnceWith(topic.id, 'message', ['message-1']);
+    if (action === 'reopening') {
+      expect(harness.closePicker).not.toHaveBeenCalled();
+      expect(input.element.value).toBe('Search for message 2');
+    }
+  });
+
+  it.each(['same message reopened', 'different message', 'original picker'])(
+    'keeps failed creation feedback scoped to the %s',
+    async (context) => {
+      let fail!: (error: Error) => void;
+      const persisted = new Promise<typeof topic>((_resolve, reject) => { fail = reject; });
+      harness.create.mockReturnValueOnce({ topic, persisted });
+      const wrapper = render();
+      const input = wrapper.get('input');
+      await input.setValue(topic.name);
+      await input.trigger('keydown', { key: 'Enter' });
+
+      const original = pickerTarget.value;
+      if (context === 'same message reopened') {
+        pickerTarget.value = null;
+        pickerTarget.value = original;
+      } else if (context === 'different message') {
+        pickerTarget.value = { itemType: 'message', itemIds: ['message-2'] };
+      }
+
+      fail(new Error('Could not save topic'));
+      await flushPromises();
+      expect(input.element.value).toBe(context === 'original picker' ? topic.name : '');
+      expect(harness.addItemsToTopic).not.toHaveBeenCalled();
+      expect(harness.closePicker).not.toHaveBeenCalled();
+      expect(harness.toastError).toHaveBeenCalledOnce();
+    },
+  );
 
   it('shows the local topic immediately without blocking and ignores a second activation', async () => {
     let finishCreate!: (value: typeof topic) => void;
@@ -160,7 +220,7 @@ describe('folders and topics in one picker', () => {
     vi.clearAllMocks();
     harness.activeTopics.length = 0;
     harness.activeTopics.push(topic);
-    harness.pickerTarget = { itemType: 'thread', itemIds: ['thread-1'] };
+    pickerTarget.value = { itemType: 'thread', itemIds: ['thread-1'] };
     harness.threads = { 'thread-1': { accountId: 'acc', mailboxNames: ['INBOX'] } };
     harness.mailboxes = [
       { id: 'f-inbox', name: 'INBOX', account_id: 'acc' },
@@ -187,7 +247,7 @@ describe('folders and topics in one picker', () => {
   });
 
   it('offers topics only for mail from several accounts', () => {
-    harness.pickerTarget = { itemType: 'thread', itemIds: ['thread-1', 'thread-2'] };
+    pickerTarget.value = { itemType: 'thread', itemIds: ['thread-1', 'thread-2'] };
     harness.threads['thread-2'] = { accountId: 'other', mailboxNames: [] };
 
     const wrapper = render();

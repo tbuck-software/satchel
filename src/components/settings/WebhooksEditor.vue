@@ -561,6 +561,7 @@ onMounted(() => {
                 <span>{{ row.event_name === 'webhook.test' ? $t('webhooks.eventNames.test') : eventLabel(row.event_name) }}</span>
                 <span>
                   {{ row.status === 'delivered' ? $t('webhooks.delivery.delivered')
+                    : row.status === 'held_after_restore' ? $t('webhooks.delivery.heldAfterRestore')
                     : row.status === 'failed' ? $t('webhooks.delivery.failed', { reason: errorLabel(row.last_error) })
                       : row.status === 'superseded' ? $t('webhooks.delivery.superseded')
                         : $t('webhooks.delivery.pending', { count: row.attempt_count }, row.attempt_count) }}

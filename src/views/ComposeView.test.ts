@@ -9,7 +9,7 @@ import type { BackendSendMessageResult } from '@/types/composer';
 import type { Message } from '@/types/mail';
 import type { ComposerDraftPersistenceOptions } from '@/composables/useComposerDraftPersistence';
 import { normalizeInvokeError } from '@/services/backend/core';
-import { composerBackupPersistence } from '@/persistence/composerBackup';
+import { composerBackupPersistence, type ComposerBackup } from '@/persistence/composerBackup';
 import { attachmentContentId } from '@/utils/composerDraftState';
 
 const harness = vi.hoisted(() => ({
@@ -47,6 +47,8 @@ const harness = vi.hoisted(() => ({
   /** Runs the composer on the real draft persistence, saving into `saveDraft`. */
   realPersistence: false,
   saveDraft: vi.fn(),
+  claimDraft: vi.fn<(id: string) => Promise<boolean>>(),
+  releaseDraft: vi.fn(async (_id: string) => {}),
   initialDraftIdentity: 'draft-1' as string | null,
   signatures: [] as Array<{ id: string; name: string }>,
 }));
@@ -64,6 +66,12 @@ vi.mock('@/services/backend/composer', async (importOriginal) => ({
   backendReadRecoveryAttachment: recovery.read,
   backendReleaseRecoveryAttachments: vi.fn(async () => {}),
   backendSweepRecoveryAttachments: vi.fn(async () => {}),
+}));
+vi.mock('@/services/backend', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/services/backend')>(),
+  backendCommandsAvailable: () => harness.realPersistence,
+  backendClaimDraftEditor: harness.claimDraft,
+  backendReleaseDraftEditor: harness.releaseDraft,
 }));
 
 vi.mock('vue-router', () => ({
@@ -87,7 +95,13 @@ vi.mock('@/stores/aliases', () => ({
   }),
 }));
 vi.mock('@/stores/drafts', () => ({
-  useDraftsStore: () => ({ save: harness.saveDraft, remove: vi.fn(), fetchOne: harness.fetchDraft, load: harness.draftsLoad }),
+  useDraftsStore: () => ({
+    save: harness.saveDraft,
+    remove: vi.fn(),
+    fetchOne: harness.fetchDraft,
+    snapshotForDiscard: harness.fetchDraft,
+    load: harness.draftsLoad,
+  }),
 }));
 vi.mock('@/stores/messages', () => ({
   bodyHtmlWithInlineImages: (message: { bodyHtml?: string }) => message.bodyHtml,
@@ -138,6 +152,9 @@ vi.mock('@/composables/useComposerDraftPersistence', async (importOriginal) => {
       draftId: ref(harness.initialDraftIdentity),
       serverRevision: ref<number | null>(null),
       saveError: ref(null),
+      activeSave: vi.fn(() => null),
+      hasUnsavedChanges: vi.fn(() => false),
+      replaceDraftIdentity: vi.fn(),
       recordDraftConflict: vi.fn(() => false),
       saveAsNewDraft: vi.fn().mockResolvedValue(null),
       persist: vi.fn().mockResolvedValue(null),
@@ -278,6 +295,7 @@ async function send(wrapper: ReturnType<typeof render>) {
 }
 
 beforeEach(() => {
+  localStorage.clear();
   vi.clearAllMocks();
   harness.templatesLoad.mockResolvedValue(undefined);
   harness.cryptoLoad.mockResolvedValue(undefined);
@@ -285,6 +303,7 @@ beforeEach(() => {
   harness.templatesLoadFailed = false;
   harness.fetchDraft.mockResolvedValue(null);
   harness.realPersistence = false;
+  harness.claimDraft.mockReset().mockResolvedValue(true);
   harness.discardDraft.mockResolvedValue(undefined);
   harness.initialDraftIdentity = 'draft-1';
   harness.draftsLoad.mockResolvedValue(undefined);
@@ -466,7 +485,16 @@ describe('composer fields and actions', () => {
   async function restoreOverDraft(
     initialDraftId: string | undefined,
     base: { baseRevision?: number | null; conflict?: boolean },
-    options: { attachments?: boolean; saveFails?: boolean; wait?: number } = {},
+    options: {
+      attachments?: false | ComposerBackup['attachments'];
+      saveFails?: boolean;
+      wait?: number;
+      unrelated?: boolean;
+      autosaveCurrent?: boolean;
+      useAttachmentDropZone?: boolean;
+      beforeRestore?: (wrapper: ReturnType<typeof render>) => Promise<void>;
+      duringRestore?: (wrapper: ReturnType<typeof render>) => Promise<void>;
+    } = {},
   ) {
     const rows = new Map<string, Record<string, unknown> & { revision: number }>([['draft-1', {
       id: 'draft-1', revision: 2, account_id: 'account-1', subject: 'Theirs', body: 'Their text',
@@ -485,7 +513,7 @@ describe('composer fields and actions', () => {
     });
     harness.realPersistence = true;
     composerBackupPersistence.write({
-      key: 'copy-of-draft', draftId: 'draft-1', ...base,
+      key: 'copy-of-draft', draftId: options.unrelated ? null : 'draft-1', ...base,
       savedAt: new Date().toISOString(), aliveAt: 0,
       content: {
         accountId: 'account-1', fromAddress: 'me@example.com', fromName: null,
@@ -495,21 +523,126 @@ describe('composer fields and actions', () => {
         signatureOverrideText: null, signatureOverrideHtml: null,
       },
       ...(options.attachments === false ? {} : {
-        attachments: [{ id: reportId(), filename: 'report.pdf', mime_type: 'application/pdf', content_id: null, inline: false }],
+        attachments: options.attachments ?? [{ id: reportId(), filename: 'report.pdf', mime_type: 'application/pdf', content_id: null, inline: false }],
       }),
     });
     vi.useFakeTimers();
-    const wrapper = render([], false, { initialBody: '', initialDraftId });
-    await vi.advanceTimersByTimeAsync(100);
-    await wrapper.findAll('button').find((button) => button.text() === 'Restore')!.trigger('click');
-    await vi.advanceTimersByTimeAsync(options.wait ?? 25_000);
+    const wrapper = render([], false, { initialBody: '', initialDraftId }, {
+      AttachmentDropZone: !options.useAttachmentDropZone,
+    });
     const done = () => {
       wrapper.unmount();
       vi.useRealTimers();
       localStorage.clear();
     };
-    return { wrapper, rows, done };
+    try {
+      await vi.advanceTimersByTimeAsync(100);
+      if (options.autosaveCurrent) {
+        await wrapper.get('.compose-subject').setValue('Another message');
+        await vi.advanceTimersByTimeAsync(15_000);
+      }
+      await options.beforeRestore?.(wrapper);
+      await wrapper.findAll('button').find((button) => button.text() === 'Restore')!.trigger('click');
+      await options.duringRestore?.(wrapper);
+      await vi.advanceTimersByTimeAsync(options.wait ?? 25_000);
+      return { wrapper, rows, done };
+    } catch (error) {
+      done();
+      throw error;
+    }
   }
+
+  it('keeps a new autosaved draft when restoring an unrelated local copy', async () => {
+    const { rows, done } = await restoreOverDraft(undefined, {}, { unrelated: true, autosaveCurrent: true });
+    try {
+      const subjects = [...rows.values()].map((row) => row.subject);
+      expect(subjects).toContain('Another message');
+      expect(subjects).toContain('Mine');
+    } finally { done(); }
+  });
+
+  it('saves edits made during an in-flight autosave before restoring a copy of the same draft', async () => {
+    let finishSave!: () => void;
+    const firstSave = new Promise<void>((resolve) => { finishSave = resolve; });
+    const { rows, done } = await restoreOverDraft('draft-1', { baseRevision: 2 }, {
+      beforeRestore: async (wrapper) => {
+        const save = harness.saveDraft.getMockImplementation()!;
+        harness.saveDraft.mockImplementationOnce(async (input) => {
+          await firstSave;
+          return save(input);
+        });
+        await wrapper.get('.compose-subject').setValue('First edit');
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(harness.saveDraft).toHaveBeenCalledOnce();
+      },
+      duringRestore: async (wrapper) => {
+        expect(wrapper.get<HTMLInputElement>('.compose-subject').element.value).toBe('First edit');
+        await wrapper.get('.compose-subject').setValue('Latest edit');
+        finishSave();
+      },
+    });
+    try {
+      expect(rows.get('draft-1')).toMatchObject({
+        subject: 'Latest edit', attachments: [pdf('theirs.pdf', 'VGhlaXJz')],
+      });
+      expect([...rows.values()].filter((row) => row.id !== 'draft-1')).toMatchObject([
+        { expectedRevision: null, subject: 'Mine', attachments: [pdf('report.pdf', 'UmVwb3J0')] },
+      ]);
+    } finally { done(); }
+  });
+
+  it('saves a pending file with the current message before restoring an unrelated legacy copy', async () => {
+    let finishRead!: (value: ArrayBuffer) => void;
+    const pendingFile = new Promise<ArrayBuffer>((resolve) => { finishRead = resolve; });
+    const localFile = new File(['Local'], 'local.pdf', { type: 'application/pdf' });
+    Object.defineProperty(localFile, 'arrayBuffer', { value: () => pendingFile });
+    const { rows, done } = await restoreOverDraft(undefined, {}, {
+      unrelated: true,
+      attachments: false,
+      useAttachmentDropZone: true,
+      beforeRestore: async (wrapper) => {
+        await wrapper.get('.compose-subject').setValue('Current message');
+        const input = wrapper.get('input[type="file"]');
+        Object.defineProperty(input.element, 'files', { value: [localFile] });
+        await input.trigger('change');
+      },
+      duringRestore: async (wrapper) => {
+        expect(wrapper.get<HTMLInputElement>('.compose-subject').element.value).toBe('Current message');
+        expect(harness.saveDraft).not.toHaveBeenCalled();
+        finishRead(new Uint8Array([76, 111, 99, 97, 108]).buffer);
+      },
+    });
+    try {
+      const drafts = [...rows.values()];
+      expect(drafts.find((row) => row.subject === 'Current message')?.attachments).toEqual([{
+        filename: 'local.pdf', mime_type: 'application/pdf', content_base64: 'TG9jYWw=', inline: false,
+      }]);
+      expect(drafts.find((row) => row.subject === 'Mine')?.attachments).toEqual([]);
+    } finally { done(); }
+  });
+
+  it('keeps the editor and the recovery offer when saving the current draft fails', async () => {
+    const { wrapper, rows, done } = await restoreOverDraft('draft-1', { baseRevision: 2 }, {
+      saveFails: true,
+      wait: 100,
+      beforeRestore: async (wrapper) => {
+        await wrapper.get('.compose-subject').setValue('Work in progress');
+      },
+    });
+    try {
+      expect(wrapper.get<HTMLInputElement>('.compose-subject').element.value).toBe('Work in progress');
+      const restore = wrapper.findAll('button').find((button) => button.text() === 'Restore');
+      expect(restore?.exists()).toBe(true);
+      expect(restore?.attributes('disabled')).toBeUndefined();
+      expect(harness.saveDraft).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        id: 'draft-1', expectedRevision: 2, subject: 'Work in progress',
+        attachments: [pdf('theirs.pdf', 'VGhlaXJz')],
+      }));
+      expect([...rows.keys()]).toEqual(['draft-1']);
+      expect(rows.get('draft-1')?.subject).toBe('Theirs');
+      expect(composerBackupPersistence.findOrphan({ draftId: 'draft-1' })?.content.subject).toBe('Mine');
+    } finally { done(); }
+  });
 
   it.each([
     { copy: 'a conflicting copy', base: { baseRevision: 2, conflict: true } },
@@ -535,6 +668,73 @@ describe('composer fields and actions', () => {
       expect([...rows.keys()]).toEqual(['draft-1']);
       expect(rows.get('draft-1')).toMatchObject({ subject: 'Mine', attachments: [pdf('report.pdf', 'UmVwb3J0')] });
       expect(wrapper.text()).not.toContain('restored as a new draft');
+    } finally { done(); }
+  });
+
+  it.each(['refused', 'failed'])('keeps both messages when the recovery claim is delayed and %s', async (outcome) => {
+    let finishClaim!: (granted: boolean) => void;
+    let failClaim!: (error: Error) => void;
+    const claim = new Promise<boolean>((resolve, reject) => {
+      finishClaim = resolve;
+      failClaim = reject;
+    });
+    harness.claimDraft.mockReturnValueOnce(claim);
+    const { rows, wrapper, done } = await restoreOverDraft(undefined, { baseRevision: 2 }, {
+      duringRestore: async (wrapper) => {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(harness.claimDraft).toHaveBeenCalledExactlyOnceWith('draft-1');
+        expect(harness.saveDraft).not.toHaveBeenCalled();
+        expect(wrapper.get<HTMLInputElement>('.compose-subject').element.value).toBe('');
+        expect(composerBackupPersistence.keys()).toContain('copy-of-draft');
+        await wrapper.get('.compose-subject').setValue('Written while waiting');
+        if (outcome === 'refused') finishClaim(false);
+        else failClaim(new Error('Claim failed'));
+      },
+    });
+    try {
+      expect(harness.push).not.toHaveBeenCalled();
+      expect(rows.get('draft-1')).toMatchObject({ revision: 2, subject: 'Theirs' });
+      const newDrafts = [...rows.values()].filter((row) => row.id !== 'draft-1');
+      expect(newDrafts).toMatchObject([
+        { subject: 'Written while waiting' },
+        { subject: 'Mine', body: 'My text', attachments: [pdf('report.pdf', 'UmVwb3J0')] },
+      ]);
+      expect(wrapper.get<HTMLInputElement>('.compose-subject').element.value).toBe('Mine');
+    } finally { done(); }
+  });
+
+  it('unblocks recovery after a stalled claim and releases a late grant', async () => {
+    let finishClaim!: (granted: boolean) => void;
+    harness.claimDraft.mockReturnValueOnce(new Promise((resolve) => { finishClaim = resolve; }));
+    const { wrapper, rows, done } = await restoreOverDraft(undefined, { baseRevision: 2 });
+    try {
+      expect(harness.claimDraft).toHaveBeenCalledExactlyOnceWith('draft-1');
+      const restore = wrapper.findAll('button').find((button) => button.text() === 'Restore');
+      expect(restore?.exists()).toBe(true);
+      expect(restore?.attributes('disabled')).toBeUndefined();
+      expect(composerBackupPersistence.keys()).toContain('copy-of-draft');
+
+      finishClaim(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(harness.releaseDraft).toHaveBeenCalledExactlyOnceWith('draft-1');
+      expect([...rows.keys()]).toEqual(['draft-1']);
+      expect(wrapper.get<HTMLInputElement>('.compose-subject').element.value).toBe('');
+    } finally { done(); }
+  });
+
+  it.each(openings)('keeps the original attachment when a replacement is missing, from $opened', async ({ initialDraftId }) => {
+    const { wrapper, rows, done } = await restoreOverDraft(initialDraftId, { baseRevision: 2 }, {
+      attachments: [{ id: 'gone', filename: 'new.pdf', mime_type: 'application/pdf', content_id: null, inline: false }],
+    });
+    try {
+      expect(rows.get('draft-1')).toMatchObject({
+        revision: 2, subject: 'Theirs', attachments: [pdf('theirs.pdf', 'VGhlaXJz')],
+      });
+      expect([...rows.values()].filter((row) => row.id !== 'draft-1')).toMatchObject([
+        { subject: 'Mine', body: 'My text', attachments: [] },
+      ]);
+      expect(wrapper.text()).toContain('could not be restored: new.pdf');
+      expect(composerBackupPersistence.findOrphan({ draftId: 'draft-1' })?.key).toBe('copy-of-draft');
     } finally { done(); }
   });
 

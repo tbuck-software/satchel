@@ -371,6 +371,7 @@
       },
       "sync": {
         "pending": "Waiting to be sent to {provider}.",
+        "heldAfterRestore": "This change was restored from a backup. Check the contact in {provider} before editing it again.",
         "failed": "Could not be sent to {provider}: {reason}",
         "retry": "Try again",
         "conflictTitle": "Changed here and on the server",
@@ -1053,6 +1054,7 @@
       },
       "sync": {
         "pending": "Wartet darauf, an {provider} gesendet zu werden.",
+        "heldAfterRestore": "Diese Änderung stammt aus einer Sicherung. Prüfe den Kontakt bei {provider}, bevor du ihn wieder bearbeitest.",
         "failed": "Konnte nicht an {provider} gesendet werden: {reason}",
         "retry": "Erneut versuchen",
         "conflictTitle": "Hier und auf dem Server geändert",

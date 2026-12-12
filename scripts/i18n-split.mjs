@@ -124,8 +124,9 @@ export const LAZY_COMMAND_KEYS = {
   'backend.errors.contactGroupReadOnly': ['src/components/contacts/ContactGroupsDialog.vue', 'src/components/contacts/ContactEditorDialog.vue'],
   'backend.errors.contactGroupConflict': 'src/components/contacts/ContactGroupsDialog.vue',
   'backend.errors.contactGroupFailed': 'src/components/contacts/ContactGroupsDialog.vue',
-  // Provider rules: only the account's server-rules section asks for them.
-  ...owned(settings('ApiServerRules'), 'oauthRulesPermissionRequired', 'serverRules.noConflict',
+  // Server rules and automatic replies use the same provider grant.
+  ...owned(settings('ApiServerRules', 'VacationSettings'), 'oauthRulesPermissionRequired'),
+  ...owned(settings('ApiServerRules'), 'serverRules.noConflict',
     'serverRules.forwardHeld', 'serverRules.forwardRefused'),
   ...owned(settings('RuleBuilder'), 'serverRules.forwardChanged'),
   ...owned(SERVER_RULES_QUEUE, 'serverRules.changed', 'serverRules.remoteRejected', 'serverRules.scopeMissing',
@@ -135,7 +136,9 @@ export const LAZY_COMMAND_KEYS = {
     'serverRules.invalidTls', 'serverRules.nameTaken', 'serverRules.noMechanism', 'serverRules.notConfigured',
     'serverRules.persistence', 'serverRules.protocol', 'serverRules.quota', 'serverRules.refused', 'serverRules.scriptChanged', 'serverRules.tls',
     'serverRules.turnOffFirst', 'serverRules.unreachable', 'serverRules.unverified', 'serverRules.vacationUnsupported'),
-  ...owned(settings('VacationSettings'), 'vacationPersistenceFailed', 'vacationRemoteUpdateFailed'),
+  ...owned(settings('VacationSettings'), 'vacationPersistenceFailed', 'vacationRemoteUpdateFailed',
+    'vacationInvalidDateTime', 'vacationInvalidWindowOrder', 'vacationOutlookWindowRequired',
+    'vacationPermissionRequired', 'vacationUnsupportedProvider'),
   ...owned(ACCOUNT_SETUP, 'accountPasswordRequired', 'accountPasswordUnavailable', 'groupwareCredentialsRejected',
     'imapConnectionFailed', 'imapCredentialsRejected', 'imapPresetLoginRejected', 'serverHostAndPortRequired'),
   ...owned(CONNECTION_FORMS, 'connectionSecurityCheckFailed', 'passwordCheckFailed'),

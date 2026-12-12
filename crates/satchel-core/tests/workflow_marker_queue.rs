@@ -11,7 +11,8 @@ use satchel_core::sync::{
     remote_mutations::RemoteMutationPayload,
     worker::{ActionExecutor, Outcome, QueueWorker},
     workflow_markers::{
-        enqueue_workflow_marker_in_transaction, execute_marker_write, list_local_only_accounts,
+        enqueue_workflow_marker_in_transaction, execute_claimed_marker_write,
+        list_local_only_accounts,
     },
 };
 use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
@@ -73,13 +74,12 @@ impl ActionExecutor for Executor {
             .to_string();
         self.ran.lock().unwrap().push(kind);
         match serde_json::from_value(action.payload.clone()) {
-            Ok(RemoteMutationPayload::WorkflowMarker { threads, marker }) => {
-                execute_marker_write(
+            Ok(RemoteMutationPayload::WorkflowMarker { .. }) => {
+                execute_claimed_marker_write(
                     &self.pool,
                     &action.account_id,
+                    &action.id,
                     &RefusingServer,
-                    &threads,
-                    &marker,
                 )
                 .await
             }

@@ -12,6 +12,7 @@ import {
   backendChooseSavePath,
   backendCancelImport,
   backendCancelPendingRestore,
+  backendCommandsAvailable,
   backendCreateBackup,
   backendCredentialsStatus,
   backendExportMailbox,
@@ -171,7 +172,7 @@ const canCreateBackup = computed(
 const anyBackupWrapped = computed(() => backups.value.some((entry) => entry.master_key_wrapped));
 
 async function loadCredentialsStatus() {
-  if (!backendSupportsNativeCommands()) return;
+  if (!backendCommandsAvailable()) return;
   try {
     credentials.value = await backendCredentialsStatus();
   } catch (err) {

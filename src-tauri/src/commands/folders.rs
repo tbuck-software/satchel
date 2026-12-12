@@ -46,6 +46,10 @@ impl From<FolderError> for CommandError {
                 Self::new("backend.errors.folderNameInvalidCharacters")
             }
             FolderError::PendingMove => Self::new("backend.errors.mailMovePending"),
+            FolderError::PendingDelete => Self::new("backend.errors.imapFolderDeletePending"),
+            FolderError::UnverifiedImapFolder { .. } => {
+                Self::new(satchel_core::providers::imap::FOLDER_DELETE_UNVERIFIED)
+            }
             FolderError::NotFound => Self::new("backend.errors.folderNotFound"),
             FolderError::SystemFolderImmutable { name } => {
                 Self::new("backend.errors.systemFolderImmutable").with_param("name", name)
@@ -98,16 +102,53 @@ pub async fn rename_folder(
 
 #[tauri::command]
 pub async fn delete_folder(
+    app: tauri::AppHandle,
     pool: tauri::State<'_, SqlitePool>,
     state: tauri::State<'_, AppState>,
     input: DeleteFolderInput,
 ) -> CommandResult<()> {
-    FolderRepository::new(pool.inner(), state.queue.as_ref())
+    let result = FolderRepository::new(pool.inner(), state.queue.as_ref())
         .delete(&input.folder_id)
-        .await?;
-    // A rule that moved into it can no longer run on the server.
-    crate::commands::rules::spawn_server_rules_push(pool.inner().clone());
-    crate::commands::server_rules::request_api_sync_for_rules(pool.inner(), state.queue.as_ref())
         .await;
+    if let Err(FolderError::UnverifiedImapFolder { account_id }) = &result {
+        spawn_folder_refresh(pool.inner(), &app, account_id);
+    }
+    if result? {
+        // A rule that moved into it can no longer run on the server.
+        crate::commands::rules::spawn_server_rules_push(pool.inner().clone());
+        crate::commands::server_rules::request_api_sync_for_rules(
+            pool.inner(),
+            state.queue.as_ref(),
+        )
+        .await;
+    }
     Ok(())
+}
+
+pub(crate) fn spawn_folder_refresh(pool: &SqlitePool, app: &tauri::AppHandle, account_id: &str) {
+    use crate::sync::mailbox_sync::{
+        sync_mailboxes, AccountSelection, FolderSelection, MailboxSyncRequest,
+    };
+    use tauri::Manager;
+
+    let pool = pool.clone();
+    let app = app.clone();
+    let account_id = account_id.to_owned();
+    tauri::async_runtime::spawn(async move {
+        let events = app.state::<AppState>().events.clone();
+        if let Err(error) = sync_mailboxes(
+            &pool,
+            MailboxSyncRequest {
+                events: Some(&events),
+                app: Some(&app),
+                accounts: AccountSelection::One(&account_id),
+                folders: FolderSelection::All,
+                manual: false,
+            },
+        )
+        .await
+        {
+            tracing::warn!(%error, %account_id, "could not refresh folders after IMAP delete");
+        }
+    });
 }

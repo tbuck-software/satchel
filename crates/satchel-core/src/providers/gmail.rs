@@ -1512,10 +1512,7 @@ impl GmailProvider {
         labels: &[GmailLabel],
         name: &str,
     ) -> crate::sync::errors::SyncResult<String> {
-        if let Some(label) = labels
-            .iter()
-            .find(|label| label.name.eq_ignore_ascii_case(name))
-        {
+        if let Some(label) = labels.iter().find(|label| label.name == name) {
             return Ok(label.id.clone());
         }
         // Done and Snoozed are for people to see in Gmail; the wake labels
@@ -1544,13 +1541,19 @@ impl GmailProvider {
         )
         .await?;
         if response.status() == reqwest::StatusCode::CONFLICT {
-            // Another device created it between our list and this call.
+            // A concurrent creator may have claimed the exact name. A
+            // differently spelled label still belongs to the user.
             let labels = self.list_labels(client, token).await?;
+            remember_label_names(key, &labels);
             return labels
                 .into_iter()
-                .find(|label| label.name.eq_ignore_ascii_case(name))
+                .find(|label| label.name == name)
                 .map(|label| label.id)
-                .ok_or_else(|| format!("gmail label {name} exists but is not listed").into());
+                .ok_or_else(|| {
+                    crate::sync::errors::SyncError::Permanent(format!(
+                        "Gmail label name conflict for {name}"
+                    ))
+                });
         }
         if !response.status().is_success() {
             let status = response.status();
@@ -1566,6 +1569,11 @@ impl GmailProvider {
             .json()
             .await
             .map_err(|err| format!("gmail label create parse failed: {err}"))?;
+        if label.name != name {
+            return Err(crate::sync::errors::SyncError::Permanent(format!(
+                "Gmail returned a different name when creating label {name}"
+            )));
+        }
         // Known at once, so this device's next read of a message carrying it
         // needs no list and cannot mistake it for an ordinary label.
         remember_label_name(key, &label);
@@ -2709,12 +2717,7 @@ impl MailProvider for GmailProvider {
         }
         let remove_labels = labels
             .iter()
-            .filter(|label| {
-                is_satchel_gmail_label(&label.name)
-                    && !wanted
-                        .iter()
-                        .any(|kept| kept.eq_ignore_ascii_case(&label.name))
-            })
+            .filter(|label| is_satchel_gmail_label(&label.name) && !wanted.contains(&label.name))
             .map(|label| label.id.clone())
             .collect::<Vec<_>>();
         if add_labels.is_empty() && remove_labels.is_empty() {

@@ -35,12 +35,14 @@ Restore preparation creates a consistent SQLite snapshot, checks integrity and
 rewraps encrypted account configs, PGP keys/passphrases, S/MIME private keys and
 OAuth verifiers under the destination's active key. It does not replace the OS
 keychain key of the destination profile. Backup export includes the active key even
-when the installation has no fallback key file. Automatic macOS install/import
-backups keep a separate Keychain snapshot and record its account in
-`master-key.keychain`. Restore reads that snapshot like any other backup key.
-These backups require the original Mac's Keychain; portable backups use a
-passphrase-wrapped `pgp-master-key-v1` export. Existing plaintext keys remain a
-file fallback for automatic backups if Keychain is unavailable.
+when the installation has no fallback key file. For a portable backup, export
+the key wrapped with a passphrase in `pgp-master-key-v1`.
+
+The [automatic pre-install snapshot](RELEASE.md#installer-backups) contains
+only the database and a `sealed-with-profile-key` marker. The installer never
+accesses the Keychain. Use this snapshot to roll back an update on the same
+Mac with the original profile and its working key. It cannot recover a lost
+key or transfer credentials to a new profile.
 
 Restore drops no protected row except OAuth sessions past their expiry. If any
 other secret cannot be re-sealed, nothing is staged.
@@ -79,3 +81,25 @@ or restaging. So does a recovery that cannot finish before the swap: the app
 starts, shows the pending restore, and Cancel retries only the key rollback. The
 pool stays closed while the swapped-in database has not had its copied work held,
 or while a WAL or journal still waits in the recovery copy.
+
+## Pending work in a copied profile
+
+Backup restore and Stable-to-Daily import hold queued server work before any
+worker opens the copy. A request marked in flight may already have reached its
+server. Check the current server state before repeating an operation.
+
+| Copied work | Disposition and recovery |
+| --- | --- |
+| Outgoing mail, automatic forwards and Sent-folder copies | The existing Outbox and individual review controls retain their payloads. Check the provider's Sent folder when delivery is uncertain. Reopen unsent mail as a draft or explicitly retry an eligible item. |
+| Mail and folder mutations, draft uploads, contact writes and server-rule queue entries | Their payloads, original states and errors are retained in the private SQLite table `restored_sync_actions`. They are outside the live queue and its retry commands. Refresh the affected account and repeat only a change you still want using the current item or folder. Saving a contact again creates a fresh edit. |
+| Pending mail moves and reversals | The copied destination and Undo guards are released. Mail displays in its last confirmed local folder until the next sync reconciles it. |
+| Pending permanent deletions in Outlook | The next sync reads the affected folders again. Messages still on the server can reappear even when they have not changed since the backup. |
+| Recurring sender cleanup | Copied rules keep their settings and run history and stay paused. Under **Settings → Rules → Sender cleanup**, open **Review rule**, check the matching conversations and destination, then choose **Save and resume** to run the rule with the current Inbox. New rules run as usual. |
+| Pending or interrupted webhook deliveries | Settings shows them in delivery history as held. Check the receiver for an earlier attempt. Send a new test to check the configuration. Held history follows the 30-day retention for failed deliveries. |
+| Unfinished calendar series splits | The journal stays in Calendar's attention list. Check the original series and any continuation on the server. Unlock the series from the notice before making a fresh edit based on what you find. |
+| Unsynced remote tasks | The archive records the pending operation and remote identifiers. Pending creates and edited versions are kept in the default local task list. Pending deletes are released and the next pull refreshes the remote mirror. Compare both copies before reapplying a change. |
+| Server rules | ManageSieve read-back continues. Automatic server-rule changes stay on hold until you choose **Push now** for ManageSieve or **Sync now**, **Turn on** or **Turn off** for Gmail and Outlook. Review the current rules first. |
+
+Account deletion clears that account's archived queue entries. The source copy
+stays intact. A restart of the same live profile can still recover ordinary
+interrupted work, and fresh changes made after import use the normal queues.

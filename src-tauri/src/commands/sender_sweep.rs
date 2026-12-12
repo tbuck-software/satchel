@@ -1,22 +1,25 @@
 //! Per-sender cleanup: the cleanup view's sender list, the threads a one-shot
 //! sweep files, and the recurring sweep rules the scheduler runs.
 //!
-//! One-shot sweeps are not commands of their own. The frontend asks which
-//! threads a sweep takes and files them through `transition_threads` and
-//! `trash_threads` in batches, so the optimistic update, the receipt and the
-//! Undo toast are the ones every other Done and Delete has.
+//! The one-shot commands file bounded batches under their original selection
+//! criteria and return the normal workflow and move receipts for Undo.
 
 use serde::Deserialize;
 use sqlx::SqlitePool;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::commands::error::{CommandError, CommandResult};
+use crate::events::bus::{AppEvent, ThreadChange};
 use crate::AppState;
 use satchel_core::db::sender_sweep::{
     CleanupSender, SenderSweepError, SenderSweepRepository, SweepAction, SweepRuleRecord,
-    SweepRuleUpsert, SweepSelection, SweepSummary, SweepTarget, ThreadSweepSender,
+    SweepRuleUpsert, SweepScope, SweepSelection, SweepSummary, SweepTarget, ThreadSweepSender,
 };
-use satchel_core::mail_actions::sweep::SweepGate;
+use satchel_core::mail_actions::{
+    sweep::{archive_sweep_batch, trash_sweep_batch, SweepGate, SWEEP_BATCH},
+    TrashReceipt,
+};
+use satchel_core::workflow::transitions::BatchTransitionDto;
 
 /// The cleanup view looks back this far unless told otherwise.
 const DEFAULT_WINDOW_DAYS: i64 = 90;
@@ -122,6 +125,67 @@ pub async fn list_sender_sweep_targets(
     Ok(SenderSweepRepository::new(pool.inner().as_ref())
         .targets(&input.account_id, &input.sender_email, &selection)
         .await?)
+}
+
+#[tauri::command]
+pub async fn archive_sender_sweep_batch(
+    pool: tauri::State<'_, SqlitePool>,
+    state: tauri::State<'_, AppState>,
+    input: SenderSweepTargetsInput,
+    thread_ids: Vec<String>,
+) -> CommandResult<BatchTransitionDto> {
+    let (scope, ids) = confirmed_batch(input, thread_ids)?;
+    let result = archive_sweep_batch(pool.inner(), &state.queue, &ids, &scope).await;
+    if !result.committed.is_empty() {
+        state.events.publish(AppEvent::ThreadsChanged(
+            result
+                .committed
+                .iter()
+                .map(|transition| ThreadChange {
+                    id: transition.thread_id.clone(),
+                    workflow_state: Some(transition.to.as_db_value().to_owned()),
+                    snooze_until: transition.wake_at.clone(),
+                })
+                .collect(),
+        ));
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn trash_sender_sweep_batch(
+    app: AppHandle,
+    pool: tauri::State<'_, SqlitePool>,
+    state: tauri::State<'_, AppState>,
+    input: SenderSweepTargetsInput,
+    thread_ids: Vec<String>,
+) -> CommandResult<TrashReceipt> {
+    let (scope, ids) = confirmed_batch(input, thread_ids)?;
+    let receipt = trash_sweep_batch(pool.inner(), &state.queue, &ids, &scope).await?;
+    emit_swept(&app, receipt.undo_thread_ids.clone());
+    Ok(receipt)
+}
+
+fn confirmed_batch(
+    input: SenderSweepTargetsInput,
+    thread_ids: Vec<String>,
+) -> CommandResult<(SweepScope<'static>, Vec<String>)> {
+    if thread_ids.len() > SWEEP_BATCH {
+        return Err(CommandError::new("backend.errors.senderSweepBatchTooLarge"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    let ids = thread_ids
+        .into_iter()
+        .filter(|id| seen.insert(id.clone()))
+        .collect();
+    let older_than_days =
+        satchel_core::db::sender_sweep::validate_older_than_days(input.older_than_days)?;
+    let selection =
+        SweepSelection::for_rule(older_than_days, input.keep_latest, chrono::Utc::now());
+    Ok((
+        SweepScope::new(&input.account_id, &input.sender_email, selection)?,
+        ids,
+    ))
 }
 
 /// How much a sweep would take and what it leaves alone, without the ids:

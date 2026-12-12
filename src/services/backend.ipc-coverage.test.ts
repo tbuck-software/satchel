@@ -158,7 +158,8 @@ function serviceLayerSources(): string {
  * helper that is only mentioned in a comment does not count as a caller.
  */
 function stripComments(source: string): string {
-  let out = '';
+  const chunks: string[] = [];
+  let start = 0;
   let quote: string | null = null;
   let index = 0;
   while (index < source.length) {
@@ -166,37 +167,44 @@ function stripComments(source: string): string {
     const next = source[index + 1];
     if (quote !== null) {
       if (char === '\\') {
-        out += char + (next ?? '');
         index += 2;
         continue;
       }
       if (char === quote) quote = null;
-      out += char;
       index += 1;
       continue;
     }
     if (char === '"' || char === "'" || char === '`') {
       quote = char;
-      out += char;
       index += 1;
       continue;
     }
     if (char === '/' && next === '/') {
+      chunks.push(source.slice(start, index));
       while (index < source.length && source[index] !== '\n') index += 1;
+      start = index;
       continue;
     }
     if (char === '/' && next === '*') {
+      chunks.push(source.slice(start, index));
       index += 2;
       while (index < source.length && !(source[index] === '*' && source[index + 1] === '/')) {
         index += 1;
       }
       index += 2;
+      start = index;
       continue;
     }
-    out += char;
     index += 1;
   }
-  return out;
+  chunks.push(source.slice(start));
+  return chunks.join('');
+}
+
+// Scan the application once per scenario, regardless of how many helpers
+// the service exports. Match the same whole identifiers as exportedHelpers.
+function referencedHelpers(source: string): Set<string> {
+  return new Set(stripComments(source).match(/\bbackend[A-Za-z0-9_]+\b/g) ?? []);
 }
 
 /** Every `backend…` symbol the service layer exports, async or not. */
@@ -218,9 +226,9 @@ function unwiredHelpers(
   callerSource: string,
   allowlist: ReadonlySet<string> = UI_UNUSED_HELPERS,
 ): string[] {
-  const callers = stripComments(callerSource);
+  const callers = referencedHelpers(callerSource);
   return exportedHelpers(serviceSource).filter(
-    (name) => !allowlist.has(name) && !new RegExp(`\\b${name}\\b`).test(callers),
+    (name) => !allowlist.has(name) && !callers.has(name),
   );
 }
 
@@ -234,10 +242,10 @@ function wiredAllowlistedHelpers(
   callerSource: string,
   allowlist: ReadonlySet<string>,
 ): string[] {
-  const callers = stripComments(callerSource);
+  const callers = referencedHelpers(callerSource);
   const exported = new Set(exportedHelpers(serviceSource));
   return [...allowlist].filter(
-    (name) => exported.has(name) && new RegExp(`\\b${name}\\b`).test(callers),
+    (name) => exported.has(name) && callers.has(name),
   );
 }
 
@@ -455,9 +463,7 @@ describe('IPC coverage', () => {
    * import. Take the one file that calls a helper away and the guard reports
    * it as debt again — that is what makes a green run mean something.
    */
-  // Four helpers, and each one walks the whole application tree to prove the
-  // guard still reports it. That is over the 5 s default on an idle machine and
-  // grows with the repo, so the budget is stated rather than inherited.
+  // Each omitted file requires another scan of the application.
   it('reports a helper as unwired again once its only caller goes', { timeout: 30_000 }, () => {
     const service = serviceLayerSources();
     const soleCallers: Record<string, string> = {
@@ -469,8 +475,9 @@ describe('IPC coverage', () => {
       backendUpsertFollowUp: join('stores', 'followUps.ts'),
     };
 
+    const baseline = unwiredHelpers(service, appSources());
     for (const [helper, caller] of Object.entries(soleCallers)) {
-      expect(unwiredHelpers(service, appSources())).not.toContain(helper);
+      expect(baseline).not.toContain(helper);
       expect(
         unwiredHelpers(service, appSources((path) => path.endsWith(caller))),
         `${helper} is reachable only through ${caller}`,

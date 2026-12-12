@@ -47,6 +47,8 @@ pub enum ServiceError {
     TurnOffFirst,
     #[error("the filter server is not the IMAP host and was not confirmed")]
     HostUnconfirmed,
+    #[error("restored server rules require review before applying")]
+    RestoreHeld,
     #[error("account credentials: {0}")]
     Credentials(String),
     #[error(transparent)]
@@ -69,6 +71,7 @@ impl ServiceError {
             Self::NotConfigured => "backend.errors.serverRules.notConfigured",
             Self::TurnOffFirst => "backend.errors.serverRules.turnOffFirst",
             Self::HostUnconfirmed => HOST_UNCONFIRMED,
+            Self::RestoreHeld => "backend.errors.serverRules.restoreHeld",
             Self::Credentials(_) => "backend.errors.accountCredentialAccessFailed",
             Self::Push(error) => error.message_key(),
             Self::Db(_) => "backend.errors.serverRules.persistence",
@@ -443,7 +446,14 @@ pub async fn push_account(
     let state = ServerRulesRepository::new(pool)
         .get_or_empty(account_id)
         .await?;
-    push_locked(pool, state, choice, expected_active).await
+    let state = push_locked(pool, state, choice, expected_active).await?;
+    if state.server_active {
+        sqlx::query("DELETE FROM restored_rule_accounts WHERE account_id = ?")
+            .bind(account_id)
+            .execute(pool)
+            .await?;
+    }
+    Ok(state)
 }
 
 /// A push nobody asked for just now (rules changed, a retry, a stale script).
@@ -461,6 +471,15 @@ pub async fn refresh_account(
         .await?;
     if !state.enabled || !wanted(&state) {
         return Ok(state);
+    }
+    let held: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM restored_rule_accounts WHERE account_id = ?)",
+    )
+    .bind(account_id)
+    .fetch_one(pool)
+    .await?;
+    if held {
+        return Err(ServiceError::RestoreHeld);
     }
     push_locked(pool, state, ActivationChoice::Ask, None).await
 }
@@ -845,9 +864,11 @@ pub async fn verify(pool: &SqlitePool, account_id: &str) -> Result<Verified, Ser
         list_after(&repo, client, &mut state).await;
         outcome
     };
-    if outcome != Verified::NotActive {
-        if let Ok(true) = script_is_stale(pool, account_id).await {
-            refresh_account(pool, account_id, |state| state.consent_script.is_none()).await?;
+    if outcome != Verified::NotActive && matches!(script_is_stale(pool, account_id).await, Ok(true))
+    {
+        match refresh_account(pool, account_id, |state| state.consent_script.is_none()).await {
+            Ok(_) | Err(ServiceError::RestoreHeld) => {}
+            Err(error) => return Err(error),
         }
     }
     Ok(outcome)
@@ -978,8 +999,11 @@ async fn push_where(pool: &SqlitePool, wanted: fn(&ServerRulesState) -> bool) {
         }
     };
     for state in states.into_iter().filter(wanted) {
-        if let Err(error) = refresh_account(pool, &state.account_id, wanted).await {
-            tracing::warn!(%error, account_id = %state.account_id, "server rules push failed");
+        match refresh_account(pool, &state.account_id, wanted).await {
+            Ok(_) | Err(ServiceError::RestoreHeld) => {}
+            Err(error) => {
+                tracing::warn!(%error, account_id = %state.account_id, "server rules push failed");
+            }
         }
     }
 }

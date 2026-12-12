@@ -1,6 +1,6 @@
 # Satchel privacy and data handling
 
-Updated: 19 November 2026
+Updated: 11 December 2026
 
 Satchel is an open-source mail client maintained by tbuck-software. This notice
 describes the app distributed from [the Satchel repository](https://github.com/tbuck-software/satchel).
@@ -10,12 +10,23 @@ Modified builds and third-party plugins can behave differently.
 
 When you connect Google, Satchel requests Gmail access to identify the account,
 synchronize and display messages, manage labels and message state, and send
-messages you compose. The initial sign-in requests only mail access. Google
-Contacts access for contact photos and read-only Google Calendar access are
-requested separately when you connect those features in settings. Reconnecting
-an account also requests its previously granted optional permissions to keep
-those features working. Existing grants for other contacts remain supported;
-new connections do not request that additional permission.
+messages you compose. The initial Google sign-in requests only mail access.
+Additional permissions depend on the features you choose.
+
+- Connecting Google Contacts lets Satchel read contacts and their photos.
+  Editing contacts requires separate permission to create, change and delete
+  contacts. Existing grants for Google’s Other Contacts remain supported.
+  New connections do not request this permission.
+- Connecting Google Calendar grants read access. Editing events requires
+  additional permission to create, change and delete events.
+- Setting up server rules or automatic replies requires Gmail settings access.
+  It allows Satchel to manage filters and update your vacation response.
+
+Outlook sign-in includes read access to contacts. Editing contacts requires
+write access. Connecting an Outlook calendar requests read and write access.
+Server rules and automatic replies use Outlook mailbox settings access.
+Reconnecting an account also requests its previously granted optional
+permissions to keep those features working.
 
 Authorization happens in your browser. Satchel receives OAuth tokens rather than
 your Google password. You can refuse consent or revoke access through

@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::{Executor, Sqlite, SqlitePool, Transaction};
 use thiserror::Error;
 
@@ -25,14 +25,25 @@ pub async fn resolve_provider_folder_id<'e>(
     account_id: &str,
     remote_folder_id: &str,
 ) -> Result<String, sqlx::Error> {
-    let existing: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM folders WHERE account_id = ? AND COALESCE(remote_id, full_path) = ?",
+    let derived = folder_db_id(account_id, remote_folder_id);
+    let (existing, derived_occupied): (Option<String>, bool) = sqlx::query_as(
+        "SELECT (SELECT id FROM folders WHERE account_id = ? AND COALESCE(remote_id, full_path) = ?),
+                EXISTS(SELECT 1 FROM folders WHERE id = ?)",
     )
     .bind(account_id)
     .bind(remote_folder_id)
-    .fetch_optional(executor)
+    .bind(&derived)
+    .fetch_one(executor)
     .await?;
-    Ok(existing.unwrap_or_else(|| folder_db_id(account_id, remote_folder_id)))
+    // A rename keeps its original ID. A later mailbox at the old name
+    // must not take over that row and all the messages attached to it.
+    Ok(existing.unwrap_or_else(|| {
+        if derived_occupied {
+            format!("fld-{}", uuid::Uuid::new_v4())
+        } else {
+            derived
+        }
+    }))
 }
 
 /// The folder a type resolves to when something files mail into it.
@@ -133,6 +144,10 @@ pub enum FolderError {
     ContainsChildren { name: String, count: i64 },
     #[error("a queued message move still uses this folder")]
     PendingMove,
+    #[error("the IMAP folder generation is unknown")]
+    UnverifiedImapFolder { account_id: String },
+    #[error("the folder already has a pending deletion")]
+    PendingDelete,
     #[error("folder persistence failed: {0}")]
     Persistence(#[from] sqlx::Error),
     #[error("folder mutation queue failed: {0}")]
@@ -150,6 +165,10 @@ struct StoredFolder {
 }
 
 impl StoredFolder {
+    fn remote_path(&self) -> &str {
+        self.remote_id.as_deref().unwrap_or(&self.full_path)
+    }
+
     fn to_folder(&self) -> Folder {
         Folder {
             id: self.id.clone(),
@@ -161,11 +180,29 @@ impl StoredFolder {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImapFolderRename {
+    folder_id: String,
+    name: String,
+    separator: char,
+    state: ImapFolderRenameState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ImapFolderRenameState {
+    Requested,
+    Attempted,
+    Applied,
+}
+
+pub(crate) const IMAP_FOLDER_RENAME_UNCONFIRMED: &str = "backend.errors.queueFolderChanged";
+pub(crate) const IMAP_FOLDER_DELETE_PENDING: &str = "backend.errors.imapFolderDeletePending";
+
 /// Owns custom-folder validation, durable remote intent and local projection.
 ///
 /// Each mutation queues the provider operation before changing the local row.
-/// Callers therefore cannot accidentally create a local-only folder that would
-/// accept moved mail while the server knows nothing about it.
+/// IMAP deletion keeps the row until the provider confirms the delete.
 pub struct FolderRepository<'a> {
     pool: &'a SqlitePool,
     queue: &'a SyncQueue,
@@ -224,7 +261,7 @@ impl<'a> FolderRepository<'a> {
         .map_err(FolderError::Queue)?;
 
         let folder = Folder {
-            id: folder_db_id(account_id, &full_path),
+            id: resolve_provider_folder_id(self.pool, account_id, &full_path).await?,
             account_id: account_id.to_string(),
             name,
             full_path,
@@ -267,74 +304,63 @@ impl<'a> FolderRepository<'a> {
             return Ok(folder.to_folder());
         }
 
+        let imap = account_uses_imap(&mut tx, &folder.account_id).await?;
+        let mut renamed = folder.to_folder();
+        renamed.name = name;
+        renamed.full_path = new_path.clone();
+        if imap {
+            for rename in queued_folder_renames(&mut tx, &folder.account_id).await? {
+                if rename.from_path == folder.remote_path()
+                    && rename.to_path == new_path
+                    && rename.status != "failed"
+                {
+                    return Ok(renamed);
+                }
+                if [folder.remote_path(), new_path.as_str()]
+                    .into_iter()
+                    .any(|path| rename.overlaps(path, separator))
+                {
+                    return Err(FolderError::PendingMove);
+                }
+            }
+        }
+
         if folder_path_exists(&mut *tx, &folder.account_id, &new_path, Some(&folder.id)).await? {
             return Err(FolderError::AlreadyExists { path: new_path });
         }
 
         ensure_no_folder_move(&mut tx, &folder, separator).await?;
-        let remote_from = folder
-            .remote_id
-            .clone()
-            .unwrap_or_else(|| folder.full_path.clone());
+        ensure_no_pending_folder_delete(&mut tx, &folder).await?;
         enqueue_folder_action(
             &mut tx,
             self.queue,
             &folder.account_id,
             RemoteMutationPayload::RenameFolder {
-                from_path: remote_from,
+                from_path: folder.remote_path().to_owned(),
                 to_path: new_path.clone(),
+                imap_rename: imap.then(|| ImapFolderRename {
+                    folder_id: folder.id.clone(),
+                    name: renamed.name.clone(),
+                    separator,
+                    state: ImapFolderRenameState::Requested,
+                }),
             },
         )
         .await?;
 
-        let now = chrono::Utc::now().to_rfc3339();
-        sqlx::query(
-            "UPDATE folders SET name = ?, full_path = ?, remote_id = ?, updated_at = ? WHERE id = ?",
-        )
-        .bind(&name)
-        .bind(&new_path)
-        .bind(&new_path)
-        .bind(&now)
-        .bind(&folder.id)
-        .execute(&mut *tx)
-        .await?;
-
-        let old_prefix = format!("{}{}", folder.full_path, separator);
-        let new_prefix = format!("{new_path}{separator}");
-        let old_prefix_chars = old_prefix.chars().count() as i64;
-        sqlx::query(
-            "UPDATE folders
-             SET full_path = ? || SUBSTR(full_path, ?),
-                 remote_id = CASE
-                   WHEN SUBSTR(remote_id, 1, ?) = ?
-                   THEN ? || SUBSTR(remote_id, ?)
-                   ELSE remote_id
-                 END,
-                 updated_at = ?
-             WHERE account_id = ? AND SUBSTR(full_path, 1, ?) = ?",
-        )
-        .bind(&new_prefix)
-        .bind(old_prefix_chars + 1)
-        .bind(old_prefix_chars)
-        .bind(&old_prefix)
-        .bind(&new_prefix)
-        .bind(old_prefix_chars + 1)
-        .bind(&now)
-        .bind(&folder.account_id)
-        .bind(old_prefix_chars)
-        .bind(&old_prefix)
-        .execute(&mut *tx)
-        .await?;
+        // A pre-existing destination can have the same UIDVALIDITY. Keep
+        // IMAP's confirmed paths attached to their message UIDs until RENAME OK.
+        if !imap {
+            project_folder_rename(&mut tx, &folder, &renamed.name, &new_path, separator).await?;
+        }
 
         tx.commit().await?;
         self.queue.wake_worker();
-        let mut renamed = folder.to_folder();
-        renamed.name = name;
-        renamed.full_path = new_path;
         Ok(renamed)
     }
 
-    pub async fn delete(&self, folder_id: &str) -> Result<(), FolderError> {
+    /// Return whether the local row was removed immediately.
+    pub async fn delete(&self, folder_id: &str) -> Result<bool, FolderError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let folder = load_folder(&mut *tx, folder_id).await?;
         ensure_mutable(&folder)?;
@@ -374,23 +400,372 @@ impl<'a> FolderRepository<'a> {
         }
 
         ensure_no_folder_move(&mut tx, &folder, separator).await?;
+        ensure_no_pending_folder_delete(&mut tx, &folder).await?;
+        let (provider, uidvalidity): (String, Option<i64>) = sqlx::query_as(
+            "SELECT a.provider, f.uidvalidity FROM folders f
+             JOIN accounts a ON a.id = f.account_id WHERE f.id = ?",
+        )
+        .bind(&folder.id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let uidvalidity = if provider.eq_ignore_ascii_case("imap") {
+            ensure_no_unconfirmed_rename(
+                &mut tx,
+                &folder.account_id,
+                folder.remote_path(),
+                separator,
+            )
+            .await?;
+            let generation = uidvalidity
+                .and_then(|value| u32::try_from(value).ok())
+                .filter(|value| *value != 0)
+                .ok_or_else(|| FolderError::UnverifiedImapFolder {
+                    account_id: folder.account_id.clone(),
+                })?;
+            Some(generation)
+        } else {
+            None
+        };
         let remote_path = folder.remote_id.unwrap_or_else(|| folder.full_path.clone());
         enqueue_folder_action(
             &mut tx,
             self.queue,
             &folder.account_id,
-            RemoteMutationPayload::DeleteFolder { path: remote_path },
+            RemoteMutationPayload::DeleteFolder {
+                path: remote_path,
+                uidvalidity,
+                refusal: None,
+            },
         )
         .await?;
 
-        sqlx::query("DELETE FROM folders WHERE id = ?")
-            .bind(&folder.id)
-            .execute(&mut *tx)
-            .await?;
+        if uidvalidity.is_none() {
+            sqlx::query("DELETE FROM folders WHERE id = ?")
+                .bind(&folder.id)
+                .execute(&mut *tx)
+                .await?;
+        }
         tx.commit().await?;
         self.queue.wake_worker();
-        Ok(())
+        Ok(uidvalidity.is_none())
     }
+}
+
+async fn project_folder_rename(
+    tx: &mut Transaction<'_, Sqlite>,
+    folder: &StoredFolder,
+    name: &str,
+    new_path: &str,
+    separator: char,
+) -> Result<(), sqlx::Error> {
+    let now = chrono::Utc::now().to_rfc3339();
+    sqlx::query(
+        "UPDATE folders SET name = ?, full_path = ?, remote_id = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(name)
+    .bind(new_path)
+    .bind(new_path)
+    .bind(&now)
+    .bind(&folder.id)
+    .execute(&mut **tx)
+    .await?;
+
+    let old_prefix = format!("{}{separator}", folder.full_path);
+    let new_prefix = format!("{new_path}{separator}");
+    let old_prefix_chars = old_prefix.chars().count() as i64;
+    sqlx::query(
+        "UPDATE folders
+         SET full_path = ?1 || SUBSTR(full_path, ?2 + 1),
+             remote_id = CASE WHEN SUBSTR(remote_id, 1, ?2) = ?3
+                              THEN ?1 || SUBSTR(remote_id, ?2 + 1)
+                              ELSE remote_id END,
+             updated_at = ?4
+         WHERE account_id = ?5 AND id <> ?6 AND SUBSTR(full_path, 1, ?2) = ?3",
+    )
+    .bind(new_prefix)
+    .bind(old_prefix_chars)
+    .bind(old_prefix)
+    .bind(now)
+    .bind(&folder.account_id)
+    .bind(&folder.id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+impl ImapFolderRename {
+    pub(crate) fn ready_for_execution(&self) -> crate::sync::errors::SyncResult<bool> {
+        match self.state {
+            ImapFolderRenameState::Requested => Ok(true),
+            ImapFolderRenameState::Applied => Ok(false),
+            ImapFolderRenameState::Attempted => Err(crate::sync::errors::SyncError::Permanent(
+                IMAP_FOLDER_RENAME_UNCONFIRMED.into(),
+            )),
+        }
+    }
+
+    pub(crate) async fn execute(
+        &self,
+        pool: &SqlitePool,
+        action: &QueuedAction,
+        from_path: &str,
+        to_path: &str,
+        send: impl std::future::Future<Output = crate::sync::errors::SyncResult<()>>,
+    ) -> crate::sync::errors::SyncResult<()> {
+        use crate::sync::errors::SyncError;
+
+        let changed = || SyncError::Permanent(IMAP_FOLDER_RENAME_UNCONFIRMED.into());
+        let db_error = |error: sqlx::Error| SyncError::Transient(error.to_string());
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_error)?;
+        let folder = self
+            .confirmed_source(&mut tx, &action.account_id, from_path)
+            .await?;
+        if folder_path_exists(&mut *tx, &action.account_id, to_path, Some(&folder.id))
+            .await
+            .map_err(db_error)?
+        {
+            return Err(changed());
+        }
+        set_rename_state(&mut tx, action, "requested", "attempted").await?;
+        tx.commit().await.map_err(db_error)?;
+
+        if let Err(error) = send.await {
+            // Login errors and tagged rejections are safe to retry. Once
+            // the command could have succeeded, keep the attempt fenced.
+            if error != changed() {
+                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_error)?;
+                set_rename_state(&mut tx, action, "attempted", "requested").await?;
+                tx.commit().await.map_err(db_error)?;
+            }
+            return Err(error);
+        }
+
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_error)?;
+        let folder = self
+            .confirmed_source(&mut tx, &action.account_id, from_path)
+            .await?;
+        project_folder_rename(&mut tx, &folder, &self.name, to_path, self.separator)
+            .await
+            .map_err(db_error)?;
+        set_rename_state(&mut tx, action, "attempted", "applied").await?;
+        tx.commit().await.map_err(db_error)
+    }
+
+    async fn confirmed_source(
+        &self,
+        tx: &mut Transaction<'_, Sqlite>,
+        account_id: &str,
+        from_path: &str,
+    ) -> crate::sync::errors::SyncResult<StoredFolder> {
+        use crate::sync::errors::SyncError;
+
+        match load_folder(&mut **tx, &self.folder_id).await {
+            Ok(folder) if folder.account_id == account_id && folder.remote_path() == from_path => {
+                Ok(folder)
+            }
+            Err(FolderError::Persistence(error)) => Err(SyncError::Transient(error.to_string())),
+            _ => Err(SyncError::Permanent(IMAP_FOLDER_RENAME_UNCONFIRMED.into())),
+        }
+    }
+}
+
+async fn set_rename_state(
+    tx: &mut Transaction<'_, Sqlite>,
+    action: &QueuedAction,
+    from: &str,
+    to: &str,
+) -> crate::sync::errors::SyncResult<()> {
+    use crate::sync::errors::SyncError;
+
+    let changed = sqlx::query(
+        "UPDATE sync_queue SET payload = json_set(payload, '$.imap_rename.state', ?)
+         WHERE id = ? AND account_id = ? AND status = 'sending'
+           AND json_extract(payload, '$.imap_rename.state') = ?",
+    )
+    .bind(to)
+    .bind(&action.id)
+    .bind(&action.account_id)
+    .bind(from)
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| SyncError::Transient(error.to_string()))?;
+    if changed.rows_affected() != 1 {
+        return Err(SyncError::Permanent(IMAP_FOLDER_RENAME_UNCONFIRMED.into()));
+    }
+    Ok(())
+}
+
+async fn account_uses_imap(
+    tx: &mut Transaction<'_, Sqlite>,
+    account_id: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT lower(provider) = 'imap' FROM accounts WHERE id = ?")
+        .bind(account_id)
+        .fetch_one(&mut **tx)
+        .await
+}
+
+#[derive(sqlx::FromRow)]
+struct QueuedFolderRename {
+    status: String,
+    from_path: String,
+    to_path: String,
+    separator: Option<String>,
+}
+
+impl QueuedFolderRename {
+    fn overlaps(&self, path: &str, fallback_separator: char) -> bool {
+        let separator = self
+            .separator
+            .as_deref()
+            .and_then(|value| value.chars().next())
+            .unwrap_or(fallback_separator);
+        let contains = |parent: &str, child: &str| {
+            parent == child
+                || child
+                    .strip_prefix(parent)
+                    .is_some_and(|tail| tail.starts_with(separator))
+        };
+        [&self.from_path, &self.to_path]
+            .into_iter()
+            .any(|candidate| contains(candidate, path) || contains(path, candidate))
+    }
+}
+
+async fn queued_folder_renames(
+    tx: &mut Transaction<'_, Sqlite>,
+    account_id: &str,
+) -> Result<Vec<QueuedFolderRename>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT status, json_extract(payload, '$.from_path') AS from_path,
+                json_extract(payload, '$.to_path') AS to_path,
+                json_extract(payload, '$.imap_rename.separator') AS separator
+         FROM sync_queue
+         WHERE account_id = ? AND action_type = 'remote_mutation'
+           AND status IN ('pending', 'scheduled', 'sending', 'failed')
+           AND CASE WHEN json_valid(payload)
+                    THEN json_extract(payload, '$.kind') = 'rename_folder'
+                         AND json_type(payload, '$.from_path') = 'text'
+                         AND json_type(payload, '$.to_path') = 'text'
+                         AND json_extract(payload, '$.imap_rename.state') IS NOT 'applied'
+               END",
+    )
+    .bind(account_id)
+    .fetch_all(&mut **tx)
+    .await
+}
+
+async fn ensure_no_unconfirmed_rename(
+    tx: &mut Transaction<'_, Sqlite>,
+    account_id: &str,
+    path: &str,
+    separator: char,
+) -> Result<(), FolderError> {
+    if queued_folder_renames(tx, account_id)
+        .await?
+        .iter()
+        .any(|rename| rename.overlaps(path, separator))
+    {
+        return Err(FolderError::UnverifiedImapFolder {
+            account_id: account_id.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+pub(crate) async fn verify_imap_folder_delete(
+    pool: &SqlitePool,
+    account_id: &str,
+    path: &str,
+    uidvalidity: u32,
+) -> crate::sync::errors::SyncResult<()> {
+    use crate::{providers::imap::FOLDER_DELETE_UNVERIFIED, sync::errors::SyncError};
+
+    let unverified = || SyncError::Permanent(FOLDER_DELETE_UNVERIFIED.into());
+    let db_error = |error: sqlx::Error| SyncError::Transient(error.to_string());
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db_error)?;
+    let separator = hierarchy_separator(&mut *tx, account_id).await;
+    ensure_no_unconfirmed_rename(&mut tx, account_id, path, separator)
+        .await
+        .map_err(|error| match error {
+            FolderError::Persistence(error) => db_error(error),
+            _ => unverified(),
+        })?;
+    let still_empty: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM folders
+         WHERE account_id = ? AND COALESCE(remote_id, full_path) = ? AND uidvalidity = ?
+           AND NOT EXISTS (
+               SELECT 1 FROM messages WHERE folder_id = folders.id OR pending_folder_id = folders.id
+           ))",
+    )
+    .bind(account_id)
+    .bind(path)
+    .bind(i64::from(uidvalidity))
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    if !still_empty {
+        return Err(unverified());
+    }
+    tx.commit().await.map_err(db_error)
+}
+
+/// Remove the local projection after IMAP acknowledged the deletion. Leave a
+/// changed row or one with newly attached mail to normal folder reconciliation.
+pub(crate) async fn finish_imap_folder_delete(
+    pool: &SqlitePool,
+    account_id: &str,
+    path: &str,
+    uidvalidity: u32,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "DELETE FROM folders
+         WHERE account_id = ? AND COALESCE(remote_id, full_path) = ? AND uidvalidity = ?
+           AND NOT EXISTS (
+               SELECT 1 FROM messages WHERE folder_id = folders.id OR pending_folder_id = folders.id
+           )",
+    )
+    .bind(account_id)
+    .bind(path)
+    .bind(i64::from(uidvalidity))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn ensure_no_pending_folder_delete(
+    tx: &mut Transaction<'_, Sqlite>,
+    folder: &StoredFolder,
+) -> Result<(), FolderError> {
+    if folder_delete_pending(tx, &folder.account_id, folder.remote_path()).await? {
+        return Err(FolderError::PendingDelete);
+    }
+    Ok(())
+}
+
+/// A failed request can still run after retry if its confirmation was not
+/// consumed. A refused confirmation cannot be reused even if it is requeued.
+pub(crate) async fn folder_delete_pending(
+    tx: &mut Transaction<'_, Sqlite>,
+    account_id: &str,
+    path: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sync_queue
+         WHERE account_id = ? AND action_type = 'remote_mutation'
+           AND CASE WHEN json_valid(payload)
+                    THEN json_extract(payload, '$.kind') = 'delete_folder'
+                         AND json_extract(payload, '$.path') = ?
+                         AND (status IN ('pending', 'scheduled', 'sending')
+                              OR (status = 'failed'
+                                  AND json_extract(payload, '$.uidvalidity') > 0
+                                  AND json_extract(payload, '$.refusal') IS NULL))
+               END)",
+    )
+    .bind(account_id)
+    .bind(path)
+    .fetch_one(&mut **tx)
+    .await
 }
 
 async fn enqueue_folder_action(
@@ -556,7 +931,11 @@ mod tests {
     use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 
     use super::{FolderError, FolderRepository};
-    use crate::sync::{queue::SyncQueue, remote_mutations::RemoteMutationPayload};
+    use crate::sync::{
+        errors::{SyncError, SyncResult},
+        queue::{QueuedAction, SyncQueue},
+        remote_mutations::RemoteMutationPayload,
+    };
 
     async fn fresh_pool() -> SqlitePool {
         let pool = SqlitePoolOptions::new()
@@ -588,6 +967,41 @@ mod tests {
             .expect("query")
             .expect("folder")
             .remote_path
+    }
+
+    async fn claim_rename(pool: &SqlitePool, queue: &SyncQueue) -> QueuedAction {
+        let id: String = sqlx::query_scalar(
+            "SELECT id FROM sync_queue WHERE json_extract(payload, '$.kind') = 'rename_folder'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        queue.claim_ready(pool, &id).await.unwrap().unwrap()
+    }
+
+    async fn run_rename(
+        pool: &SqlitePool,
+        action: &QueuedAction,
+        send: impl std::future::Future<Output = SyncResult<()>>,
+    ) -> SyncResult<()> {
+        let RemoteMutationPayload::RenameFolder {
+            from_path,
+            to_path,
+            imap_rename: Some(rename),
+        } = serde_json::from_value(action.payload.clone()).unwrap()
+        else {
+            panic!("expected an IMAP rename");
+        };
+        if rename.ready_for_execution()? {
+            rename
+                .execute(pool, action, &from_path, &to_path, send)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn unexpected_rename() -> SyncResult<()> {
+        panic!("this rename must not be sent again");
     }
 
     /// Four archive folders, as on a real account. The newest `updated_at`
@@ -646,6 +1060,22 @@ mod tests {
         let renamed = repository.rename(&parent.id, "Work").await.expect("rename");
 
         assert_eq!(renamed.full_path, "Work");
+        assert_eq!(
+            super::load_folder(&pool, &parent.id)
+                .await
+                .unwrap()
+                .remote_path(),
+            "Büro%"
+        );
+        let action = claim_rename(&pool, &queue).await;
+        assert!(matches!(
+            serde_json::from_value::<RemoteMutationPayload>(action.payload.clone()).expect("payload"),
+            RemoteMutationPayload::RenameFolder { from_path, to_path, .. }
+                if from_path == "Büro%" && to_path == "Work"
+        ));
+        run_rename(&pool, &action, async { Ok(()) }).await.unwrap();
+        queue.mark_completed(&pool, &action.id).await.unwrap();
+
         let (child_path, child_remote_id): (String, Option<String>) =
             sqlx::query_as("SELECT full_path, remote_id FROM folders WHERE id = ?")
                 .bind(&child.id)
@@ -662,16 +1092,190 @@ mod tests {
                 .expect("neighbor path");
         assert_eq!(neighbor_path, "BüroX/Other");
 
-        let payload: String =
-            sqlx::query_scalar("SELECT payload FROM sync_queue ORDER BY rowid DESC LIMIT 1")
-                .fetch_one(&pool)
+        let recreated = repository.create("account", "Büro%", None).await.unwrap();
+        assert_ne!(recreated.id, parent.id);
+        assert_eq!(
+            super::load_folder(&pool, &parent.id)
                 .await
-                .expect("queued rename");
+                .unwrap()
+                .remote_path(),
+            "Work"
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_imap_rename_cannot_authorize_deleting_an_unrelated_destination() {
+        let pool = fresh_pool().await;
+        let queue = SyncQueue::new();
+        let repository = FolderRepository::new(&pool, &queue);
+        sqlx::query(
+            "INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, uidvalidity, created_at, updated_at)
+             VALUES ('source', 'account', 'Old', 'Old', 'custom', 'Old', 71, '', '')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        assert_eq!(
+            repository.rename("source", "New").await.unwrap().full_path,
+            "New"
+        );
+        assert_eq!(
+            repository.rename("source", "New").await.unwrap().full_path,
+            "New"
+        );
         assert!(matches!(
-            serde_json::from_str::<RemoteMutationPayload>(&payload).expect("payload"),
-            RemoteMutationPayload::RenameFolder { from_path, to_path }
-                if from_path == "Büro%" && to_path == "Work"
+            repository.rename("source", "Third").await,
+            Err(FolderError::PendingMove)
         ));
+        let action = claim_rename(&pool, &queue).await;
+        assert!(matches!(
+            repository.delete("source").await,
+            Err(FolderError::UnverifiedImapFolder { .. })
+        ));
+        let failure = SyncError::Transient("destination already exists on the server".into());
+        assert_eq!(
+            run_rename(&pool, &action, async { Err(failure.clone()) }).await,
+            Err(failure)
+        );
+        queue
+            .mark_failed_permanent(&pool, &action.id, "rename refused")
+            .await
+            .unwrap();
+
+        sqlx::query(
+            "INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, uidvalidity, created_at, updated_at)
+             VALUES ('unrelated', 'account', 'New', 'New', 'custom', 'New', 71, '', '')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(matches!(
+            repository.delete("unrelated").await,
+            Err(FolderError::UnverifiedImapFolder { .. })
+        ));
+        sqlx::query(
+            "INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, uidvalidity, created_at, updated_at)
+             VALUES ('descendant', 'account', 'Empty', 'New/Empty', 'custom', 'New/Empty', 71, '', '')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        for folder in ["source", "descendant"] {
+            assert!(matches!(
+                repository.delete(folder).await,
+                Err(FolderError::UnverifiedImapFolder { .. })
+            ));
+        }
+        assert_eq!(
+            super::verify_imap_folder_delete(&pool, "account", "New", 71).await,
+            Err(SyncError::Permanent(
+                crate::providers::imap::FOLDER_DELETE_UNVERIFIED.into()
+            ))
+        );
+        let remote = super::load_folder(&pool, "source").await.unwrap();
+        assert_eq!(remote.remote_path(), "Old");
+        let payload: String = sqlx::query_scalar("SELECT payload FROM sync_queue")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let payload: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(payload["kind"], "rename_folder");
+        assert_eq!(
+            payload["imap_rename"]["state"], "requested",
+            "a tagged rejection is retryable"
+        );
+
+        // The conflicting folders are removed externally and sync sees that
+        // before the user retries the original rename.
+        sqlx::query("DELETE FROM folders WHERE id IN ('unrelated', 'descendant')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        queue.requeue(&pool, &action.id).await.unwrap();
+        let retry = claim_rename(&pool, &queue).await;
+        run_rename(&pool, &retry, async { Ok(()) }).await.unwrap();
+        assert_eq!(
+            super::load_folder(&pool, "source")
+                .await
+                .unwrap()
+                .remote_path(),
+            "New"
+        );
+        assert!(!repository.delete("source").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn imap_rename_keeps_child_message_identity_and_an_ambiguous_retry_cannot_replay() {
+        let pool = fresh_pool().await;
+        let queue = SyncQueue::new();
+        let repository = FolderRepository::new(&pool, &queue);
+        sqlx::query(
+            "INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, uidvalidity, created_at, updated_at)
+             VALUES ('parent', 'account', 'Old', 'Old', 'custom', 'Old', 71, '', ''),
+                    ('child', 'account', 'Mail', 'Old/Mail', 'custom', 'Old/Mail', 75, '', ''),
+                    ('empty', 'account', 'Empty', 'Old/Empty', 'custom', 'Old/Empty', 76, '', '');
+             INSERT INTO messages (id, account_id, folder_id, from_address, to_addresses, date, remote_id, remote_uid, remote_uidvalidity, created_at, updated_at)
+             VALUES ('message', 'account', 'child', 'x@example.test', '[]', '2026-01-01', '44', 44, 75, '', '')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        repository.rename("parent", "New").await.unwrap();
+        assert!(matches!(
+            repository.delete("empty").await,
+            Err(FolderError::UnverifiedImapFolder { .. })
+        ));
+        let action = claim_rename(&pool, &queue).await;
+        run_rename(&pool, &action, async { Ok(()) }).await.unwrap();
+        let message: (String, String, i64, i64, String, i64) = sqlx::query_as(
+            "SELECT m.folder_id, m.remote_id, m.remote_uid, m.remote_uidvalidity, f.remote_id, f.uidvalidity
+             FROM messages m JOIN folders f ON m.folder_id = f.id WHERE m.id = 'message'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            message,
+            ("child".into(), "44".into(), 44, 75, "New/Mail".into(), 75)
+        );
+
+        // A crash after the local projection, before queue settlement, skips RENAME.
+        queue.requeue(&pool, &action.id).await.unwrap();
+        let settled = claim_rename(&pool, &queue).await;
+        run_rename(&pool, &settled, unexpected_rename())
+            .await
+            .unwrap();
+        queue.mark_completed(&pool, &action.id).await.unwrap();
+        assert!(!repository.delete("empty").await.unwrap());
+
+        // The server can acknowledge before SQLite commits. Keep the attempt
+        // recorded if projection fails; the next worker cannot replay RENAME.
+        repository.rename("child", "Other").await.unwrap();
+        sqlx::query(
+            "CREATE TRIGGER reject_rename BEFORE UPDATE OF remote_id ON folders
+             BEGIN SELECT RAISE(ABORT, 'projection unavailable'); END",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let action = claim_rename(&pool, &queue).await;
+        assert!(run_rename(&pool, &action, async { Ok(()) }).await.is_err());
+        queue.requeue(&pool, &action.id).await.unwrap();
+        let retry = claim_rename(&pool, &queue).await;
+        assert_eq!(
+            run_rename(&pool, &retry, unexpected_rename()).await,
+            Err(SyncError::Permanent(
+                super::IMAP_FOLDER_RENAME_UNCONFIRMED.into()
+            ))
+        );
+        assert_eq!(
+            super::load_folder(&pool, "child")
+                .await
+                .unwrap()
+                .remote_path(),
+            "New/Mail"
+        );
     }
 
     #[tokio::test]
@@ -757,6 +1361,146 @@ mod tests {
             repository.delete(&parent.id).await,
             Err(FolderError::ContainsChildren { count: 1, .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn imap_delete_keeps_the_folder_until_the_confirmed_generation_is_removed() {
+        let pool = fresh_pool().await;
+        let queue = SyncQueue::new();
+        let repository = FolderRepository::new(&pool, &queue);
+        let folder = repository
+            .create("account", "Projects", None)
+            .await
+            .unwrap();
+
+        assert!(matches!(
+            repository.delete(&folder.id).await,
+            Err(FolderError::UnverifiedImapFolder { account_id }) if account_id == "account"
+        ));
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sync_queue")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 1, "only the create has been queued");
+
+        sqlx::query(
+            "UPDATE folders SET remote_id = 'INBOX.Projects', uidvalidity = 71 WHERE id = ?",
+        )
+        .bind(&folder.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(!repository.delete(&folder.id).await.unwrap());
+        assert!(matches!(
+            repository.delete(&folder.id).await,
+            Err(FolderError::PendingDelete)
+        ));
+        let payload: String =
+            sqlx::query_scalar("SELECT payload FROM sync_queue ORDER BY rowid DESC LIMIT 1")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&payload).unwrap(),
+            serde_json::json!({"kind": "delete_folder", "path": "INBOX.Projects", "uidvalidity": 71})
+        );
+
+        super::finish_imap_folder_delete(&pool, "account", "INBOX.Projects", 72)
+            .await
+            .unwrap();
+        assert!(super::load_folder(&pool, &folder.id).await.is_ok());
+        super::finish_imap_folder_delete(&pool, "account", "INBOX.Projects", 71)
+            .await
+            .unwrap();
+        assert!(matches!(
+            super::load_folder(&pool, &folder.id).await,
+            Err(FolderError::NotFound)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_non_imap_folder_does_not_need_an_imap_generation() {
+        let pool = fresh_pool().await;
+        sqlx::query("UPDATE accounts SET provider = 'gmail' WHERE id = 'account'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let queue = SyncQueue::new();
+        let repository = FolderRepository::new(&pool, &queue);
+        let folder = repository
+            .create("account", "Projects", None)
+            .await
+            .unwrap();
+
+        assert!(repository.delete(&folder.id).await.unwrap());
+        assert!(matches!(
+            super::load_folder(&pool, &folder.id).await,
+            Err(FolderError::NotFound)
+        ));
+        let payload: String =
+            sqlx::query_scalar("SELECT payload FROM sync_queue ORDER BY rowid DESC LIMIT 1")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&payload).unwrap(),
+            serde_json::json!({"kind": "delete_folder", "path": "Projects"})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_legacy_or_attempted_imap_delete_cannot_gain_confirmation_from_a_retry() {
+        use crate::providers::imap::FOLDER_DELETE_UNVERIFIED;
+        use crate::sync::{
+            errors::SyncError,
+            queue::QueuedAction,
+            remote_mutations::{execute_queued_folder_delete, ACTION_REMOTE_MUTATION},
+        };
+        let pool = fresh_pool().await;
+        let queue = SyncQueue::new();
+        sqlx::query(
+            "INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, uidvalidity,
+             created_at, updated_at) VALUES ('f', 'account', 'Projects', 'Projects', 'custom',
+             'Projects', 71, '', '')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let unconfirmed = "backend.errors.imapFolderDeleteUnconfirmed";
+        for (payload, error) in [
+            (
+                serde_json::json!({"kind": "delete_folder", "path": "Projects"}),
+                FOLDER_DELETE_UNVERIFIED,
+            ),
+            (
+                serde_json::json!({"kind": "delete_folder", "path": "Projects", "uidvalidity": 71,
+                    "refusal": unconfirmed}),
+                unconfirmed,
+            ),
+        ] {
+            let queued = QueuedAction::new("account".into(), ACTION_REMOTE_MUTATION, payload);
+            queue.enqueue(&pool, queued.clone()).await.unwrap();
+            for attempt in 0..2 {
+                let action = queue.claim_ready(&pool, &queued.id).await.unwrap().unwrap();
+                assert_eq!(
+                    execute_queued_folder_delete(&pool, &action).await,
+                    Err(SyncError::Permanent(error.into()))
+                );
+                queue
+                    .mark_failed_permanent(&pool, &queued.id, error)
+                    .await
+                    .unwrap();
+                if attempt == 0 {
+                    assert_eq!(
+                        queue.requeue_failed_remote_mutations(&pool).await.unwrap(),
+                        1
+                    );
+                }
+            }
+            queue.mark_completed(&pool, &queued.id).await.unwrap();
+        }
+        assert!(super::load_folder(&pool, "f").await.is_ok());
     }
 
     #[tokio::test]

@@ -839,6 +839,29 @@ impl<'a> ThreadRepository<'a> {
         thread_ids: &[String],
         actions: &[QueuedAction],
     ) -> Result<(), ThreadError> {
+        self.commit_blocked_move_intents(queue, thread_ids, actions, false)
+            .await
+    }
+
+    /// Sync may rediscover the same blocked message after a restore. Only an
+    /// explicit action can make that same move again.
+    pub async fn commit_blocked_ingest_moves(
+        &self,
+        queue: &SyncQueue,
+        thread_ids: &[String],
+        actions: &[QueuedAction],
+    ) -> Result<(), ThreadError> {
+        self.commit_blocked_move_intents(queue, thread_ids, actions, true)
+            .await
+    }
+
+    async fn commit_blocked_move_intents(
+        &self,
+        queue: &SyncQueue,
+        thread_ids: &[String],
+        actions: &[QueuedAction],
+        from_ingest: bool,
+    ) -> Result<(), ThreadError> {
         if thread_ids.is_empty() {
             return Ok(());
         }
@@ -847,6 +870,18 @@ impl<'a> ThreadRepository<'a> {
         let mut queued_action_count = 0;
         for action in actions {
             for action in refresh_blocked_move_refs_in_transaction(&mut tx, action).await? {
+                if from_ingest
+                    && sqlx::query_scalar(
+                        "SELECT EXISTS(SELECT 1 FROM restored_sync_actions
+                         WHERE queue_id = ? AND account_id = ? AND action_type = 'remote_mutation')",
+                    )
+                    .bind(&action.id)
+                    .bind(&action.account_id)
+                    .fetch_one(&mut *tx)
+                    .await?
+                {
+                    continue;
+                }
                 queue
                     .enqueue_in_transaction(&mut tx, &action)
                     .await
@@ -1054,6 +1089,13 @@ async fn refresh_blocked_move_refs_in_transaction(
     let target_remote_folder_id = target_remote_folder_id.trim();
     if target_remote_folder_id.is_empty() {
         return Ok(vec![action.clone()]);
+    }
+    if crate::db::folders::folder_delete_pending(tx, &action.account_id, target_remote_folder_id)
+        .await?
+    {
+        return Err(ThreadError::Queue(
+            crate::db::folders::IMAP_FOLDER_DELETE_PENDING.into(),
+        ));
     }
 
     let old_refs = action
@@ -2840,8 +2882,11 @@ mod tests {
                 "source_uidvalidity_before": null
             }),
         );
-        ThreadRepository::new(&pool)
-            .commit_blocked_moves(&SyncQueue::new(), &["thread-1".into()], &[action])
+        let queue = SyncQueue::new();
+        let repository = ThreadRepository::new(&pool);
+        let threads = ["thread-1".into()];
+        repository
+            .commit_blocked_moves(&queue, &threads, std::slice::from_ref(&action))
             .await
             .expect("generation-aware blocked move");
         let (id, payload): (String, String) = sqlx::query_as(
@@ -2864,6 +2909,21 @@ mod tests {
                 "spam",
             )
         );
+
+        sqlx::raw_sql(include_str!("../backup/archive_sync_actions.sql"))
+            .execute(&pool)
+            .await
+            .expect("hold the copied move");
+        repository
+            .commit_blocked_ingest_moves(&queue, &threads, std::slice::from_ref(&action))
+            .await
+            .expect("reconcile during sync");
+        assert!(queue.claim_next(&pool).await.unwrap().is_none());
+        repository
+            .commit_blocked_moves(&queue, &threads, &[action])
+            .await
+            .expect("repeat after an explicit block");
+        assert_eq!(queue.claim_next(&pool).await.unwrap().unwrap().id, id);
     }
 
     #[tokio::test]

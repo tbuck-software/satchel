@@ -184,6 +184,27 @@ export default {
             "kind": "object",
             "fields": {}
         },
+        "archive_sender_sweep_batch": {
+            "kind": "object",
+            "fields": {
+                "input": {
+                    "required": true,
+                    "shape": {
+                        "kind": "ref",
+                        "name": "app::commands::sender_sweep::SenderSweepTargetsInput"
+                    }
+                },
+                "threadIds": {
+                    "required": true,
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                }
+            }
+        },
         "autoconfigure_groupware": {
             "kind": "object",
             "fields": {
@@ -3170,7 +3191,7 @@ export default {
                     "required": true,
                     "shape": {
                         "kind": "ref",
-                        "name": "app::commands::notifications::NotificationPreferences"
+                        "name": "app::commands::notifications::NotificationPreferencesPatch"
                     }
                 }
             }
@@ -3679,6 +3700,40 @@ export default {
                         "kind": "ref",
                         "name": "core::workflow::transitions::BatchTransitionInput"
                     }
+                },
+                "readUndo": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "array",
+                            "item": {
+                                "kind": "ref",
+                                "name": "core::mail_actions::read::ReadUndoReceipt"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "trash_sender_sweep_batch": {
+            "kind": "object",
+            "fields": {
+                "input": {
+                    "required": true,
+                    "shape": {
+                        "kind": "ref",
+                        "name": "app::commands::sender_sweep::SenderSweepTargetsInput"
+                    }
+                },
+                "threadIds": {
+                    "required": true,
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
                 }
             }
         },
@@ -3779,6 +3834,21 @@ export default {
                     "required": true,
                     "shape": {
                         "kind": "value"
+                    }
+                }
+            }
+        },
+        "undo_threads_read": {
+            "kind": "object",
+            "fields": {
+                "receipts": {
+                    "required": true,
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "ref",
+                            "name": "core::mail_actions::read::ReadUndoReceipt"
+                        }
                     }
                 }
             }
@@ -5181,61 +5251,88 @@ export default {
                 }
             }
         },
-        "app::commands::notifications::NotificationPreferences": {
+        "app::commands::notifications::NotificationPreferencesPatch": {
             "kind": "object",
             "fields": {
                 "body_window_days": {
-                    "required": true,
+                    "required": false,
                     "shape": {
-                        "kind": "value"
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
                     }
                 },
                 "enabled": {
-                    "required": true,
+                    "required": false,
                     "shape": {
-                        "kind": "value"
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
                     }
                 },
                 "otp_archive_on_copy": {
                     "required": false,
                     "shape": {
-                        "kind": "value"
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
                     }
                 },
                 "otp_auto_copy": {
                     "required": false,
                     "shape": {
-                        "kind": "value"
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
                     }
                 },
                 "scope": {
-                    "required": true,
+                    "required": false,
                     "shape": {
-                        "kind": "value"
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
                     }
                 },
                 "send_read_receipts": {
-                    "required": true,
+                    "required": false,
                     "shape": {
-                        "kind": "value"
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
                     }
                 },
                 "sound": {
-                    "required": true,
+                    "required": false,
                     "shape": {
-                        "kind": "value"
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
                     }
                 },
                 "trash_auto_delete_days": {
-                    "required": true,
+                    "required": false,
                     "shape": {
-                        "kind": "value"
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
                     }
                 },
                 "undo_send_seconds": {
-                    "required": true,
+                    "required": false,
                     "shape": {
-                        "kind": "value"
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
                     }
                 }
             }
@@ -8908,6 +9005,35 @@ export default {
                         "item": {
                             "kind": "value"
                         }
+                    }
+                }
+            }
+        },
+        "core::mail_actions::read::ReadUndoReceipt": {
+            "kind": "object",
+            "fields": {
+                "account_id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "is_read": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "thread_id": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "token": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
                     }
                 }
             }

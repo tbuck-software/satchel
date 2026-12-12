@@ -35,29 +35,38 @@ async fn configured_days(
 
 /// Store the setting and reset or cancel its job in the same transaction.
 pub async fn set_days(pool: &SqlitePool, days: i64, default: i64) -> Result<bool, sqlx::Error> {
-    let days = days.clamp(0, MAX_WINDOW_DAYS);
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let previous = configured_days(&mut tx, default).await?;
+    let changed = set_days_in_transaction(&mut tx, days, default).await?;
+    tx.commit().await?;
+    Ok(changed)
+}
+
+/// Apply the same retention update as part of an existing write transaction.
+pub async fn set_days_in_transaction(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    days: i64,
+    default: i64,
+) -> Result<bool, sqlx::Error> {
+    let days = days.clamp(0, MAX_WINDOW_DAYS);
+    let previous = configured_days(tx, default).await?;
     if previous == days {
-        tx.rollback().await?;
         return Ok(false);
     }
     let now = chrono::Utc::now();
     sqlx::query("INSERT INTO app_settings (key, value, updated_at) VALUES ('sync.body_window_days', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at")
-        .bind(days.to_string()).bind(now.to_rfc3339()).execute(&mut *tx).await?;
+        .bind(days.to_string()).bind(now.to_rfc3339()).execute(&mut **tx).await?;
     sqlx::query("DELETE FROM app_settings WHERE key = ?")
         .bind(BODY_WINDOW.marker_key())
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     if days == 0 {
         sqlx::query("DELETE FROM app_settings WHERE key = ?")
             .bind(NEXT_RUN_KEY)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
     } else {
-        enqueue(&mut tx, days, now).await?;
+        enqueue(tx, days, now).await?;
     }
-    tx.commit().await?;
     Ok(true)
 }
 

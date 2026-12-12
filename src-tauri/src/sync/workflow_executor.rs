@@ -32,6 +32,14 @@ pub(crate) async fn execute_queued_remote_mutation(
     let _work = state.sync_activity.start_work();
     let mutation = serde_json::from_value::<RemoteMutationPayload>(action.payload.clone())
         .map_err(|err| format!("decode remote mutation: {err}"))?;
+    if matches!(&mutation, RemoteMutationPayload::DeleteFolder { .. }) {
+        return satchel_core::sync::remote_mutations::execute_queued_folder_delete(pool, action)
+            .await;
+    }
+    if matches!(&mutation, RemoteMutationPayload::WorkflowMarker { .. }) {
+        return satchel_core::sync::remote_mutations::execute_queued_workflow_marker(pool, action)
+            .await;
+    }
     if let RemoteMutationPayload::UndoTrash { receipt_id } = &mutation {
         satchel_core::mail_actions::undo::execute_queued_undo(pool, &state.queue, receipt_id)
             .await

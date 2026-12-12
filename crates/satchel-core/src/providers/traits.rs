@@ -907,7 +907,9 @@ pub trait MailProvider: Send + Sync {
         Err("provider does not support renaming folders".into())
     }
 
-    async fn delete_folder(&self, _path: &str) -> SyncResult<()> {
+    /// Delete a remote folder. For IMAP the generation must come from the
+    /// confirmed local snapshot, and the server must still show an empty leaf.
+    async fn delete_folder(&self, _path: &str, _uidvalidity: Option<u32>) -> SyncResult<()> {
         Err("provider does not support deleting folders".into())
     }
 

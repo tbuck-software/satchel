@@ -70,7 +70,13 @@
 //! dedupe. The burst limit is the only rate limit, and every notifiable
 //! message still gets its own row.
 
-use satchel_core::db::notification_outbox::{self as outbox, DismissalReason};
+use std::collections::HashMap;
+
+use satchel_core::db::{
+    app_settings, body_window,
+    notification_outbox::{self as outbox, DismissalReason},
+    trash,
+};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use tauri::AppHandle;
@@ -147,6 +153,44 @@ pub struct NotificationPreferences {
     pub otp_archive_on_copy: bool,
 }
 
+/// Only the preferences the user edited. An absent field leaves its stored value intact.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ipc-types", derive(ts_rs::TS))]
+#[cfg_attr(
+    feature = "ipc-types",
+    ts(export, export_to = "app/commands/notifications/")
+)]
+pub struct NotificationPreferencesPatch {
+    #[cfg_attr(feature = "ipc-types", ts(optional))]
+    pub enabled: Option<bool>,
+    #[cfg_attr(feature = "ipc-types", ts(optional))]
+    pub scope: Option<String>,
+    #[cfg_attr(feature = "ipc-types", ts(optional))]
+    pub sound: Option<bool>,
+    #[cfg_attr(feature = "ipc-types", ts(optional))]
+    pub undo_send_seconds: Option<i64>,
+    #[cfg_attr(feature = "ipc-types", ts(optional))]
+    pub trash_auto_delete_days: Option<i64>,
+    #[cfg_attr(feature = "ipc-types", ts(optional))]
+    pub send_read_receipts: Option<bool>,
+    #[cfg_attr(feature = "ipc-types", ts(optional))]
+    pub body_window_days: Option<i64>,
+    #[cfg_attr(feature = "ipc-types", ts(optional))]
+    pub otp_auto_copy: Option<bool>,
+    #[cfg_attr(feature = "ipc-types", ts(optional))]
+    pub otp_archive_on_copy: Option<bool>,
+}
+
+const ENABLED: &str = "notifications.enabled";
+const SCOPE: &str = "notifications.scope";
+const SOUND: &str = "notifications.sound";
+const UNDO_SEND: &str = "compose.undo_send_seconds";
+const RECEIPTS: &str = "compose.send_read_receipts";
+const BODY_WINDOW: &str = "sync.body_window_days";
+const OTP_AUTO_COPY: &str = "notifications.otp_auto_copy";
+const OTP_ARCHIVE_ON_COPY: &str = "notifications.otp_archive_on_copy";
+const MAX_UNDO_SECONDS: i64 = 60;
+
 fn default_true() -> bool {
     true
 }
@@ -158,7 +202,7 @@ impl Default for NotificationPreferences {
             scope: "inbox".into(),
             sound: true,
             undo_send_seconds: 5,
-            trash_auto_delete_days: 30,
+            trash_auto_delete_days: trash::DEFAULT_RETENTION_DAYS,
             send_read_receipts: false,
             body_window_days: default_body_window_days(),
             otp_auto_copy: false,
@@ -1354,93 +1398,74 @@ pub async fn open_compose_window(
 pub async fn get_notification_preferences(
     pool: tauri::State<'_, crate::db::ReadPool>,
 ) -> CommandResult<NotificationPreferences> {
-    Ok(load_preferences(pool.inner().as_ref()).await)
+    load_editable_preferences(pool.inner().as_ref()).await
+}
+
+async fn load_editable_preferences(pool: &SqlitePool) -> CommandResult<NotificationPreferences> {
+    let values = read_preferences(pool)
+        .await
+        .map_err(CommandError::unexpected)?;
+    Ok(decode_preferences(&values))
 }
 
 #[tauri::command]
 pub async fn set_notification_preferences(
     pool: tauri::State<'_, SqlitePool>,
-    preferences: NotificationPreferences,
-) -> CommandResult<NotificationPreferences> {
+    preferences: NotificationPreferencesPatch,
+) -> CommandResult<()> {
+    save_preferences(pool.inner(), preferences)
+        .await
+        .map_err(CommandError::unexpected)
+}
+
+async fn save_preferences(
+    pool: &SqlitePool,
+    preferences: NotificationPreferencesPatch,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let now = chrono::Utc::now().to_rfc3339();
-    set_setting(
-        pool.inner(),
-        "notifications.enabled",
-        if preferences.enabled { "true" } else { "false" },
-        &now,
-    )
-    .await?;
-    satchel_core::db::body_window::set_days(
-        pool.inner(),
-        preferences.body_window_days,
-        default_body_window_days(),
-    )
-    .await
-    .map_err(|err| err.to_string())?;
-    set_setting(
-        pool.inner(),
-        "notifications.scope",
-        &preferences.scope,
-        &now,
-    )
-    .await?;
-    set_setting(
-        pool.inner(),
-        "notifications.sound",
-        if preferences.sound { "true" } else { "false" },
-        &now,
-    )
-    .await?;
-    let undo = preferences.undo_send_seconds.clamp(0, 60);
-    set_setting(
-        pool.inner(),
-        "compose.undo_send_seconds",
-        &undo.to_string(),
-        &now,
-    )
-    .await?;
-    let trash_days = preferences.trash_auto_delete_days.clamp(0, 3650);
-    set_setting(
-        pool.inner(),
-        "maintenance.trash_auto_delete_days",
-        &trash_days.to_string(),
-        &now,
-    )
-    .await?;
-    set_setting(
-        pool.inner(),
-        "compose.send_read_receipts",
-        if preferences.send_read_receipts {
-            "true"
-        } else {
-            "false"
-        },
-        &now,
-    )
-    .await?;
-    set_setting(
-        pool.inner(),
-        "notifications.otp_auto_copy",
-        if preferences.otp_auto_copy {
-            "true"
-        } else {
-            "false"
-        },
-        &now,
-    )
-    .await?;
-    set_setting(
-        pool.inner(),
-        "notifications.otp_archive_on_copy",
-        if preferences.otp_archive_on_copy {
-            "true"
-        } else {
-            "false"
-        },
-        &now,
-    )
-    .await?;
-    Ok(preferences)
+    let settings = [
+        (ENABLED, preferences.enabled.map(|value| value.to_string())),
+        (SCOPE, preferences.scope),
+        (SOUND, preferences.sound.map(|value| value.to_string())),
+        (
+            UNDO_SEND,
+            preferences
+                .undo_send_seconds
+                .map(|seconds| seconds.clamp(0, MAX_UNDO_SECONDS).to_string()),
+        ),
+        (
+            trash::RETENTION_KEY,
+            preferences
+                .trash_auto_delete_days
+                .map(|days| days.clamp(0, trash::MAX_RETENTION_DAYS).to_string()),
+        ),
+        (
+            RECEIPTS,
+            preferences
+                .send_read_receipts
+                .map(|value| value.to_string()),
+        ),
+        (
+            OTP_AUTO_COPY,
+            preferences.otp_auto_copy.map(|value| value.to_string()),
+        ),
+        (
+            OTP_ARCHIVE_ON_COPY,
+            preferences
+                .otp_archive_on_copy
+                .map(|value| value.to_string()),
+        ),
+    ];
+    for (key, value) in settings {
+        if let Some(value) = value {
+            app_settings::set(&mut *tx, key, &value, &now).await?;
+        }
+    }
+    if let Some(days) = preferences.body_window_days {
+        body_window::set_days_in_transaction(&mut tx, days, default_body_window_days()).await?;
+    }
+    tx.commit().await
 }
 
 /// Overrides per account (or other notification subject); NULL fields inherit.
@@ -1479,72 +1504,66 @@ pub async fn set_vip_sender(
     Ok(satchel_core::db::notification_settings::set_vip(pool.inner(), &email, is_vip).await?)
 }
 
+/// Runtime consumers retain their defaults when settings cannot be read. The
+/// settings editor uses the fallible path so fallback values never become edits.
 pub async fn load_preferences(pool: &SqlitePool) -> NotificationPreferences {
-    let enabled = read_bool(pool, "notifications.enabled")
-        .await
-        .unwrap_or(true);
-    let scope = read_string(pool, "notifications.scope")
-        .await
-        .unwrap_or_else(|| "inbox".into());
-    let sound = read_bool(pool, "notifications.sound").await.unwrap_or(true);
-    let undo_send_seconds = read_string(pool, "compose.undo_send_seconds")
-        .await
-        .and_then(|raw| raw.parse::<i64>().ok())
-        .map(|n| n.clamp(0, 60))
-        .unwrap_or(5);
-    let trash_auto_delete_days = read_string(pool, "maintenance.trash_auto_delete_days")
-        .await
-        .and_then(|raw| raw.parse::<i64>().ok())
-        .map(|n| n.clamp(0, 3650))
-        .unwrap_or(30);
-    let send_read_receipts = read_bool(pool, "compose.send_read_receipts")
-        .await
-        .unwrap_or(false);
-    let body_window_days = read_string(pool, "sync.body_window_days")
-        .await
-        .and_then(|raw| raw.parse::<i64>().ok())
-        .map(|n| n.clamp(0, 3650))
-        .unwrap_or_else(default_body_window_days);
-    let otp_auto_copy = read_bool(pool, "notifications.otp_auto_copy")
-        .await
-        .unwrap_or(false);
-    let otp_archive_on_copy = read_bool(pool, "notifications.otp_archive_on_copy")
-        .await
-        .unwrap_or(true);
-    NotificationPreferences {
-        body_window_days,
-        enabled,
-        scope,
-        sound,
-        undo_send_seconds,
-        trash_auto_delete_days,
-        send_read_receipts,
-        otp_auto_copy,
-        otp_archive_on_copy,
+    match read_preferences(pool).await {
+        Ok(values) => decode_preferences(&values),
+        Err(_) => NotificationPreferences::default(),
     }
 }
 
-async fn read_string(pool: &SqlitePool, key: &str) -> Option<String> {
-    satchel_core::db::app_settings::get(pool, key)
-        .await
-        .ok()
-        .flatten()
+async fn read_preferences(pool: &SqlitePool) -> Result<HashMap<String, String>, sqlx::Error> {
+    app_settings::get_many(
+        pool,
+        &[
+            ENABLED,
+            SCOPE,
+            SOUND,
+            UNDO_SEND,
+            trash::RETENTION_KEY,
+            RECEIPTS,
+            BODY_WINDOW,
+            OTP_AUTO_COPY,
+            OTP_ARCHIVE_ON_COPY,
+        ],
+    )
+    .await
 }
 
-async fn read_bool(pool: &SqlitePool, key: &str) -> Option<bool> {
-    read_string(pool, key).await.map(|raw| {
-        matches!(
-            raw.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes"
-        )
-    })
-}
-
-async fn set_setting(pool: &SqlitePool, key: &str, value: &str, now: &str) -> Result<(), String> {
-    satchel_core::db::app_settings::set(pool, key, value, now)
-        .await
-        .map_err(|err| err.to_string())?;
-    Ok(())
+fn decode_preferences(values: &HashMap<String, String>) -> NotificationPreferences {
+    let defaults = NotificationPreferences::default();
+    let flag = |key: &str, default| {
+        values.get(key).map_or(default, |raw| {
+            matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes"
+            )
+        })
+    };
+    let number = |key: &str, default, max| {
+        values
+            .get(key)
+            .and_then(|raw| raw.parse::<i64>().ok())
+            .map_or(default, |value| value.clamp(0, max))
+    };
+    NotificationPreferences {
+        enabled: flag(ENABLED, defaults.enabled),
+        scope: values.get(SCOPE).cloned().unwrap_or(defaults.scope),
+        sound: flag(SOUND, defaults.sound),
+        undo_send_seconds: number(UNDO_SEND, defaults.undo_send_seconds, MAX_UNDO_SECONDS),
+        // Match maintenance: a malformed value suspends cleanup. Only the
+        // absence of an explicit preference enables the default retention.
+        trash_auto_delete_days: values
+            .get(trash::RETENTION_KEY)
+            .map_or(defaults.trash_auto_delete_days, |raw| {
+                trash::parse_retention_days(raw).unwrap_or(0)
+            }),
+        send_read_receipts: flag(RECEIPTS, defaults.send_read_receipts),
+        body_window_days: number(BODY_WINDOW, defaults.body_window_days, 3650),
+        otp_auto_copy: flag(OTP_AUTO_COPY, defaults.otp_auto_copy),
+        otp_archive_on_copy: flag(OTP_ARCHIVE_ON_COPY, defaults.otp_archive_on_copy),
+    }
 }
 
 #[cfg(test)]
@@ -1581,6 +1600,72 @@ mod tests {
     use super::*;
     use satchel_core::db::blocked_senders::BlockedSenderRepository;
     use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn preference_patches_leave_unedited_retention_and_undo_settings_intact() {
+        let pool = notification_pool(None).await;
+        setting(&pool, trash::RETENTION_KEY, "0").await;
+        setting(&pool, UNDO_SEND, "30").await;
+        save_preferences(
+            &pool,
+            NotificationPreferencesPatch {
+                enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+        let prefs = load_editable_preferences(&pool).await.unwrap();
+        assert!(!prefs.enabled);
+        assert_eq!(prefs.trash_auto_delete_days, 0);
+        assert_eq!(prefs.undo_send_seconds, 30);
+    }
+
+    #[tokio::test]
+    async fn invalid_retention_does_not_mask_other_preferences_or_block_repair() {
+        let pool = notification_pool(None).await;
+        setting(&pool, ENABLED, "true").await;
+        setting(&pool, OTP_ARCHIVE_ON_COPY, "false").await;
+        setting(&pool, trash::RETENTION_KEY, "invalid").await;
+        setting(&pool, UNDO_SEND, "invalid").await;
+        let prefs = load_editable_preferences(&pool).await.unwrap();
+        assert!(prefs.enabled);
+        assert!(!prefs.otp_archive_on_copy);
+        assert_eq!(prefs.trash_auto_delete_days, 0);
+        assert_eq!(
+            prefs.undo_send_seconds,
+            NotificationPreferences::default().undo_send_seconds
+        );
+
+        save_preferences(
+            &pool,
+            NotificationPreferencesPatch {
+                trash_auto_delete_days: Some(90),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            load_editable_preferences(&pool)
+                .await
+                .unwrap()
+                .trash_auto_delete_days,
+            90
+        );
+    }
+
+    #[tokio::test]
+    async fn unreadable_preferences_cannot_be_edited() {
+        let pool = notification_pool(None).await;
+        exec(
+            &pool,
+            "ALTER TABLE app_settings RENAME TO unreadable_settings",
+        )
+        .await;
+        assert!(load_editable_preferences(&pool).await.is_err());
+    }
 
     // These tests model an app that stayed open throughout the sync gap.
     // Reopening tests below pass a fresh session boundary explicitly.
@@ -1920,7 +2005,7 @@ mod tests {
     }
 
     async fn setting(pool: &SqlitePool, key: &str, value: &str) {
-        set_setting(pool, key, value, "").await.expect(key);
+        app_settings::set(pool, key, value, "").await.expect(key);
     }
 
     fn fresh() -> String {

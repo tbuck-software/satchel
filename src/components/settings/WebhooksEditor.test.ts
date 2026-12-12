@@ -88,6 +88,16 @@ describe('webhooks settings', () => {
     expect(wrapper.find('.webhook-row').text()).not.toContain('["message.received"');
   });
 
+  it('does not present a restored delivery as queued', async () => {
+    backend.backendListWebhookDeliveries.mockResolvedValueOnce([{
+      id: 'delivery', event_name: 'message.received', status: 'held_after_restore',
+      updated_at: '2026-08-01T10:00:00Z', attempt_count: 1,
+    }]);
+    const wrapper = await renderWithWebhook();
+    await openEditor(wrapper);
+    await vi.waitFor(() => expect(wrapper.text()).toContain('Automatic delivery stopped'));
+  });
+
   it('keeps the row readable when the stored event list is broken', async () => {
     const wrapper = await renderWithWebhook(webhook({ events_json: 'not json' }));
 

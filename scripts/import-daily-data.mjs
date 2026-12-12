@@ -196,4 +196,4 @@ if (existsSync(join(stableRoot, 'crypto'))) {
 console.log(`Imported Stable data into Daily: "${dailyDb}"`);
 console.log('No keys were copied: stored sign-ins stay sealed with Stable\'s key. Reset them in Satchel Daily and sign in again,\n'
   + 'or bring them along with Backup & Export in Satchel and Restore in Satchel Daily instead of this import.');
-console.log('Held imported sends in the Outbox and paused mail merges.');
+console.log('Held imported sends in the Outbox and quarantined older server work. See docs/MAIL_ACTIONS_AND_RECOVERY.md for recovery.');

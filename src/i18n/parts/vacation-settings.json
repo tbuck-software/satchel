@@ -1,0 +1,40 @@
+{
+  "en": {
+    "backend": {
+      "errors": {
+        "vacationInvalidDateTime": "Enter a valid local date and time.",
+        "vacationInvalidWindowOrder": "The end of the reply schedule must be after the start.",
+        "vacationOutlookWindowRequired": "Outlook requires both a start and an end for a scheduled reply.",
+        "vacationPermissionRequired": "Permission to change automatic replies was not granted.",
+        "vacationUnsupportedProvider": "This account does not support automatic replies in Satchel."
+      }
+    },
+    "settings": {
+      "vacation": {
+        "grantPermission": "Grant permission",
+        "outlookWindowHint": "Set both dates to schedule the reply, or leave both blank to reply until you turn it off.",
+        "permissionHint": "Allow Satchel to change automatic replies for this account.",
+        "remoteUnconfirmed": "The settings shown may differ from the server. Check your provider’s webmail or save to confirm."
+      }
+    }
+  },
+  "de": {
+    "backend": {
+      "errors": {
+        "vacationInvalidDateTime": "Gib ein gültiges Datum und eine gültige Ortszeit ein.",
+        "vacationInvalidWindowOrder": "Das Ende der Abwesenheitszeit muss nach dem Beginn liegen.",
+        "vacationOutlookWindowRequired": "Outlook benötigt für eine geplante Antwort einen Beginn und ein Ende.",
+        "vacationPermissionRequired": "Die Erlaubnis zum Ändern automatischer Antworten wurde nicht erteilt.",
+        "vacationUnsupportedProvider": "Für dieses Konto lassen sich automatische Antworten nicht in Satchel einstellen."
+      }
+    },
+    "settings": {
+      "vacation": {
+        "grantPermission": "Erlaubnis erteilen",
+        "outlookWindowHint": "Gib Beginn und Ende an, um die Antwort zu planen. Bleiben beide Felder leer, antwortet Outlook, bis du die Funktion ausschaltest.",
+        "permissionHint": "Erlaube Satchel, automatische Antworten für dieses Konto zu ändern.",
+        "remoteUnconfirmed": "Die angezeigten Einstellungen können vom Server abweichen. Prüfe sie im Webmail deines Anbieters oder bestätige sie durch Speichern."
+      }
+    }
+  }
+}

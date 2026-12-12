@@ -1664,7 +1664,7 @@ describe('bootstrap entries', () => {
     });
     const read = vi.spyOn(threads, 'setThreadsRead')
       .mockRejectedValueOnce(new Error('database is locked'))
-      .mockResolvedValue(undefined);
+      .mockResolvedValue([]);
     const write = actionId === 'satchel.read' ? read : vi.mocked(backendTransitionThreads);
     if (write !== read) write.mockRejectedValueOnce(new Error('database is locked'));
     let generation = 0;

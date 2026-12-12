@@ -173,6 +173,25 @@ async fn apply(
         {
             return invalidate(tx, receipt_id).await;
         }
+        if current_folder != snapshot.original_folder_id {
+            let original_path: Option<String> = sqlx::query_scalar(
+                "SELECT COALESCE(remote_id, full_path) FROM folders WHERE id = ? AND account_id = ?",
+            )
+            .bind(&snapshot.original_folder_id)
+            .bind(&account)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
+            let Some(original_path) = original_path else {
+                return invalidate(tx, receipt_id).await;
+            };
+            if crate::db::folders::folder_delete_pending(&mut tx, &account, &original_path)
+                .await
+                .map_err(|error| error.to_string())?
+            {
+                return Err(crate::db::folders::IMAP_FOLDER_DELETE_PENDING.into());
+            }
+        }
         if current_folder == snapshot.original_folder_id || provider.eq_ignore_ascii_case("pop3") {
             local_moves.push((
                 snapshot.original_folder_id.clone(),

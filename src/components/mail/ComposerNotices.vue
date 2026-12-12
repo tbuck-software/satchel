@@ -13,6 +13,7 @@ defineProps<{
   setupErrorDetail: string;
   retryingSetup: boolean;
   backupOffer: boolean;
+  restoringBackup: boolean;
   backupOfferTitle: string;
   backupOfferDetail: string;
 }>();
@@ -66,8 +67,8 @@ const emit = defineEmits<{
       :detail="backupOfferDetail"
     >
       <template #actions>
-        <AppButton size="sm" variant="primary" @click="emit('restoreBackup')">{{ $t('compose.backup.restore') }}</AppButton>
-        <AppButton size="sm" variant="ghost" @click="emit('dismissBackup')">{{ $t('common.discard') }}</AppButton>
+        <AppButton size="sm" variant="primary" :disabled="restoringBackup" @click="emit('restoreBackup')">{{ $t('compose.backup.restore') }}</AppButton>
+        <AppButton size="sm" variant="ghost" :disabled="restoringBackup" @click="emit('dismissBackup')">{{ $t('common.discard') }}</AppButton>
       </template>
     </AppBanner>
   </div>

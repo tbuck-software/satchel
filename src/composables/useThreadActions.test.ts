@@ -7,6 +7,7 @@ const spamMock = vi.fn();
 const notSpamMock = vi.fn();
 const undoNotSpamMock = vi.fn();
 const readMock = vi.fn();
+const undoReadMock = vi.fn();
 const moveMock = vi.fn();
 const undoTrashMock = vi.fn();
 const blockMock = vi.fn();
@@ -63,6 +64,7 @@ const threadState = {
   markThreadsSpam: (...args: unknown[]) => spamMock(...args),
   markThreadsNotSpam: (...args: unknown[]) => notSpamMock(...args),
   setThreadsRead: (...args: unknown[]) => readMock(...args),
+  undoThreadsRead: (...args: unknown[]) => undoReadMock(...args),
   // Owns the optimistic star and its rollback.
   setThreadsStarred: (...args: [string[], boolean]) => starMock(...args),
   setPriority: (...args: unknown[]) => priorityMock(...args),
@@ -270,12 +272,22 @@ describe('useThreadActions', () => {
     });
   });
 
-  it('offers undo for an explicit read action without changing already read threads', async () => {
+  it.each([true, false])('uses the committed receipt for mark read=%s', async (isRead) => {
     threadState.threads = [seedThread({ unreadCount: 1 }), seedThread({ id: 'thread-2' })];
-    readMock.mockResolvedValue(undefined);
-    await useThreadActions().setRead(['thread-1', 'thread-2'], true, { undo: true });
-    await toasts[0]?.action?.handler();
-    expect(readMock).toHaveBeenLastCalledWith(['thread-1'], false);
+    const receipt = { thread_id: 'thread-2', account_id: 'acc-1', token: 'read-2', is_read: isRead };
+    readMock.mockResolvedValueOnce([receipt]);
+    undoReadMock.mockClear();
+    await useThreadActions().setRead(['thread-1', 'thread-2'], isRead, { undo: true });
+    await toasts[0]!.action!.handler();
+    expect(undoReadMock).toHaveBeenCalledExactlyOnceWith([receipt]);
+    expect(readMock).not.toHaveBeenCalledWith(['thread-2'], !isRead);
+  });
+
+  it('offers no read undo when the backend returned no changes', async () => {
+    threadState.threads = [seedThread({ unreadCount: 1 })];
+    readMock.mockResolvedValueOnce([]);
+    await useThreadActions().setRead(['thread-1'], true, { undo: true });
+    expect(toasts).toHaveLength(0);
   });
 
   it('serializes one thread across action instances and snapshots its latest state', async () => {
@@ -350,17 +362,23 @@ describe('useThreadActions', () => {
     expect(transitionManyMock).toHaveBeenLastCalledWith(['done-1', 'open-1'], 'done', 'manual', undefined, expect.objectContaining({ refresh: false }));
   });
 
-  it('gives an unread thread its unread mark back when Done is undone', async () => {
-    threadState.threads = [seedThread({ workflowState: 'inbox', unreadCount: 2 }), seedThread({ id: 'thread-2', unreadCount: 0 })];
+  it('restores Done and its committed message changes in the same request', async () => {
+    threadState.threads = [seedThread({ workflowState: 'inbox', unreadCount: 0 }), seedThread({ id: 'thread-2', unreadCount: 2 })];
     readMock.mockReset();
-    readMock.mockResolvedValue(undefined);
+    const receipt = { thread_id: 'thread-1', account_id: 'acc-1', token: 'done-1', is_read: true };
+    transitionManyMock.mockImplementationOnce(async (ids, _state, _reason, _snooze, { readResults }) => {
+      readResults.push({ thread_id: 'thread-1', unread_count: 0, undo: receipt });
+      return ids;
+    });
     const actions = useThreadActions();
 
     await actions.archive(['thread-1', 'thread-2']);
     await runGroupedUndo();
 
-    await vi.waitFor(() => expect(readMock).toHaveBeenCalledWith(['thread-1'], false));
-    expect(readMock).toHaveBeenCalledTimes(1);
+    expect(transitionManyMock).toHaveBeenLastCalledWith(
+      ['thread-1', 'thread-2'], 'inbox', 'manual', undefined, expect.objectContaining({ readUndo: [receipt] }),
+    );
+    expect(readMock).not.toHaveBeenCalled();
   });
 
   it('leaves the phone list unselected after a tapped Undo', async () => {
@@ -903,7 +921,7 @@ describe('mail action failure feedback', () => {
   });
 
   it('returns success only after persistence completes', async () => {
-    readMock.mockResolvedValueOnce(undefined);
+    readMock.mockResolvedValueOnce([]);
     toasts.length = 0;
     const actions = useThreadActions();
     await expect(actions.setRead(['thread-1'], true)).resolves.toBe(true);

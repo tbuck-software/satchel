@@ -868,7 +868,7 @@ fn run_thread_action(app: AppHandle, thread_id: String, action: ThreadAction) {
                 },
             )
             .await
-            .map(|()| Vec::new()),
+            .map(|_| Vec::new()),
         };
 
         match result {
@@ -940,7 +940,7 @@ fn run_quick_reply(app: AppHandle, binding: ReplyBinding, text: String) {
                 )
                 .await;
                 match marked {
-                    Ok(()) => dismiss_threads(vec![thread_id.clone()]),
+                    Ok(_) => dismiss_threads(vec![thread_id.clone()]),
                     Err(err) => {
                         tracing::warn!(target: "notify", "quick reply: mark read failed: {err}");
                         failed(&strings.notification_read);

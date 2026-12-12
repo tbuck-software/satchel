@@ -156,8 +156,8 @@ struct StoredMessage {
     message_is_draft: bool,
     message_is_sent: bool,
     attachment_ids: Vec<String>,
-    /// The server reported another workflow marker for this copy than the
-    /// stored one.
+    /// The server reported a changed marker or confirmed a fresh observation
+    /// after a write to this copy.
     workflow_marker_changed: bool,
 }
 
@@ -166,6 +166,7 @@ struct PriorMessage {
     thread_id: Option<String>,
     message_id_header: Option<String>,
     remote_workflow_marker: Option<String>,
+    workflow_marker_recheck: bool,
     is_draft: bool,
     has_attachments: bool,
     local_revision_without_remote_id: bool,
@@ -695,7 +696,7 @@ async fn persist_provider_message(
         provider_message_id
     };
     let prior_message = sqlx::query_as::<_, PriorMessage>(
-        "SELECT thread_id, message_id_header, remote_workflow_marker,
+        "SELECT thread_id, message_id_header, remote_workflow_marker, workflow_marker_recheck,
                     COALESCE(is_draft, 0) AS is_draft,
                     COALESCE(has_attachments, 0) AS has_attachments,
                     (draft_revision > 0 AND remote_id IS NULL) AS local_revision_without_remote_id
@@ -731,14 +732,17 @@ async fn persist_provider_message(
             return Ok(None);
         }
     }
-    // Only a marker that changed on this copy is worth the thread's
-    // reconciliation; a mailbox without markers costs nothing extra.
+    // A changed marker or a fresh observation after a write can change the
+    // thread. With no marker observation, leave the recheck pending.
     let workflow_marker_changed = message.workflow_marker.is_some_and(|marker| {
-        satchel_core::workflow::remote_marker::WorkflowMarker::from_column(
-            prior_message
-                .as_ref()
-                .and_then(|row| row.remote_workflow_marker.as_deref()),
-        ) != marker
+        prior_message
+            .as_ref()
+            .is_some_and(|row| row.workflow_marker_recheck)
+            || satchel_core::workflow::remote_marker::WorkflowMarker::from_column(
+                prior_message
+                    .as_ref()
+                    .and_then(|row| row.remote_workflow_marker.as_deref()),
+            ) != marker
     });
     let prior_thread_id = prior_message
         .as_ref()
@@ -1093,6 +1097,7 @@ async fn persist_provider_message(
             list_headers_seen = COALESCE(excluded.list_headers_seen, messages.list_headers_seen),
             remote_draft_id = COALESCE(excluded.remote_draft_id, messages.remote_draft_id),
             remote_workflow_marker = CASE WHEN ? THEN excluded.remote_workflow_marker ELSE messages.remote_workflow_marker END,
+            workflow_marker_recheck = CASE WHEN ? THEN 0 ELSE messages.workflow_marker_recheck END,
             draft_attachments_json = CASE
                 WHEN excluded.is_draft = 1 THEN NULL
                 ELSE messages.draft_attachments_json
@@ -1178,6 +1183,7 @@ async fn persist_provider_message(
     // keeps the stored one.
     .bind(flags_locked)
     .bind(flags_locked)
+    .bind(message.workflow_marker.is_some())
     .bind(message.workflow_marker.is_some())
     .bind(draft_attachments_changed)
     .execute(&mut **tx)
@@ -1686,7 +1692,7 @@ async fn finish_provider_message(
         {
             Ok(actions) => {
                 if let Err(error) = ThreadRepository::new(pool)
-                    .commit_blocked_moves(
+                    .commit_blocked_ingest_moves(
                         blocked_sender_queue.as_ref(),
                         std::slice::from_ref(&thread_id),
                         &actions,
@@ -3837,6 +3843,65 @@ mod tests {
         .await
         .unwrap();
         assert_eq!((message_marker, thread_marker), (None, None));
+    }
+
+    #[tokio::test]
+    async fn a_fetched_copy_can_confirm_an_unchanged_clear_after_a_marker_write() {
+        use satchel_core::providers::traits::{
+            MessageRef, WorkflowMarkerReport, WorkflowMarkerWrite,
+        };
+        use satchel_core::sync::workflow_markers::{apply_marker_report, MarkedThread};
+        use satchel_core::workflow::remote_marker::{Snooze, WorkflowMarker};
+
+        let pool = ingest_pool().await;
+        let mut message = envelope("43");
+        ingest(&pool, "inbox", &message).await.unwrap();
+        let wake = chrono::Utc::now() + chrono::Duration::hours(3);
+        let thread_id: String = sqlx::query_scalar(
+            "UPDATE threads SET workflow_state = 'snoozed', snooze_until = ? RETURNING id",
+        )
+        .bind(wake.to_rfc3339())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        apply_marker_report(
+            &pool,
+            "account",
+            &[MarkedThread {
+                thread_id,
+                refs: vec![MessageRef {
+                    remote_id: "43".into(),
+                    source_folder: Some("INBOX".into()),
+                    source_uidvalidity: None,
+                }],
+                expected: None,
+            }],
+            &WorkflowMarker::Snoozed(Snooze {
+                wake: Some(wake),
+                generation: 1,
+            }),
+            &WorkflowMarkerReport {
+                targets: vec![WorkflowMarkerWrite::Applied],
+                refused_in_inbox: false,
+                applied_in_inbox: true,
+            },
+        )
+        .await
+        .unwrap();
+
+        ingest(&pool, "inbox", &message).await.unwrap();
+        let state: String = sqlx::query_scalar("SELECT workflow_state FROM threads")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(state, "snoozed");
+        message.workflow_marker = Some(WorkflowMarker::None);
+        ingest(&pool, "inbox", &message).await.unwrap();
+        let state: String = sqlx::query_scalar("SELECT workflow_state FROM threads")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(state, "inbox");
     }
 
     /// The user marked the thread read; the mutation is queued and has not

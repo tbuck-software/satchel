@@ -1,6 +1,12 @@
+<script lang="ts">
+// Settings sections are separate component instances. Finish writes from the
+// previous section before reading preferences in the next one.
+let writeQueue = Promise.resolve();
+</script>
+
 <script setup lang="ts">
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import {
   backendGetNotificationPreferences,
@@ -10,6 +16,7 @@ import {
   type BackendNotificationPreferences,
 } from '@/services/backend';
 import { ensureNotificationPermission } from '@/composables/useNotifications';
+import AppButton from '@/components/ui/AppButton.vue';
 import SegmentedControl from '@/components/ui/SegmentedControl.vue';
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue';
 import NotificationAccountSettings from './NotificationAccountSettings.vue';
@@ -24,19 +31,10 @@ const { t } = useI18n();
 const appSettings = useSettingsStore();
 const ui = useUiStore();
 
-const prefs = ref<BackendNotificationPreferences>({
-  enabled: true,
-  scope: 'inbox',
-  sound: true,
-  undo_send_seconds: 5,
-  trash_auto_delete_days: 30,
-  send_read_receipts: false,
-  body_window_days: 0,
-  otp_auto_copy: false,
-  otp_archive_on_copy: true,
-});
-const status = ref('');
-const saveFailed = ref(false);
+const prefs = ref<BackendNotificationPreferences | null>(null);
+const loading = ref(true);
+const loadError = ref('');
+const saveError = ref('');
 const permissionDenied = ref(false);
 
 /**
@@ -49,6 +47,7 @@ const permissionDenied = ref(false);
  * ToggleSwitch's `before-change` is for.
  */
 async function confirmEnabled(next: boolean): Promise<boolean> {
+  if (!prefs.value) return false;
   if (!next) {
     permissionDenied.value = false;
     return true;
@@ -58,42 +57,50 @@ async function confirmEnabled(next: boolean): Promise<boolean> {
   return granted;
 }
 
-async function applyEnabled(next: boolean) {
-  prefs.value.enabled = next;
-  // The main switch takes the background connection with it: no wait.
-  if (pending) clearTimeout(pending);
-  pending = null;
-  await save();
+type Changes = Partial<BackendNotificationPreferences>;
+let pendingChanges: Changes = {};
+let failedChanges: Changes = {};
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+
+function edit<K extends keyof BackendNotificationPreferences>(key: K, value: BackendNotificationPreferences[K]) {
+  if (!prefs.value || prefs.value[key] === value) return;
+  prefs.value[key] = value;
+  pendingChanges[key] = value;
+  clearTimeout(saveTimer);
+  // The main switch takes the background connection with it immediately.
+  if (key === 'enabled') flushChanges();
+  else saveTimer = setTimeout(flushChanges, 400);
 }
 
-/**
- * Every change applies as it is made, like General's.
- *
- * A switch that has visibly moved reads as applied, and every platform treats
- * one that way. A Save button at the foot of the page meant a user could turn
- * notifications on, watch the switch slide over, walk away, and get nothing.
- * Typed numbers wait a moment so each keystroke is not its own write.
- */
-let loaded = false;
-let lastSaved = '';
-let pending: ReturnType<typeof setTimeout> | null = null;
-watch(prefs, (value) => {
-  if (!loaded || JSON.stringify(value) === lastSaved) return;
-  if (pending) clearTimeout(pending);
-  pending = setTimeout(() => {
-    pending = null;
-    if (JSON.stringify(prefs.value) !== lastSaved) void save();
-  }, 400);
-}, { deep: true });
+function flushChanges() {
+  clearTimeout(saveTimer);
+  saveTimer = undefined;
+  const changes = pendingChanges;
+  pendingChanges = {};
+  writeQueue = writeQueue.then(async () => {
+    const patch = { ...failedChanges, ...changes };
+    if (Object.keys(patch).length === 0) return;
+    try {
+      await backendSetNotificationPreferences(patch);
+      // Only a change to the master toggle takes the background connection with it.
+      if (patch.enabled !== undefined) await backendSetBackgroundSync(patch.enabled);
+      failedChanges = {};
+      saveError.value = '';
+    } catch (err) {
+      failedChanges = patch;
+      saveError.value = backendErrorLabel(err);
+    }
+  });
+}
+
 onBeforeUnmount(() => {
-  if (!pending) return;
-  clearTimeout(pending);
-  void save();
+  if (saveTimer !== undefined) flushChanges();
 });
 
 const UNDO_PRESETS = [0, 5, 10, 30];
 const undoOptions = computed(() => {
-  const current = prefs.value.undo_send_seconds;
+  const current = prefs.value?.undo_send_seconds;
+  if (current === undefined) return [];
   const values = UNDO_PRESETS.includes(current) ? UNDO_PRESETS : [...UNDO_PRESETS, current].sort((a, b) => a - b);
   return values.map((value) => ({
     value: String(value),
@@ -117,7 +124,7 @@ const scopeOptions = computed(() => [
   { value: 'inbox', label: t('settings.notifications.scopeInboxShort') },
   { value: 'vip', label: t('settings.notifications.scopeVipShort') },
   { value: 'off', label: t('common.none') },
-]);
+].map((option) => ({ ...option, disabled: !prefs.value?.enabled })));
 
 const heading = computed(() => ({
   notifications: [t('settings.notifications.title'), t('settings.notifications.description')],
@@ -128,30 +135,24 @@ const heading = computed(() => ({
   data: [t('settings.notifications.dataTitle'), t('settings.notifications.dataDescription')],
 }[props.section]));
 
-onMounted(async () => {
-  if (!backendCommandsAvailable()) return;
-  prefs.value = await backendGetNotificationPreferences();
-  lastSaved = JSON.stringify(prefs.value);
-  loaded = true;
-});
-
-async function save() {
-  status.value = '';
-  saveFailed.value = false;
+async function load() {
+  loading.value = true;
   try {
-    const saved = await backendSetNotificationPreferences(prefs.value);
-    lastSaved = JSON.stringify(saved);
-    prefs.value = saved;
-    // Follows the switch: with notifications off there is nothing for the
-    // background connection to announce, and holding the process open would
-    // cost battery for silence.
-    await backendSetBackgroundSync(prefs.value.enabled);
-    status.value = t('settings.notifications.saved');
+    if (!backendCommandsAvailable()) {
+      loadError.value = t('backend.errors.desktopUnavailable');
+      return;
+    }
+    await writeQueue;
+    prefs.value = await backendGetNotificationPreferences();
+    loadError.value = '';
   } catch (err) {
-    saveFailed.value = true;
-    status.value = backendErrorLabel(err);
+    loadError.value = backendErrorLabel(err);
+  } finally {
+    loading.value = false;
   }
 }
+
+onMounted(load);
 </script>
 
 <template>
@@ -161,7 +162,13 @@ async function save() {
       <p>{{ heading[1] }}</p>
     </header>
 
-    <template v-if="props.section === 'notifications'">
+    <p v-if="loading" class="status" role="status">{{ $t('common.loading') }}</p>
+    <div v-else-if="loadError">
+      <p class="status error" role="alert">{{ $t('settings.notifications.loadFailed', { error: loadError }) }}</p>
+      <AppButton size="sm" @click="load">{{ $t('common.retry') }}</AppButton>
+    </div>
+
+    <template v-if="props.section === 'notifications' && prefs">
       <div class="setting-group">
         <div class="setting-row">
           <div class="setting-info">
@@ -172,7 +179,7 @@ async function save() {
             :model-value="prefs.enabled"
             :label="$t('settings.notifications.enabledLabel')"
             :before-change="confirmEnabled"
-            @update:model-value="applyEnabled"
+            @update:model-value="edit('enabled', $event)"
           />
         </div>
         <!-- Without this the switch simply refused to move and the user had no
@@ -186,9 +193,10 @@ async function save() {
             <span>{{ $t('settings.notifications.scopeHint') }}</span>
           </div>
           <SegmentedControl
-            v-model="prefs.scope"
-            :options="scopeOptions.map((option) => ({ ...option, disabled: !prefs.enabled }))"
+            :model-value="prefs.scope"
+            :options="scopeOptions"
             :aria-label="$t('settings.notifications.scopeLabel')"
+            @update:model-value="edit('scope', $event)"
           />
         </div>
         <div class="setting-row">
@@ -197,9 +205,10 @@ async function save() {
             <span>{{ $t('settings.notifications.soundHint') }}</span>
           </div>
           <ToggleSwitch
-            v-model="prefs.sound"
+            :model-value="prefs.sound"
             :disabled="!prefs.enabled"
             :label="$t('settings.notifications.soundLabel')"
+            @update:model-value="edit('sound', $event)"
           />
         </div>
       </div>
@@ -214,9 +223,10 @@ async function save() {
               <span>{{ $t('settings.notifications.otpAutoCopyHint') }}</span>
             </div>
             <ToggleSwitch
-              v-model="prefs.otp_auto_copy"
+              :model-value="prefs.otp_auto_copy"
               :disabled="!prefs.enabled"
               :label="$t('settings.notifications.otpAutoCopyLabel')"
+              @update:model-value="edit('otp_auto_copy', $event)"
             />
           </div>
           <div class="setting-row">
@@ -225,8 +235,9 @@ async function save() {
               <span>{{ $t('settings.notifications.otpArchiveOnCopyHint') }}</span>
             </div>
             <ToggleSwitch
-              v-model="prefs.otp_archive_on_copy"
+              :model-value="prefs.otp_archive_on_copy"
               :label="$t('settings.notifications.otpArchiveOnCopyLabel')"
+              @update:model-value="edit('otp_archive_on_copy', $event)"
             />
           </div>
         </div>
@@ -244,7 +255,7 @@ async function save() {
         </div>
         <ToggleSwitch v-model="appSettings.composePlainText" :label="$t('settings.theme.plainTextCompose')" />
       </div>
-      <div class="setting-row">
+      <div v-if="prefs" class="setting-row">
         <div class="setting-info">
           <strong>{{ $t('settings.notifications.undoLabel') }}</strong>
           <span>{{ $t('settings.notifications.undoHint') }}</span>
@@ -253,22 +264,23 @@ async function save() {
           :model-value="String(prefs.undo_send_seconds)"
           :options="undoOptions"
           :aria-label="$t('settings.notifications.undoLabel')"
-          @update:model-value="prefs.undo_send_seconds = Number($event)"
+          @update:model-value="edit('undo_send_seconds', Number($event))"
         />
       </div>
-      <div class="setting-row">
+      <div v-if="prefs" class="setting-row">
         <div class="setting-info">
           <strong>{{ $t('settings.notifications.receiptsLabel') }}</strong>
           <span>{{ $t('settings.notifications.receiptsHint') }}</span>
         </div>
         <ToggleSwitch
-          v-model="prefs.send_read_receipts"
+          :model-value="prefs.send_read_receipts"
           :label="$t('settings.notifications.receiptsLabel')"
+          @update:model-value="edit('send_read_receipts', $event)"
         />
       </div>
     </div>
 
-    <div v-else class="setting-group">
+    <div v-else-if="props.section === 'data' && prefs" class="setting-group">
       <div class="setting-row">
         <div class="setting-info">
           <strong>{{ $t('settings.notifications.bodyWindowLabel') }}</strong>
@@ -278,7 +290,7 @@ async function save() {
           :model-value="String(prefs.body_window_days)"
           :options="dayOptions(prefs.body_window_days, BODY_PRESETS, 'settings.notifications.keepAll')"
           :aria-label="$t('settings.notifications.bodyWindowLabel')"
-          @update:model-value="prefs.body_window_days = Number($event)"
+          @update:model-value="edit('body_window_days', Number($event))"
         />
       </div>
       <div class="setting-row">
@@ -290,12 +302,15 @@ async function save() {
           :model-value="String(prefs.trash_auto_delete_days)"
           :options="dayOptions(prefs.trash_auto_delete_days, TRASH_PRESETS, 'settings.notifications.never')"
           :aria-label="$t('settings.notifications.trashLabel')"
-          @update:model-value="prefs.trash_auto_delete_days = Number($event)"
+          @update:model-value="edit('trash_auto_delete_days', Number($event))"
         />
       </div>
     </div>
 
-    <p v-if="saveFailed" class="status error" role="alert">{{ status }}</p>
+    <div v-if="saveError">
+      <p class="status error" role="alert">{{ saveError }}</p>
+      <AppButton size="sm" @click="flushChanges">{{ $t('common.retry') }}</AppButton>
+    </div>
   </section>
 </template>
 

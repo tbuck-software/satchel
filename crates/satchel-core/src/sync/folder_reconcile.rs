@@ -20,8 +20,8 @@ use crate::db::threads::refresh_thread_projections_batch_tx;
 pub struct ImapSnapshotChanges {
     pub relocated_threads: HashSet<String>,
     pub flag_threads: HashSet<String>,
-    /// Threads with a copy whose Satchel workflow marker changed on the
-    /// server; `workflow_markers::reconcile_remote_workflow_markers` next.
+    /// Threads whose Satchel markers changed or were rechecked after a write.
+    /// Pass these to `workflow_markers::reconcile_remote_workflow_markers`.
     pub marker_threads: HashSet<String>,
     /// The snapshot named a different identity generation than the folder, so
     /// nothing was removed. Visible to the caller because a folder that keeps
@@ -404,10 +404,12 @@ where
                 }
             }
             RemoteMutationPayload::CreateFolder { path }
-            | RemoteMutationPayload::DeleteFolder { path } => {
+            | RemoteMutationPayload::DeleteFolder { path, .. } => {
                 paths.insert(normalized_remote_folder(&path));
             }
-            RemoteMutationPayload::RenameFolder { from_path, to_path } => {
+            RemoteMutationPayload::RenameFolder {
+                from_path, to_path, ..
+            } => {
                 paths.insert(normalized_remote_folder(&from_path));
                 paths.insert(normalized_remote_folder(&to_path));
             }
@@ -679,10 +681,10 @@ fn generations_agree(snapshot: Option<u32>, local: Option<u32>) -> bool {
     snapshot == local
 }
 
-type LocalRow = (String, String, String, i64, i64, Option<String>, bool);
+type LocalRow = (String, String, String, i64, i64, Option<String>, bool, bool);
 
 const LOCAL_ROW_COLUMNS: &str = "SELECT id, thread_id, remote_id, is_read, is_starred,
-        remote_workflow_marker, COALESCE(is_draft, 0)
+        remote_workflow_marker, workflow_marker_recheck, COALESCE(is_draft, 0)
      FROM messages WHERE account_id = ? AND folder_id = ? AND remote_id IS NOT NULL";
 
 /// Every local row of the folder, or in delta mode only the rows a changed UID
@@ -863,7 +865,7 @@ async fn reconcile_imap_folder(
     let normalized_folder = remote_folder_id.to_ascii_lowercase();
     let mut changes = ImapSnapshotChanges::default();
 
-    for (message_id, thread_id, remote_id, is_read, is_starred, stored_marker, is_draft) in
+    for (message_id, thread_id, remote_id, is_read, is_starred, stored_marker, recheck, is_draft) in
         local_rows
     {
         let owned = pending_refs.contains(&(normalized_folder.clone(), remote_id.clone()))
@@ -901,13 +903,16 @@ async fn reconcile_imap_folder(
                 let stored = crate::workflow::remote_marker::WorkflowMarker::from_column(
                     stored_marker.as_deref(),
                 );
-                if stored != *marker {
-                    sqlx::query("UPDATE messages SET remote_workflow_marker = ? WHERE id = ?")
-                        .bind(marker.as_column())
-                        .bind(&message_id)
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(|err| err.to_string())?;
+                if recheck || stored != *marker {
+                    sqlx::query(
+                        "UPDATE messages SET remote_workflow_marker = ?, workflow_marker_recheck = 0
+                         WHERE id = ?",
+                    )
+                    .bind(marker.as_column())
+                    .bind(&message_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|err| err.to_string())?;
                     changes.marker_threads.insert(thread_id.clone());
                 }
             }
@@ -1025,7 +1030,7 @@ async fn reset_local_provider_folder_tx(
     // stable draft ID (the IMAP Message-ID) while losing only the invalid UID.
     sqlx::query(
         "UPDATE messages SET remote_id = NULL, remote_uid = NULL, remote_uidvalidity = NULL,
-                remote_workflow_marker = NULL
+                remote_workflow_marker = NULL, workflow_marker_recheck = 0
          WHERE account_id = ? AND folder_id = ? AND is_draft = 1
            AND (remote_id IS NOT NULL OR remote_uid IS NOT NULL)
            AND (draft_revision > 0 OR id IN (
@@ -2467,6 +2472,7 @@ mod tests {
                is_read INTEGER,
                is_starred INTEGER,
                remote_workflow_marker TEXT,
+               workflow_marker_recheck INTEGER NOT NULL DEFAULT 0,
                is_draft INTEGER DEFAULT 0,
                has_attachments INTEGER DEFAULT 0,
                subject TEXT,

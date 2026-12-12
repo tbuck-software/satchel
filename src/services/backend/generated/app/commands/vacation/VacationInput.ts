@@ -10,7 +10,7 @@ export type VacationInput = {
     starts_at: string | null;
     ends_at: string | null;
     /**
-     * If true: only reply to known contacts (Gmail-specific).
+     * Restrict replies to known contacts (external recipients on Outlook).
      */
     only_contacts: boolean;
 };

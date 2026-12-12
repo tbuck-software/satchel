@@ -38,9 +38,7 @@ beforeEach(() => {
   setActivePinia(createPinia());
   vi.clearAllMocks();
   backend.backendGetNotificationPreferences.mockResolvedValue({ ...PREFS });
-  // Echoes its input, as the real command does — it returns what it stored.
-  // A fixed reply made the switch snap back to the old value after saving.
-  backend.backendSetNotificationPreferences.mockImplementation(async (next) => ({ ...next }));
+  backend.backendSetNotificationPreferences.mockResolvedValue(undefined);
   backend.backendSetBackgroundSync.mockResolvedValue(undefined);
   backend.backendGetNotificationOverrides.mockResolvedValue([]);
   backend.backendSetNotificationOverride.mockResolvedValue(undefined);
@@ -322,4 +320,90 @@ describe('one-time code settings', () => {
       vi.useRealTimers();
     }
   });
+});
+
+it('keeps the trash retention setting when toggled before preferences arrive', async () => {
+  let finish!: (value: typeof PREFS) => void;
+  backend.backendGetNotificationPreferences.mockReturnValueOnce(
+    new Promise<typeof PREFS>((resolve) => { finish = resolve; }),
+  );
+  const wrapper = await mountSettings();
+  try {
+    if (wrapper.find('input[role="switch"]').exists() && toggle(wrapper).attributes('disabled') === undefined) {
+      await flip(wrapper);
+    }
+    expect(backend.backendSetNotificationPreferences).not.toHaveBeenCalled();
+    finish({ ...PREFS, enabled: true, trash_auto_delete_days: 0, undo_send_seconds: 30 });
+    await flushPromises();
+    await flip(wrapper);
+    expect(backend.backendSetNotificationPreferences.mock.calls).toEqual([[{ enabled: false }]]);
+  } finally {
+    wrapper.unmount();
+  }
+});
+
+it('keeps preferences unavailable after a load error until retry succeeds', async () => {
+  backend.backendGetNotificationPreferences.mockRejectedValueOnce(new Error('Read failed'));
+  const wrapper = mount(NotificationSettings);
+  await flushPromises();
+
+  expect(wrapper.get('[role="alert"]').text()).toContain('Read failed');
+  expect(wrapper.find('input[role="switch"]').exists()).toBe(false);
+  expect(backend.backendSetNotificationPreferences).not.toHaveBeenCalled();
+
+  await wrapper.get('button').trigger('click');
+  await flushPromises();
+
+  expect(wrapper.find('[role="alert"]').exists()).toBe(false);
+  expect(isOn(wrapper)).toBe(false);
+  wrapper.unmount();
+});
+
+it('keeps a newer switch edit visible and orders its write after the older one', async () => {
+  let finishSave!: () => void;
+  backend.backendSetNotificationPreferences.mockReturnValueOnce(new Promise<void>((resolve) => {
+    finishSave = resolve;
+  }));
+  permission.ensureNotificationPermission.mockResolvedValue(true);
+  const wrapper = await mountSettings();
+
+  await flip(wrapper);
+  await flip(wrapper);
+  expect(isOn(wrapper)).toBe(false);
+  expect(backend.backendSetNotificationPreferences.mock.calls).toEqual([[{ enabled: true }]]);
+
+  finishSave();
+  await flushPromises();
+
+  expect(isOn(wrapper)).toBe(false);
+  expect(backend.backendSetNotificationPreferences.mock.calls).toEqual([
+    [{ enabled: true }],
+    [{ enabled: false }],
+  ]);
+  expect(backend.backendSetBackgroundSync.mock.calls).toEqual([[true], [false]]);
+  wrapper.unmount();
+});
+
+it('flushes only the edited retention field when leaving its settings section', async () => {
+  let finishSave!: () => void;
+  backend.backendSetNotificationPreferences.mockReturnValueOnce(new Promise<void>((resolve) => {
+    finishSave = resolve;
+  }));
+  const data = mount(NotificationSettings, { props: { section: 'data' } });
+  await flushPromises();
+  const trashChoices = data.get('[aria-label="Empty trash automatically"]');
+  await trashChoices.findAll('button').find((button) => button.text() === 'Never')!.trigger('click');
+  data.unmount();
+
+  const sending = mount(NotificationSettings, { props: { section: 'sending' } });
+  await flushPromises();
+  expect(backend.backendSetNotificationPreferences.mock.calls).toEqual([[{ trash_auto_delete_days: 0 }]]);
+  expect(backend.backendGetNotificationPreferences).toHaveBeenCalledOnce();
+
+  finishSave();
+  await flushPromises();
+  expect(backend.backendGetNotificationPreferences).toHaveBeenCalledTimes(2);
+  expect(sending.find('[aria-label="Delay sending"]').exists()).toBe(true);
+  expect(backend.backendSetBackgroundSync).not.toHaveBeenCalled();
+  sending.unmount();
 });

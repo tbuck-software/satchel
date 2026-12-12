@@ -1,8 +1,7 @@
 <script setup lang="ts">
 /**
  * Settings → Rules → Sender cleanup: the recurring sweeps set from a mail or
- * the cleanup assistant. Listed and removable here; created where the sender
- * is, because a rule needs a sender and an account to mean anything.
+ * the cleanup assistant. Copied rules can be reviewed and saved again here.
  */
 import { computed, onMounted } from 'vue';
 import { useI18n } from 'vue-i18n';
@@ -10,6 +9,7 @@ import { useRouter } from 'vue-router';
 import AppButton from '@/components/ui/AppButton.vue';
 import CollectionLoadState from '@/components/ui/CollectionLoadState.vue';
 import { useConfirm } from '@/composables/useConfirm';
+import { useSenderSweep } from '@/composables/useSenderSweep';
 import { useToast } from '@/composables/useToast';
 import { useAccountsStore } from '@/stores/accounts';
 import { useSweepRulesStore } from '@/stores/sweepRules';
@@ -26,6 +26,7 @@ const accounts = useAccountsStore();
 const ui = useUiStore();
 const toast = useToast();
 const { ask } = useConfirm();
+const sweep = useSenderSweep();
 
 onMounted(() => void rules.load());
 
@@ -45,6 +46,12 @@ function lastRun(rule: BackendSweepRule): string {
 
 function accountEmail(id: string): string {
   return accounts.accounts.find((account) => account.id === id)?.email ?? '';
+}
+
+function review(rule: BackendSweepRule) {
+  if (sweep.open({ accountId: rule.account_id, email: rule.sender_email, focus: 'rule' })) {
+    ui.closeSettings();
+  }
 }
 
 async function remove(rule: BackendSweepRule) {
@@ -82,15 +89,26 @@ function openCleanup() {
         :error-label="$t('settings.sweep.loadFailed')"
         @retry="rules.load()"
       />
-      <div v-for="rule in rules.items" :key="rule.id" class="setting-row">
+      <div
+        v-for="rule in rules.items"
+        :key="rule.id"
+        class="setting-row"
+        :class="{ 'setting-row--stack-phone': rule.held_after_restore }"
+      >
         <div class="setting-info">
           <span class="setting-label">{{ rule.sender_email }}</span>
           <span class="setting-hint">
             {{ describe(rule) }}<template v-if="multipleAccounts"> · {{ accountEmail(rule.account_id) }}</template>
           </span>
+          <span v-if="rule.held_after_restore" class="setting-hint">{{ $t('settings.sweep.heldAfterRestore') }}</span>
           <span class="setting-hint">{{ lastRun(rule) }}</span>
         </div>
-        <AppButton variant="ghost" size="sm" @click="remove(rule)">{{ $t('settings.sweep.remove') }}</AppButton>
+        <div class="sweep-actions">
+          <AppButton v-if="rule.held_after_restore" variant="secondary" size="sm" @click="review(rule)">
+            {{ $t('settings.sweep.review') }}
+          </AppButton>
+          <AppButton variant="ghost" size="sm" @click="remove(rule)">{{ $t('settings.sweep.remove') }}</AppButton>
+        </div>
       </div>
       <div v-if="!rules.loading && rules.items.length === 0" class="setting-row setting-row--single">
         <span class="setting-hint">{{ $t('settings.sweep.empty') }}</span>
@@ -104,6 +122,12 @@ function openCleanup() {
 </template>
 
 <style scoped>
+.sweep-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+}
+
 .sweep-open {
   margin-top: var(--space-sm);
 }

@@ -3,6 +3,7 @@ use crate::events::bus::{AppEvent, ThreadChange};
 #[cfg(test)]
 use crate::workflow::states::WorkflowState;
 use crate::AppState;
+use satchel_core::mail_actions::ReadUndoReceipt;
 pub use satchel_core::workflow::transitions::{
     BatchTransitionDto, BatchTransitionEntry, BatchTransitionInput, FailedTransitionDto,
     TransitionDto, TransitionInput,
@@ -14,8 +15,21 @@ pub async fn transition_threads(
     pool: tauri::State<'_, SqlitePool>,
     state: tauri::State<'_, AppState>,
     input: BatchTransitionInput,
+    read_undo: Option<Vec<ReadUndoReceipt>>,
 ) -> CommandResult<BatchTransitionDto> {
-    Ok(transition_threads_inner(pool.inner(), state.inner(), input).await)
+    if let Some(read_undo) = read_undo {
+        let result = satchel_core::workflow::transitions::transition_threads_with_read_undo(
+            pool.inner(),
+            &state.queue,
+            input,
+            read_undo,
+        )
+        .await;
+        publish_transitions(state.inner(), &result);
+        Ok(result)
+    } else {
+        Ok(transition_threads_inner(pool.inner(), state.inner(), input).await)
+    }
 }
 
 pub async fn transition_threads_inner(
@@ -26,6 +40,11 @@ pub async fn transition_threads_inner(
     let result =
         satchel_core::workflow::transitions::transition_threads_inner(pool, &state.queue, input)
             .await;
+    publish_transitions(state, &result);
+    result
+}
+
+fn publish_transitions(state: &AppState, result: &BatchTransitionDto) {
     // Webhooks and plugins hear exactly what the transaction committed (the
     // snooze default included); an Undo may have moved the row on by dispatch.
     if !result.committed.is_empty() {
@@ -33,7 +52,6 @@ pub async fn transition_threads_inner(
             result.committed.iter().map(committed_change).collect(),
         ));
     }
-    result
 }
 
 pub async fn transition_thread_inner(
@@ -314,6 +332,59 @@ mod tests {
         .unwrap();
         // Read, then the Done keyword, then the move that carries it along.
         assert_eq!(kinds, vec!["flags", "workflow_marker", "workflow_move"]);
+    }
+
+    #[tokio::test]
+    async fn manual_done_undo_restores_only_changed_messages_before_the_reverse_move() {
+        let pool = seeded_pool().await;
+        let state = AppState::default();
+        sqlx::query("UPDATE messages SET is_read = 1 WHERE id != 'message-inbox'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let batch = |from, to| BatchTransitionInput {
+            threads: vec![BatchTransitionEntry {
+                thread_id: "thread".into(),
+                from,
+            }],
+            to,
+            snooze_until: None,
+        };
+        let done = transition_threads_inner(
+            &pool,
+            &state,
+            batch(WorkflowState::Inbox, WorkflowState::Done),
+        )
+        .await;
+        let receipt = done.read[0].undo.clone().expect("Done changed one message");
+        sqlx::query("INSERT INTO messages (id, account_id, folder_id, thread_id, from_address, to_addresses, date, remote_id, created_at, updated_at, is_read)
+                     SELECT 'new', account_id, folder_id, thread_id, from_address, to_addresses, date, '404', created_at, updated_at, 1 FROM messages WHERE id = 'message-inbox'")
+            .execute(&pool).await.unwrap();
+
+        let undone = satchel_core::workflow::transitions::transition_threads_with_read_undo(
+            &pool,
+            &state.queue,
+            batch(WorkflowState::Done, WorkflowState::Aside),
+            vec![receipt],
+        )
+        .await;
+        assert_eq!(undone.applied, ["thread"]);
+        assert_eq!(undone.read[0].unread_count, 1);
+        let unread: Vec<String> = sqlx::query_scalar("SELECT id FROM messages WHERE is_read = 0")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(unread, ["message-inbox"]);
+        let write_order: Vec<String> = sqlx::query_scalar(
+            "SELECT json_extract(payload, '$.kind') FROM sync_queue
+             WHERE json_extract(payload, '$.read') = 0
+                OR json_extract(payload, '$.target_folder_type') = 'aside'
+             ORDER BY rowid",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(write_order, ["flags", "workflow_move"]);
     }
 
     #[tokio::test]

@@ -143,6 +143,7 @@
         "delivered": "Delivered",
         "failed": "Failed: {reason}",
         "superseded": "Dropped: settings changed",
+        "heldAfterRestore": "Restored from backup. Automatic delivery stopped.",
         "pending": "Retrying after {count} attempt | Retrying after {count} attempts"
       },
       "error": {
@@ -318,6 +319,7 @@
         "delivered": "Zugestellt",
         "failed": "Fehlgeschlagen: {reason}",
         "superseded": "Verworfen: Einstellungen geändert",
+        "heldAfterRestore": "Aus Sicherung wiederhergestellt. Automatische Zustellung gestoppt.",
         "pending": "Neuer Versuch nach {count} Versuch | Neuer Versuch nach {count} Versuchen"
       },
       "error": {

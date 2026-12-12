@@ -107,5 +107,6 @@ async function run(action: () => Promise<unknown>) {
       </AppButton>
     </template>
   </AppBanner>
+  <AppBanner v-else-if="card.sync_state === 'restore_held'" tone="warning" variant="card" :title="t('contacts.sync.heldAfterRestore', { provider })" />
   <AppBanner v-else-if="card.sync_state === 'pending'" tone="info" variant="card" :title="t('contacts.sync.pending', { provider })" />
 </template>

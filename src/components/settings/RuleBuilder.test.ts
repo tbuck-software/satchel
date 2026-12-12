@@ -56,6 +56,28 @@ async function newRule(name: string) {
   return wrapper;
 }
 
+it('shows an empty rule list only once loading or retry succeeds', async () => {
+  let rejectLoad!: (error: Error) => void;
+  backend.backendListRules.mockReturnValueOnce(new Promise((_, reject) => {
+    rejectLoad = reject;
+  }));
+  const wrapper = mount(RuleBuilder);
+  expect(wrapper.get('[role="status"]').text()).toContain('Loading rules');
+  expect(wrapper.text()).not.toContain('No rules yet');
+
+  rejectLoad(new Error('Read failed'));
+  await flushPromises();
+  expect(wrapper.get('[role="alert"]').text()).toBe('Could not load rules: Read failed');
+  expect(wrapper.text()).not.toContain('No rules yet');
+
+  await wrapper.findAll('button').find((button) => button.text() === 'Try again')!.trigger('click');
+  await flushPromises();
+  expect(backend.backendListRules).toHaveBeenCalledTimes(2);
+  expect(wrapper.find('[role="alert"]').exists()).toBe(false);
+  expect(wrapper.text()).toContain('No rules yet');
+  wrapper.unmount();
+});
+
 const actionRow = (wrapper: Awaited<ReturnType<typeof newRule>>) => wrapper.findAll('fieldset')[1]!.get('.flow-row');
 
 it('offers each condition once, stops adding when full, and saves every visible value', async () => {

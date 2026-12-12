@@ -618,16 +618,23 @@ pub(crate) async fn execute_notification_action_inner(
                 }
             }
             "satchel.read" => {
-                set_threads_read_inner_with_queue_prefix(
-                    &pool,
-                    &state,
-                    UpdateThreadsReadInput {
-                        thread_ids: vec![thread_id.to_string()],
-                        is_read: true,
-                    },
-                    Some(&queue_prefix),
-                )
-                .await?
+                let existing = notification_queue_ids(&pool, &queue_prefix).await?;
+                if existing.is_empty() {
+                    set_threads_read_inner_with_queue_prefix(
+                        &pool,
+                        &state,
+                        UpdateThreadsReadInput {
+                            thread_ids: vec![thread_id.to_string()],
+                            is_read: true,
+                        },
+                        Some(&queue_prefix),
+                    )
+                    .await?
+                } else {
+                    // The local read and its flags already committed before
+                    // the action record was written.
+                    existing
+                }
             }
             "satchel.trash" => {
                 satchel_core::mail_actions::trash_threads_queued(
@@ -700,16 +707,16 @@ pub(crate) async fn drain_notification_action_mutations(
     state: &AppState,
     queued_ids: &[String],
 ) -> Result<DrainOutcome, String> {
-    // An IMAP flag write must not complete between a snapshot's read and its
+    // A flag or workflow marker write must not complete between a snapshot's read and its
     // reconcile; the locks are held until `drain_actions` has settled the rows.
-    let Some(flag_permits) =
-        crate::sync::queue_worker::acquire_flag_permits(pool, queued_ids).await?
+    let Some(permits) =
+        crate::sync::queue_worker::acquire_notification_mutation_permits(pool, queued_ids).await?
     else {
         return Ok(DrainOutcome::Pending {
             error: "the account is syncing; the queue will finish this".into(),
         });
     };
-    let owners = flag_permits
+    let owners = permits
         .iter()
         .filter_map(|permit| Some((permit.account_id().to_string(), permit.lease_owner_token()?)))
         .collect::<Vec<_>>();
@@ -724,6 +731,7 @@ pub(crate) async fn drain_notification_action_mutations(
                     Ok(
                         crate::sync::remote_mutations::RemoteMutationPayload::WorkflowMove { .. }
                             | crate::sync::remote_mutations::RemoteMutationPayload::BlockedMove { .. }
+                            | crate::sync::remote_mutations::RemoteMutationPayload::WorkflowMarker { .. }
                     )
                 ) {
                     execute_queued_remote_mutation(pool, None, state, action).await
@@ -731,9 +739,9 @@ pub(crate) async fn drain_notification_action_mutations(
                     execute_remote_mutation(pool, &action.account_id, action.payload.clone()).await
                 }
             };
-            // A flag write loses its lease the way the worker's does: dropped
+            // A write loses its lease the way the worker's does: dropped
             // and retried, not finished beside the other process.
-            match flag_permits
+            match permits
                 .iter()
                 .find(|permit| permit.account_id() == action.account_id)
             {
@@ -746,7 +754,7 @@ pub(crate) async fn drain_notification_action_mutations(
         .scope(owners, drain)
         .await;
     // This process may end right after; a dropped lease would linger.
-    for permit in flag_permits {
+    for permit in permits {
         permit.release().await;
     }
     outcome

@@ -8,4 +8,5 @@ export type VacationDto = {
     ends_at: string | null;
     only_contacts: number;
     updated_at: string;
+    remote_confirmed: boolean;
 };

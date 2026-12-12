@@ -834,28 +834,30 @@ async fn run_pending_fts_check(pool: &SqlitePool) -> Result<(), String> {
 }
 
 async fn trash_cleanup(pool: &SqlitePool) -> Result<u64, String> {
-    let days_setting: Option<String> = sqlx::query_scalar(
-        "SELECT value FROM app_settings WHERE key = 'maintenance.trash_auto_delete_days'",
-    )
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-    let days = days_setting
-        .and_then(|s| s.parse::<i64>().ok())
-        .unwrap_or(30)
-        .clamp(0, 3650);
-    let removed = if days == 0 {
-        0
-    } else {
-        let cutoff = (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339();
-        crate::db::threads::ThreadRepository::new(pool)
-            .purge_trash_before(&cutoff)
-            .await
-            .map_err(|err| err.to_string())?
-    };
+    use satchel_core::db::{app_settings, trash};
 
-    Ok(removed)
+    let days = match app_settings::get(pool, trash::RETENTION_KEY).await {
+        Ok(None) => trash::DEFAULT_RETENTION_DAYS,
+        Ok(Some(raw)) => match trash::parse_retention_days(&raw) {
+            Some(days) => days,
+            None => {
+                warn!(target: "satchel::maintenance", "trash cleanup skipped: invalid retention setting");
+                return Ok(0);
+            }
+        },
+        Err(err) => {
+            warn!(target: "satchel::maintenance", %err, "trash cleanup skipped: retention read failed");
+            return Ok(0);
+        }
+    };
+    if days == 0 {
+        return Ok(0);
+    }
+    let cutoff = (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339();
+    crate::db::threads::ThreadRepository::new(pool)
+        .purge_trash_before(&cutoff)
+        .await
+        .map_err(|err| err.to_string())
 }
 
 async fn purge_orphan_attachments(pool: &SqlitePool, app: &AppHandle) -> Result<(), String> {
@@ -1127,6 +1129,53 @@ mod body_window_tests {
             .await
             .unwrap();
         assert_eq!(recipients, 2);
+    }
+
+    #[tokio::test]
+    async fn trash_cleanup_keeps_mail_when_retention_is_disabled_invalid_or_unreadable() {
+        use satchel_core::db::{app_settings, trash};
+
+        let pool = pool_with_messages().await;
+        sqlx::query(
+            "INSERT INTO threads
+             (id, account_id, subject, last_message_date, message_count, unread_count,
+              workflow_state, workflow_changed_at, created_at, updated_at)
+             VALUES ('old-trash', 'acc', 'Old trash', '2000-01-01', 1, 0,
+                     'done', '2000-01-01', '2000-01-01', '2000-01-01')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE folders SET folder_type = 'trash' WHERE id = 'fld'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE messages SET thread_id = 'old-trash' WHERE id = 'old-local'")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        for value in ["0", "invalid", "-1", "3651"] {
+            app_settings::set(&pool, trash::RETENTION_KEY, value, "")
+                .await
+                .unwrap();
+            assert_eq!(super::trash_cleanup(&pool).await.unwrap(), 0, "{value}");
+        }
+        sqlx::query("ALTER TABLE app_settings RENAME TO unreadable_settings")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(super::trash_cleanup(&pool).await.unwrap(), 0);
+        assert!(body_of(&pool, "old-local").await.is_some());
+
+        sqlx::query("ALTER TABLE unreadable_settings RENAME TO app_settings")
+            .execute(&pool)
+            .await
+            .unwrap();
+        app_settings::delete(&pool, trash::RETENTION_KEY)
+            .await
+            .unwrap();
+        assert_eq!(super::trash_cleanup(&pool).await.unwrap(), 1);
     }
 
     #[tokio::test]

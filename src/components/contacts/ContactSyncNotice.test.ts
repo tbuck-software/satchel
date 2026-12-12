@@ -57,6 +57,13 @@ async function settled(name: string): Promise<{ store: ReturnType<typeof useCont
 const buttons = (wrapper: ReturnType<typeof mount>) => wrapper.findAll('button').map((button) => button.text());
 
 describe('ContactSyncNotice against the mock queue', () => {
+  it('explains why a copied edit is held and offers no automatic retry', async () => {
+    const { card } = await settled('Pat');
+    const wrapper = mount(ContactSyncNotice, { props: { card: { ...card, sync_state: 'restore_held' } } });
+    expect(wrapper.text()).toContain('restored from a backup');
+    expect(wrapper.find('button').exists()).toBe(false);
+  });
+
   it('says a save is pending, then goes quiet once the server has it', async () => {
     const store = useContactCardsStore();
     const saved = await store.save({ accountId: 'g1', fields: fields('Pat') });

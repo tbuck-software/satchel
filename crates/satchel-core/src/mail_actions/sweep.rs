@@ -1,6 +1,6 @@
 //! Runs recurring sender sweep rules through the same durable actions the
 //! commands use: Done through the workflow transition, trash and folder moves
-//! through `move_threads`. Each queues its provider mutation in the same
+//! through the bulk move. Each rechecks sender eligibility and queues its provider mutation in the same
 //! transaction that changes the local rows, so a sweep is remote-first like
 //! every other move, and nothing here has its own idea of how to file mail.
 //!
@@ -13,14 +13,13 @@ use sqlx::SqlitePool;
 use tokio::sync::Mutex;
 
 use crate::db::sender_sweep::{
-    SenderSweepError, SenderSweepRepository, SweepAction, SweepRuleRecord, SweepSelection,
-    SweepTarget,
+    SenderSweepError, SenderSweepRepository, SweepAction, SweepRuleRecord, SweepScope,
 };
-use crate::mail_actions::{move_threads, move_threads_reporting, MoveOutcome, MoveTarget};
+use crate::mail_actions::{move_sweep_threads, TrashReceipt};
 use crate::sync::queue::SyncQueue;
 use crate::workflow::states::WorkflowState;
 use crate::workflow::transitions::{
-    transition_threads_inner, BatchTransitionEntry, BatchTransitionInput,
+    transition_batch, BatchTransitionDto, BatchTransitionEntry, BatchTransitionInput,
 };
 
 /// Threads per transaction batch.
@@ -99,6 +98,9 @@ pub async fn run_sweep_rules(
         if left == 0 {
             break;
         }
+        if listed.held_after_restore == Some(true) {
+            continue;
+        }
         // Read again right before running it: deleting or editing a rule does
         // not wait for the gate, and a rule's moves have no Undo. A rule that
         // went from Trash to Archive must not trash anything on the way out.
@@ -126,9 +128,9 @@ pub async fn run_sweep_rules(
 
 /// Run one rule at `now`, filing at most `budget` threads, and record when it
 /// ran and how much it filed. A move rule whose folder is gone does nothing,
-/// and neither does a rule of an account that is switched off. The rule is
-/// checked again before every batch, and the run stops once it was deleted
-/// or changed meanwhile.
+/// and neither does a held rule or a rule of an account that is switched off.
+/// The rule is checked again before every batch, and the run stops once it
+/// was deleted or changed meanwhile.
 pub async fn run_sweep_rule(
     pool: &SqlitePool,
     queue: &SyncQueue,
@@ -136,12 +138,15 @@ pub async fn run_sweep_rule(
     now: chrono::DateTime<chrono::Utc>,
     budget: usize,
 ) -> Result<SweepRunOutcome, String> {
-    let action = SweepAction::from_db_value(&rule.action)
-        .ok_or_else(|| format!("unknown sweep action {}", rule.action))?;
     let mut outcome = SweepRunOutcome {
         rule_id: rule.id.clone(),
         ..SweepRunOutcome::default()
     };
+    if rule.held_after_restore == Some(true) {
+        return Ok(outcome);
+    }
+    let action = SweepAction::from_db_value(&rule.action)
+        .ok_or_else(|| format!("unknown sweep action {}", rule.action))?;
     let folder = rule.target_folder_id.as_deref();
     if action == SweepAction::Move && folder.is_none() {
         return Ok(outcome);
@@ -159,9 +164,9 @@ pub async fn run_sweep_rule(
     {
         return Ok(outcome);
     }
-    let selection = SweepSelection::for_rule(rule.older_than_days, rule.keep_latest, now);
+    let scope = SweepScope::for_rule(rule, now).map_err(|error| error.to_string())?;
     let targets = repository
-        .targets(&rule.account_id, &rule.sender_email, &selection)
+        .targets(&rule.account_id, &rule.sender_email, &scope.selection)
         .await
         .map_err(|error| error.to_string())?;
     let take = targets.len().min(budget);
@@ -172,16 +177,17 @@ pub async fn run_sweep_rule(
             outcome.deferred += chunk.len();
             continue;
         }
-        let (swept, failed) = match (action, folder) {
-            (SweepAction::Archive, _) => archive(pool, queue, chunk).await,
-            (SweepAction::Trash, _) => move_chunk(pool, queue, chunk, MoveTarget::Trash).await,
-            (SweepAction::Move, Some(folder)) => {
-                move_chunk(pool, queue, chunk, MoveTarget::Folder(folder)).await
-            }
-            (SweepAction::Move, None) => unreachable!("checked above"),
+        let ids: Vec<_> = chunk
+            .iter()
+            .map(|target| target.thread_id.clone())
+            .collect();
+        let swept = match action {
+            SweepAction::Archive => archive_sweep_batch(pool, queue, &ids, &scope).await.applied,
+            SweepAction::Trash => move_chunk(pool, queue, &ids, &scope, None).await,
+            SweepAction::Move => move_chunk(pool, queue, &ids, &scope, folder).await,
         };
+        outcome.failed += ids.len() - swept.len();
         outcome.swept.extend(swept);
-        outcome.failed += failed;
     }
     repository
         .record_run(&rule.id, &now.to_rfc3339(), outcome.swept.len() as i64)
@@ -193,75 +199,87 @@ pub async fn run_sweep_rule(
 /// Whether the stored rule is gone or no longer the one this run started with.
 async fn rule_changed(repository: &SenderSweepRepository<'_>, rule: &SweepRuleRecord) -> bool {
     match repository.get_rule(&rule.id).await {
-        Ok(fresh) => fresh.updated_at != rule.updated_at,
+        Ok(fresh) => fresh.held_after_restore == Some(true) || fresh.updated_at != rule.updated_at,
         Err(_) => true,
     }
 }
 
-async fn archive(
+pub async fn archive_sweep_batch(
     pool: &SqlitePool,
     queue: &SyncQueue,
-    chunk: &[SweepTarget],
-) -> (Vec<String>, usize) {
-    let result = transition_threads_inner(
+    ids: &[String],
+    scope: &SweepScope<'_>,
+) -> BatchTransitionDto {
+    transition_batch(
         pool,
         queue,
         BatchTransitionInput {
-            threads: chunk
+            threads: ids
                 .iter()
-                .map(|target| BatchTransitionEntry {
-                    thread_id: target.thread_id.clone(),
-                    from: target.workflow_state,
+                .map(|id| BatchTransitionEntry {
+                    thread_id: id.clone(),
+                    from: WorkflowState::Inbox,
                 })
                 .collect(),
             to: WorkflowState::Done,
             snooze_until: None,
         },
+        Vec::new(),
+        Some(scope),
     )
-    .await;
-    (result.applied, result.failed.len())
+    .await
+}
+
+pub async fn trash_sweep_batch(
+    pool: &SqlitePool,
+    queue: &SyncQueue,
+    ids: &[String],
+    scope: &SweepScope<'_>,
+) -> Result<TrashReceipt, String> {
+    move_sweep_threads(pool, queue, ids, scope, None, true)
+        .await
+        .map(|(_, receipt)| receipt)
 }
 
 /// One move for the chunk; a chunk the move refuses (one thread with a move
 /// still pending fails all of it) is retried thread by thread, so one busy
-/// thread does not hold back the other 199. So are the threads a move that
-/// stopped part way left behind.
+/// thread does not hold back the other 199.
 async fn move_chunk(
     pool: &SqlitePool,
     queue: &SyncQueue,
-    chunk: &[SweepTarget],
-    target: MoveTarget<'_>,
-) -> (Vec<String>, usize) {
-    let ids: Vec<String> = chunk.iter().map(|t| t.thread_id.clone()).collect();
-    let (mut swept, rest) = match move_threads_reporting(pool, queue, &ids, target).await {
-        Ok(MoveOutcome {
-            stopped_early: None,
-            ..
-        }) => return (ids, 0),
-        Ok(MoveOutcome {
-            stopped_early: Some(stopped),
-            ..
-        }) => (stopped.applied, stopped.remaining),
-        Err(_) => (Vec::new(), ids),
-    };
-    let mut failed = 0;
-    for id in rest {
-        match move_threads(pool, queue, std::slice::from_ref(&id), target).await {
-            Ok(_) => swept.push(id),
+    ids: &[String],
+    scope: &SweepScope<'_>,
+    folder_id: Option<&str>,
+) -> Vec<String> {
+    if let Ok((moved, _)) = move_sweep_threads(pool, queue, ids, scope, folder_id, false).await {
+        return moved;
+    }
+    let mut swept = Vec::new();
+    for id in ids {
+        match move_sweep_threads(
+            pool,
+            queue,
+            std::slice::from_ref(id),
+            scope,
+            folder_id,
+            false,
+        )
+        .await
+        {
+            Ok((moved, _)) => swept.extend(moved),
             Err(error) => {
                 tracing::info!(target: "satchel::sweep", thread = %id, %error, "sweep left a thread for the next run");
-                failed += 1;
             }
         }
     }
-    (swept, failed)
+    swept
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::db::sender_sweep::tests::{insert_account, insert_thread, pool};
-    use crate::db::sender_sweep::SweepRuleUpsert;
+    use crate::db::sender_sweep::{SweepRuleUpsert, SweepSelection};
 
     async fn state_of(pool: &SqlitePool, id: &str) -> String {
         sqlx::query_scalar("SELECT workflow_state FROM threads WHERE id = ?")
@@ -309,12 +327,14 @@ mod tests {
             .unwrap()
     }
 
-    /// A chunk a later batch stops: what moved counts as swept, the rest is
-    /// retried one by one, and only the thread that fails again is left.
     #[tokio::test]
-    async fn a_chunk_a_later_batch_stops_retries_only_the_rest() {
+    async fn retries_recheck_eligibility_and_do_not_purge() {
         let pool = pool().await;
         insert_account(&pool, "a").await;
+        sqlx::query("UPDATE accounts SET provider = 'pop3' WHERE id = 'a'")
+            .execute(&pool)
+            .await
+            .unwrap();
         for id in ["s1", "s2", "s3", "s4"] {
             insert_thread(
                 &pool,
@@ -328,33 +348,141 @@ mod tests {
             )
             .await;
         }
-        sqlx::query(
-            "CREATE TRIGGER stop_bulk_move BEFORE UPDATE ON messages WHEN new.thread_id = 's3'
-             BEGIN SELECT RAISE(ABORT, 'database is locked'); END",
+        sqlx::raw_sql(
+            "CREATE TRIGGER stop_bulk_move BEFORE UPDATE OF folder_id ON messages WHEN new.thread_id = 's3'
+             BEGIN SELECT RAISE(ABORT, 'database is locked'); END;
+             CREATE TRIGGER trash_before_retry AFTER UPDATE OF folder_id ON messages WHEN new.thread_id = 's1'
+             BEGIN UPDATE messages SET folder_id = 'a-trash' WHERE thread_id = 's2'; END;",
         )
         .execute(&pool)
         .await
         .unwrap();
-        let chunk: Vec<SweepTarget> = ["s1", "s2", "s3", "s4"]
-            .into_iter()
-            .map(|id| SweepTarget {
-                thread_id: id.into(),
-                workflow_state: WorkflowState::Inbox,
-                last_message_date: String::new(),
-                unread_count: 0,
-            })
-            .collect();
+        let chunk = ["s1", "s2", "s3", "s4"].map(String::from);
+        let scope = SweepScope::new("a", "news@shop.example", SweepSelection::default()).unwrap();
+        let queue = SyncQueue::new();
+        let swept = move_chunk(&pool, &queue, &chunk, &scope, None).await;
 
-        // Batches of one, so the chunk crosses batches the way a chunk of 200
-        // would in batches of 50.
-        crate::mail_actions::set_move_batch_threads_for_tests(Some(1));
-        let (swept, failed) = move_chunk(&pool, &SyncQueue::new(), &chunk, MoveTarget::Trash).await;
-        crate::mail_actions::set_move_batch_threads_for_tests(None);
-
-        assert_eq!(swept, ["s1", "s2", "s4"]);
-        assert_eq!(failed, 1);
+        assert_eq!(swept, ["s1", "s4"]);
+        assert_eq!(effective_folder(&pool, "s2").await, "a-trash");
         assert_eq!(effective_folder(&pool, "s3").await, "a-inbox");
         assert_eq!(effective_folder(&pool, "s4").await, "a-trash");
+        let receipt = super::super::trash_threads(&pool, &queue, &["s2".into()])
+            .await
+            .unwrap();
+        assert_eq!(receipt.permanently_deleted, ["s2"]);
+    }
+
+    #[tokio::test]
+    async fn manual_batches_recheck_the_preview_and_only_issue_undo_for_changes() {
+        let pool = pool().await;
+        let queue = SyncQueue::new();
+        let sender = "news@shop.example";
+        insert_account(&pool, "a").await;
+        insert_account(&pool, "b").await;
+        for id in ["archive", "trash", "pinned", "drafted", "replied", "moved"] {
+            insert_thread(&pool, "a", id, sender, 30, "inbox", "inbox", false).await;
+        }
+        insert_thread(
+            &pool,
+            "b",
+            "other-account",
+            sender,
+            30,
+            "inbox",
+            "inbox",
+            false,
+        )
+        .await;
+        insert_thread(
+            &pool,
+            "a",
+            "other-sender",
+            "other@example.com",
+            30,
+            "inbox",
+            "inbox",
+            false,
+        )
+        .await;
+        let selection = SweepSelection::default();
+        let targets = SenderSweepRepository::new(&pool)
+            .targets("a", sender, &selection)
+            .await
+            .unwrap();
+        assert_eq!(targets.len(), 6);
+
+        sqlx::raw_sql(
+            "UPDATE messages SET is_starred = 1 WHERE thread_id = 'pinned';
+             UPDATE messages SET folder_id = 'a-trash' WHERE thread_id = 'moved';",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let add_message = crate::db::sender_sweep::tests::add_message;
+        add_message(&pool, "a", "drafted", "draft", sender, 0, true).await;
+        add_message(&pool, "a", "replied", "reply", "a@example.com", 0, false).await;
+        let scope = SweepScope::new("a", sender, selection).unwrap();
+        let protected = [
+            "pinned",
+            "drafted",
+            "replied",
+            "moved",
+            "other-account",
+            "other-sender",
+        ];
+        let mut ids: Vec<_> = protected.into_iter().map(String::from).collect();
+        ids.push("archive".into());
+        let archived = archive_sweep_batch(&pool, &queue, &ids, &scope).await;
+        assert_eq!(archived.applied, ["archive"]);
+        assert_eq!(archived.read.len(), 1);
+        assert_eq!(archived.read[0].thread_id, "archive");
+        assert!(archived.read[0].undo.is_some());
+
+        ids.push("trash".into());
+        let trashed = trash_sweep_batch(&pool, &queue, &ids, &scope)
+            .await
+            .unwrap();
+        assert_eq!(trashed.undo_thread_ids, ["trash"]);
+        assert!(trashed.permanently_deleted.is_empty());
+        assert!(trashed.queued_deletions.is_empty());
+        assert_eq!(effective_folder(&pool, "moved").await, "a-trash");
+        assert_eq!(effective_folder(&pool, "trash").await, "a-trash");
+        super::super::undo::undo_trash(&pool, &queue, &trashed.undo_token.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(effective_folder(&pool, "trash").await, "a-inbox");
+        for id in protected {
+            assert_eq!(state_of(&pool, id).await, "inbox");
+        }
+    }
+
+    #[tokio::test]
+    async fn archive_keep_latest_rechecks_the_newest_thread_between_writes() {
+        let pool = pool().await;
+        insert_account(&pool, "a").await;
+        let sender = "news@shop.example";
+        for id in ["a-old", "b-next", "c-latest"] {
+            insert_thread(&pool, "a", id, sender, 30, "inbox", "inbox", true).await;
+        }
+        sqlx::raw_sql(
+            "UPDATE threads SET last_message_date = '2020-01-01';
+             CREATE TRIGGER pin_latest_after_first_archive AFTER UPDATE OF workflow_state ON threads
+             WHEN NEW.id = 'b-next' AND NEW.workflow_state = 'done'
+             BEGIN
+                 UPDATE messages SET is_starred = 1 WHERE thread_id = 'c-latest';
+             END;",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let rule = rule(&pool, "a", SweepAction::Archive, Some(10), true, None).await;
+        let outcome = run_sweep_rule(&pool, &SyncQueue::new(), &rule, chrono::Utc::now(), 10)
+            .await
+            .unwrap();
+        assert_eq!(outcome.swept, ["b-next"]);
+        assert_eq!(outcome.failed, 1);
+        assert_eq!(state_of(&pool, "a-old").await, "inbox");
+        assert_eq!(state_of(&pool, "c-latest").await, "inbox");
     }
 
     #[tokio::test]

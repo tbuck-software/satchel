@@ -319,17 +319,22 @@ export function useComposerDraftPersistence(options: ComposerDraftPersistenceOpt
     stopAutosave();
   }
 
+  /** Replaces the editor's identity once all writes to the previous draft have settled. */
+  function replaceDraftIdentity(id: string | null, baseRevision: number | null) {
+    changes.settle();
+    draftId.value = id;
+    serverRevision.value = baseRevision;
+    saveError.value = null;
+    dirty.value = true;
+    revision += 1;
+  }
+
   /**
    * Leaves the conflicting draft alone and saves this editor's content as a
    * draft of its own.
    */
   async function saveAsNewDraft(): Promise<string | null> {
-    changes.settle();
-    draftId.value = null;
-    serverRevision.value = null;
-    saveError.value = null;
-    dirty.value = true;
-    revision += 1;
+    replaceDraftIdentity(null, null);
     return persist();
   }
 
@@ -382,6 +387,8 @@ export function useComposerDraftPersistence(options: ComposerDraftPersistenceOpt
     saveError,
     recordDraftConflict,
     saveAsNewDraft,
+    replaceDraftIdentity,
+    activeSave: runner.settle,
     persist,
     persistLatest,
     startAutosave,

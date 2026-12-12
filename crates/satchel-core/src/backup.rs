@@ -808,24 +808,29 @@ async fn stage(
     published
 }
 
-/// Updates only the copied queue, schedules, and active intents. Also used
-/// before opening a legacy installed restore, where the schema may be older.
-async fn suppress_copied_work(
-    pool: &SqlitePool,
-    activation_cutoff: Option<&str>,
-) -> Result<(), sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    let (submission_marker, draft_schedules, mail_merge, ingest, notifications, has_cutoff):
-        (bool, bool, bool, bool, bool, bool) = sqlx::query_as(
+/// Also used before opening an interrupted restore, whose snapshot may
+/// predate the current schema.
+async fn hold_copied_work(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<(), sqlx::Error> {
+    let (submission_marker, draft_schedules, pending_folder, confirmed_task_delete):
+        (bool, bool, bool, bool) = sqlx::query_as(
         "SELECT
             EXISTS (SELECT 1 FROM pragma_table_info('sync_queue') WHERE name = 'submission_started_at'),
             EXISTS (SELECT 1 FROM pragma_table_info('messages') WHERE name = 'scheduled_for'),
-            EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'mail_merge_jobs'),
-            EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'ingest_effects'),
-            EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'notification_outbox'),
-            EXISTS (SELECT 1 FROM pragma_table_info('accounts') WHERE name = 'incoming_effects_cutoff')",
+            EXISTS (SELECT 1 FROM pragma_table_info('messages') WHERE name = 'pending_folder_id'),
+            EXISTS (SELECT 1 FROM pragma_table_info('tasks') WHERE name = 'delete_confirmed_at')",
     )
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
+    .await?;
+    let tables: std::collections::HashSet<String> =
+        sqlx::query_scalar("SELECT name FROM sqlite_schema WHERE type = 'table'")
+            .fetch_all(&mut **tx)
+            .await?
+            .into_iter()
+            .collect();
+    let has_account_cursors: bool = sqlx::query_scalar(
+        "SELECT COUNT(*) = 2 FROM pragma_table_info('accounts') WHERE name IN ('provider', 'sync_state')",
+    )
+    .fetch_one(&mut **tx)
     .await?;
     let hold_sends = include_str!("backup/hold_sends.sql");
     let legacy_hold_sends;
@@ -836,6 +841,14 @@ async fn suppress_copied_work(
             hold_sends.replace("submission_started_at IS NOT NULL", "status = 'sending'");
         &legacy_hold_sends
     };
+    let hold_tasks = include_str!("backup/hold_task_writes.sql");
+    let legacy_hold_tasks;
+    let hold_tasks = if confirmed_task_delete {
+        hold_tasks
+    } else {
+        legacy_hold_tasks = hold_tasks.replace("delete_confirmed_at IS NULL", "1");
+        &legacy_hold_tasks
+    };
     for (present, statement) in [
         (
             true,
@@ -845,25 +858,87 @@ async fn suppress_copied_work(
         (true, hold_sends),
         (true, include_str!("backup/hold_sent_copies.sql")),
         (
+            true,
+            include_str!("db/migrations/0310_restore_work_quarantine.sql"),
+        ),
+        (
+            has_account_cursors,
+            include_str!("backup/reset_outlook_delete_cursors.sql"),
+        ),
+        (true, include_str!("backup/archive_sync_actions.sql")),
+        (
             draft_schedules,
             include_str!("backup/clear_draft_schedules.sql"),
         ),
-        (mail_merge, include_str!("backup/pause_mail_merge.sql")),
-        (ingest, include_str!("backup/skip_ingest_rules.sql")),
         (
-            notifications,
+            pending_folder,
+            include_str!("backup/release_mail_projections.sql"),
+        ),
+        (
+            tables.contains("sender_sweep_rules"),
+            include_str!("backup/hold_sender_sweep_rules.sql"),
+        ),
+        (
+            tables.contains("mail_action_receipts"),
+            include_str!("backup/hold_mail_action_receipts.sql"),
+        ),
+        (
+            tables.contains("mail_merge_jobs"),
+            include_str!("backup/pause_mail_merge.sql"),
+        ),
+        (
+            tables.contains("ingest_effects"),
+            include_str!("backup/skip_ingest_rules.sql"),
+        ),
+        (
+            tables.contains("notification_outbox"),
             include_str!("backup/clear_notification_intents.sql"),
         ),
+        (
+            tables.contains("webhook_deliveries"),
+            include_str!("backup/hold_webhook_deliveries.sql"),
+        ),
+        (
+            tables.contains("calendar_series_splits"),
+            include_str!("backup/hold_calendar_splits.sql"),
+        ),
+        (
+            tables.contains("contact_cards"),
+            include_str!("backup/hold_contact_writes.sql"),
+        ),
+        (
+            tables.contains("managesieve_accounts"),
+            include_str!("backup/hold_managesieve_pushes.sql"),
+        ),
+        (
+            tables.contains("provider_rule_accounts"),
+            include_str!("backup/hold_api_rule_pushes.sql"),
+        ),
+        (tables.contains("tasks"), hold_tasks),
     ] {
         if present {
             tx.execute(sqlx::raw_sql(statement)).await?;
         }
     }
+    Ok(())
+}
+
+async fn suppress_copied_work(
+    pool: &SqlitePool,
+    activation_cutoff: Option<&str>,
+) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    hold_copied_work(&mut tx).await?;
     if let Some(cutoff) = activation_cutoff {
         sqlx::query(include_str!("backup/record_incoming_cutoff.sql"))
             .bind(cutoff)
             .execute(&mut *tx)
             .await?;
+        let has_cutoff: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('accounts') WHERE name = 'incoming_effects_cutoff')",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
         if has_cutoff {
             tx.execute(sqlx::raw_sql(APPLY_INCOMING_CUTOFF)).await?;
         }
@@ -889,6 +964,9 @@ pub(crate) async fn finish_imported_cutoff(pool: &SqlitePool) -> Result<(), sqlx
                 .rows_affected()
                 > 0;
         if first_open {
+            // Older versions of the import script only held outgoing mail.
+            // Finish holding the copied work before starting any workers.
+            hold_copied_work(&mut tx).await?;
             sqlx::query(include_str!("backup/record_incoming_cutoff.sql"))
                 .bind(activation_time())
                 .execute(&mut *tx)
@@ -1255,8 +1333,12 @@ mod tests {
         sqlx::raw_sql(
             "CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT);
              INSERT INTO app_settings VALUES ('daily_import.awaiting_first_open', '1', '');
-             CREATE TABLE accounts (id TEXT, incoming_effects_cutoff TEXT, last_sync_at TEXT, created_at TEXT);
-             INSERT INTO accounts VALUES ('account', '2001-01-01', '2000-01-01', '1999-01-01');"
+             CREATE TABLE accounts (id TEXT PRIMARY KEY, incoming_effects_cutoff TEXT, last_sync_at TEXT, created_at TEXT);
+             INSERT INTO accounts VALUES ('account', '2001-01-01', '2000-01-01', '1999-01-01');
+             CREATE TABLE sync_queue (id TEXT PRIMARY KEY, account_id, action_type, payload, status,
+                retry_count, last_error, created_at, updated_at);
+             INSERT INTO sync_queue VALUES ('old', 'account', 'remote_mutation',
+                '{\"kind\":\"delete_folder\"}', 'pending', 0, NULL, '', '');"
         ).execute(&pool).await.unwrap();
         let before = activation_time();
         finish_imported_cutoff(&pool).await.unwrap();
@@ -1265,16 +1347,34 @@ mod tests {
             .await
             .unwrap();
         assert!(cutoff >= before && cutoff <= activation_time());
-        sqlx::query("UPDATE accounts SET incoming_effects_cutoff = '2002-01-01'")
-            .execute(&pool)
-            .await
-            .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT queue_id FROM restored_sync_actions")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            "old"
+        );
+        sqlx::raw_sql(
+            "UPDATE accounts SET incoming_effects_cutoff = '2002-01-01';
+             INSERT INTO sync_queue VALUES ('new', 'account', 'remote_mutation',
+                '{\"kind\":\"delete_folder\"}', 'pending', 0, NULL, '', '');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         finish_imported_cutoff(&pool).await.unwrap();
         let next: String = sqlx::query_scalar("SELECT incoming_effects_cutoff FROM accounts")
             .fetch_one(&pool)
             .await
             .unwrap();
         assert_eq!(next, "2002-01-01");
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT id FROM sync_queue")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            "new"
+        );
     }
 
     /// Backup manifests record this hash next to the key they carry.
@@ -2524,6 +2624,185 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn restore_quarantines_provider_writes_and_stale_claims() {
+        use crate::db::{
+            calendar_splits::SeriesSplitRepository, tasks::TaskRepository,
+            webhooks::WebhookRepository,
+        };
+        use crate::server_rules::{remote::store, service};
+        use crate::sync::queue::{QueuedAction, SyncQueue};
+
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("backup.db");
+        let profile = directory.path().join("restored");
+        let key = [7; 32];
+        backup_file(&source, &key).await;
+        let pool = SqlitePoolOptions::new()
+            .connect_with(SqliteConnectOptions::new().filename(&source))
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            r#"INSERT INTO sync_queue
+                (id, account_id, action_type, payload, status, last_error, created_at, updated_at)
+               VALUES ('folder', 'row-1', 'remote_mutation', '{"kind":"delete_folder","path":"Projects"}',
+                       'failed', 'network offline', '', ''),
+                      ('draft', 'row-1', 'sync_draft', '{"subject":"Unsaved mail"}', 'sending', NULL, '', ''),
+                      ('rules', 'row-1', 'server_rules_sync', '{"generation":1}', 'pending', NULL, '', '');
+               INSERT INTO local_webhooks (id, url, created_at, updated_at)
+               VALUES ('hook', 'https://receiver.example.test', '', '');
+               INSERT INTO webhook_deliveries
+                   (id, webhook_id, event_name, idempotency_key, payload_json,
+                    status, next_attempt_at, created_at, updated_at)
+               VALUES ('pending', 'hook', 'mail:new', 'first', '{"old":1}', 'pending', '2000-01-01', '', ''),
+                      ('in-flight', 'hook', 'mail:new', 'second', '{"old":2}', 'sending', '2000-01-01', '', '');
+               INSERT INTO calendar_series_splits
+                   (id, account_id, provider, calendar_ref, series_uid, master_ref,
+                    title, state, plan_json, created_at, updated_at)
+               VALUES ('split', 'row-1', 'caldav', 'cal', 'uid', 'master',
+                       'Series', 'planned', '{"old":3}', '', '');
+               INSERT INTO task_lists (id, account_id, provider, remote_id, created_at, updated_at)
+               VALUES ('remote', 'row-1', 'caldav', 'list', '', '');
+               INSERT INTO tasks
+                   (id, list_id, uid, title, remote_id, remote_version, pending_op, created_at, updated_at)
+               VALUES ('task', 'remote', 'task', 'Edited title', 'task.ics', 'v1', 'update', '', '');
+               INSERT INTO provider_rule_accounts (account_id, enabled, updated_at) VALUES ('row-1', 1, '');
+               INSERT INTO managesieve_accounts (account_id, enabled, updated_at) VALUES ('row-1', 1, '');"#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+
+        stage_restore(&profile, &source, &[key], Some(&key))
+            .await
+            .unwrap();
+        assert!(apply_pending_restore(&profile, Some(&key)).await.unwrap());
+        let restored = SqlitePoolOptions::new()
+            .connect_with(SqliteConnectOptions::new().filename(profile.join(DATABASE)))
+            .await
+            .unwrap();
+        let queue = SyncQueue::new();
+        assert_eq!(queue.reset_sending(&restored).await.unwrap(), 0);
+        assert_eq!(queue.requeue_failed_transient(&restored).await.unwrap(), 0);
+        assert_eq!(
+            queue
+                .requeue_failed_remote_mutations(&restored)
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(!queue
+            .requeue_failed_sync_action(&restored, "folder")
+            .await
+            .unwrap());
+        assert!(matches!(
+            service::refresh_account(&restored, "row-1", |_| true).await,
+            Err(service::ServiceError::RestoreHeld)
+        ));
+        store::request_sync(&restored, &queue, "row-1", None)
+            .await
+            .unwrap();
+        assert!(queue.claim_next(&restored).await.unwrap().is_none());
+        let archived: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+            "SELECT queue_id, status, payload, last_error
+             FROM restored_sync_actions WHERE action_type <> 'task_update' ORDER BY queue_id",
+        )
+        .fetch_all(&restored)
+        .await
+        .unwrap();
+        assert_eq!(
+            archived,
+            [
+                (
+                    "draft".into(),
+                    "sending".into(),
+                    r#"{"subject":"Unsaved mail"}"#.into(),
+                    None
+                ),
+                (
+                    "folder".into(),
+                    "failed".into(),
+                    r#"{"kind":"delete_folder","path":"Projects"}"#.into(),
+                    Some("network offline".into())
+                ),
+                (
+                    "rules".into(),
+                    "pending".into(),
+                    r#"{"generation":1}"#.into(),
+                    None
+                ),
+            ]
+        );
+
+        let webhooks = WebhookRepository::new(&restored);
+        assert!(webhooks.load_due().await.unwrap().is_empty());
+        assert!(webhooks.claim("in-flight").await.unwrap().is_none());
+        assert!(webhooks.claim("pending").await.unwrap().is_none());
+        let splits = SeriesSplitRepository::new(&restored);
+        assert!(splits.due(chrono::Utc::now()).await.unwrap().is_empty());
+        let split = splits.get("split").await.unwrap().unwrap();
+        assert_eq!(split.halted.as_deref(), Some("attention"));
+        assert_eq!(split.plan_json, r#"{"old":3}"#);
+        assert!(TaskRepository::new(&restored)
+            .pending_due("remote", true)
+            .await
+            .unwrap()
+            .is_empty());
+        let saved: String =
+            sqlx::query_scalar("SELECT title FROM tasks WHERE list_id = 'tasks-local-default'")
+                .fetch_one(&restored)
+                .await
+                .unwrap();
+        assert_eq!(saved, "Edited title");
+        assert_eq!(
+            sqlx::query_scalar::<_, String>(
+                "SELECT payload FROM restored_sync_actions WHERE action_type = 'task_update'",
+            )
+            .fetch_one(&restored)
+            .await
+            .unwrap(),
+            r#"{"list_id":"remote","uid":"task","remote_id":"task.ics","remote_version":"v1","retry_at":null}"#
+        );
+
+        let mut fresh = QueuedAction::new(
+            "row-1".into(),
+            "remote_mutation",
+            serde_json::json!({"kind": "delete_folder", "path": "Another folder"}),
+        );
+        fresh.id = "folder".into();
+        queue.enqueue(&restored, fresh).await.unwrap();
+        assert_eq!(
+            queue.claim_next(&restored).await.unwrap().unwrap().id,
+            "folder"
+        );
+        // A genuine restart can still reclaim a write created after import.
+        sqlx::query(
+            "UPDATE sync_queue SET sending_session = 'previous-session' WHERE id = 'folder'",
+        )
+        .execute(&restored)
+        .await
+        .unwrap();
+        assert_eq!(queue.reset_sending(&restored).await.unwrap(), 1);
+        assert_eq!(
+            queue.claim_next(&restored).await.unwrap().unwrap().id,
+            "folder"
+        );
+
+        store::request_reviewed_sync(&restored, &queue, "row-1", None)
+            .await
+            .unwrap();
+        assert_eq!(
+            queue
+                .claim_next(&restored)
+                .await
+                .unwrap()
+                .unwrap()
+                .action_type,
+            "server_rules_sync"
+        );
+    }
+
+    #[tokio::test]
     async fn a_restore_staged_before_send_holding_cannot_replace_the_live_database() {
         let directory = tempfile::tempdir().unwrap();
         let profile = directory.path();
@@ -2918,28 +3197,39 @@ mod tests {
             rows,
             [
                 (
-                    "bad".into(),
-                    "failed".into(),
-                    Some("old error".into()),
-                    "malformed append_sent payload".into()
-                ),
-                (
                     "copy".into(),
                     "failed".into(),
                     Some("backend.errors.sentCopyHeldAfterRestore".into()),
                     r#"{"kind":"append_sent","raw_base64":"bWFpbA=="}"#.into()
                 ),
                 (
-                    "flags".into(),
-                    "pending".into(),
-                    None,
-                    r#"{"kind":"flags","refs":[{"remote_id":"1","source_folder":"INBOX","kind":"append_sent"}],"read":true}"#.into()
-                ),
-                (
                     "send".into(),
                     "delivery_unknown".into(),
                     Some("backend.errors.messageDeliveryStatusUnknown".into()),
                     r#"{"input":{"subject":"Original draft"}}"#.into()
+                ),
+            ]
+        );
+        let archived: Vec<(String, String, Option<String>, String)> = sqlx::query_as(
+            "SELECT queue_id, status, last_error, payload FROM restored_sync_actions ORDER BY queue_id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            archived,
+            [
+                (
+                    "bad".into(),
+                    "failed".into(),
+                    Some("old error".into()),
+                    "malformed append_sent payload".into()
+                ),
+                (
+                    "flags".into(),
+                    "pending".into(),
+                    None,
+                    r#"{"kind":"flags","refs":[{"remote_id":"1","source_folder":"INBOX","kind":"append_sent"}],"read":true}"#.into()
                 ),
             ]
         );

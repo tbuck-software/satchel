@@ -1583,7 +1583,7 @@ pub(crate) async fn stored_account_config(
 /// Serialize one complete account snapshot, then release the lock so due
 /// outbox work gets a turn before the next account. The deadline starts only
 /// once the local lock and the mobile permit are held.
-async fn account_run_exclusive<T>(
+pub(crate) async fn account_run_exclusive<T>(
     account_id: &str,
     run: impl std::future::Future<Output = T>,
 ) -> T {

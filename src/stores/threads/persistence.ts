@@ -17,6 +17,7 @@ import {
   backendSetThreadsStarred,
   backendSetThreadsRead,
   backendTrashThreads,
+  backendUndoThreadsRead,
   backendUpdateThreadOrganization,
   type BackendListThreadsInput,
   type BackendSenderPreference,
@@ -25,6 +26,8 @@ import {
   type BackendThreadPage,
   type BackendTrashReceipt,
   type BackendNotSpamReceipt,
+  type BackendReadUndoReceipt,
+  type BackendThreadReadResult,
 } from '@/services/backend';
 import type { Account, Thread } from '@/types/mail';
 import type { InboxSenderBucket } from '@/stores/settings';
@@ -143,7 +146,8 @@ export interface ThreadPersistenceSurface {
   ): Promise<void>;
   markThreadsSpam(threadIds: string[]): Promise<BackendTrashReceipt>;
   markThreadsNotSpam(threadIds: string[]): Promise<BackendNotSpamReceipt>;
-  setThreadsRead(threadIds: string[], isRead: boolean): Promise<void>;
+  setThreadsRead(threadIds: string[], isRead: boolean): Promise<BackendReadUndoReceipt[]>;
+  undoThreadsRead(receipts: BackendReadUndoReceipt[]): Promise<void>;
   /** Run a write that moves or removes rows; list reads wait for it and re-read if one overlapped. */
   trackListWrite<T>(write: () => Promise<T>, threadIds: readonly string[]): Promise<T>;
   trashThreads(threadIds: string[]): Promise<BackendTrashReceipt>;
@@ -674,8 +678,10 @@ export function createThreadPersistence({
     return (after > 0 ? 1 : 0) - (before > 0 ? 1 : 0);
   }
 
+  type UnreadChange = { thread: Thread; before: number; after: number };
+
   /** Bucket badges in the Inbox summary count unread messages, not threads. */
-  function adjustSummaryUnread(changes: Array<{ thread: Thread; before: number; after: number }>) {
+  function adjustSummaryUnread(changes: UnreadChange[]) {
     const summary = smartInboxSummary.value;
     if (!summary) return;
     const byId = new Map(changes.map((change) => [change.thread.id, change]));
@@ -695,48 +701,81 @@ export function createThreadPersistence({
     };
   }
 
+  function publishUnreadChanges(changes: UnreadChange[]) {
+    if (!changes.length) return;
+    collection.patchRows(changes.map(({ thread, after }) => ({
+      id: thread.id, values: { unreadCount: after },
+    })));
+    adjustMailboxUnread(changes.flatMap(({ thread, before, after }) => {
+      const delta = unreadDelta(before, after);
+      return delta === 0 ? [] : [{
+        accountId: thread.accountId,
+        mailboxNames: thread.mailboxNames,
+        workflowState: thread.workflowState,
+        delta,
+      }];
+    }));
+    adjustSummaryUnread(changes);
+  }
+
+  function unreadChanges(counts: ReadonlyMap<string, number>): UnreadChange[] {
+    return [...counts].flatMap(([id, after]) => {
+      const thread = collection.find(id);
+      return thread && thread.unreadCount !== after
+        ? [{ thread, before: thread.unreadCount, after }]
+        : [];
+    });
+  }
+
+  function publishCommittedRead(counts: ReadonlyMap<string, number>) {
+    publishUnreadChanges(unreadChanges(counts));
+    for (const [id, count] of counts) {
+      if (count === 0) readDismissals.add(id);
+      else readDismissals.delete(id);
+    }
+    scheduleReadReconcile();
+  }
+
+  function readCounts(rows: BackendThreadReadResult[]): Map<string, number> {
+    return new Map(rows.map(({ thread_id, unread_count }) => [thread_id, unread_count]));
+  }
+
   async function setThreadsRead(threadIds: string[], isRead: boolean) {
     const normalized = Array.from(new Set(threadIds.map((id) => id.trim()).filter(Boolean)));
-    if (normalized.length === 0) return;
+    if (normalized.length === 0) return [];
     // Read the previous count inside the serialized mutation, after any earlier
     // mutation has either committed or rolled back.
-    await serializeMutation(async () => {
+    return serializeMutation(async () => {
       const changes = normalized.flatMap((id) => {
         const thread = collection.find(id);
         if (!thread) return [];
-        const after = isRead ? 0 : Math.max(1, thread.unreadCount);
-        return [{ thread, before: thread.unreadCount, after }];
+        const after = isRead ? 0 : Math.max(1, thread.unreadCount, thread.messageCount);
+        return thread.unreadCount !== after ? [{ thread, before: thread.unreadCount, after }] : [];
       });
-      const badgeChanges = (direction: 1 | -1) => changes
-        .map(({ thread, before, after }) => ({
-          accountId: thread.accountId,
-          mailboxNames: thread.mailboxNames,
-          workflowState: thread.workflowState,
-          delta: direction * unreadDelta(before, after),
-        }))
-        .filter((change) => change.delta !== 0);
-      collection.patchRows(changes.map(({ thread, after }) => ({
-        id: thread.id, values: { unreadCount: after },
-      })));
-      adjustMailboxUnread(badgeChanges(1));
-      adjustSummaryUnread(changes);
+      publishUnreadChanges(changes);
       try {
-        await trackListWrite(() => trackMailboxUnreadWrite(() => backendSetThreadsRead(normalized, isRead)), normalized);
-        // Only a committed unread reverses a pending notification dismissal.
-        // Leave other threads and failed writes alone.
-        for (const id of normalized) {
-          if (isRead) readDismissals.add(id);
-          else readDismissals.delete(id);
-        }
+        return await trackListWrite(() => trackMailboxUnreadWrite(async () => {
+          const result = await backendSetThreadsRead(normalized, isRead);
+          publishCommittedRead(readCounts(result));
+          return result.flatMap(row => row.undo ? [row.undo] : []);
+        }), normalized);
       } catch (error) {
-        if (!backendCommandsAvailable()) return;
-        collection.patchRows(changes.map(({ thread, before }) => ({ id: thread.id, values: { unreadCount: before } })));
-        adjustMailboxUnread(badgeChanges(-1));
-        adjustSummaryUnread(changes.map((change) => ({ ...change, before: change.after, after: change.before })));
+        if (!backendCommandsAvailable()) {
+          scheduleReadReconcile();
+          return [];
+        }
+        publishUnreadChanges(changes.map(({ thread, before, after }) => ({ thread, before: after, after: before })));
         throw error;
       }
     });
-    scheduleReadReconcile();
+  }
+
+  async function undoThreadsRead(receipts: BackendReadUndoReceipt[]) {
+    if (!receipts.length) return;
+    const ids = [...new Set(receipts.map(receipt => receipt.thread_id))];
+    await serializeMutation(() => trackListWrite(() => trackMailboxUnreadWrite(async () => {
+      publishCommittedRead(readCounts(await backendUndoThreadsRead(receipts)));
+    }), ids));
   }
 
   async function trashThreads(threadIds: string[]) {
@@ -1308,6 +1347,7 @@ export function createThreadPersistence({
       markThreadsSpam,
       markThreadsNotSpam,
       setThreadsRead,
+      undoThreadsRead,
       trackListWrite,
       trashThreads,
       setAssignee,

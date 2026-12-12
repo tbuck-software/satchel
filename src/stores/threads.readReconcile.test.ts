@@ -6,6 +6,8 @@ import {
   backendListSmartInboxSummary,
   backendListThreads,
   backendSetThreadsRead,
+  backendUndoThreadsRead,
+  type BackendThreadReadResult,
 } from '@/services/backend';
 import type { Thread } from '@/types/mail';
 import { useMailboxesStore } from './mailboxes';
@@ -20,7 +22,10 @@ vi.mock('@/services/backend', () => ({
   backendGetThread: vi.fn(),
   backendGetThreads: vi.fn(async () => []),
   backendListMailboxes: vi.fn(async () => []),
-  backendSetThreadsRead: vi.fn(async () => {}),
+  backendSetThreadsRead: vi.fn(async (ids: string[], isRead: boolean) => ids.map(thread_id => ({
+    thread_id, unread_count: isRead ? 0 : 2, undo: null,
+  }))),
+  backendUndoThreadsRead: vi.fn(async () => []),
   backendDismissMobileNotifications: vi.fn(async () => {}),
 }));
 
@@ -96,7 +101,9 @@ describe('marking threads read', () => {
     await vi.advanceTimersByTimeAsync(500);
 
     let commitUnread!: () => void;
-    vi.mocked(backendSetThreadsRead).mockReturnValueOnce(new Promise<void>((resolve) => { commitUnread = resolve; }));
+    vi.mocked(backendSetThreadsRead).mockReturnValueOnce(new Promise((resolve) => {
+      commitUnread = () => resolve([{ thread_id: 't1', unread_count: 2, undo: null }]);
+    }));
     const unread = threads.setThreadsRead(['t1'], false);
     await vi.advanceTimersByTimeAsync(500);
     expect(backendDismissMobileNotifications).not.toHaveBeenCalled();
@@ -129,5 +136,28 @@ describe('marking threads read', () => {
 
     expect(threads.threads[0]?.unreadCount).toBe(2);
     expect(mailboxes.mailboxes[0]?.unread_count).toBe(4);
+  });
+
+  it('uses the committed counts for read and undo, including an intervening reply', async () => {
+    const threads = useThreadsStore();
+    const mailboxes = useMailboxesStore();
+    threads.threads = [thread('t1', { messageCount: 5, unreadCount: 1 })];
+    mailboxes.mailboxes = [mailbox('f-inbox', 'INBOX', 'inbox', 1)];
+    const receipt = { thread_id: 't1', account_id: 'acc', token: 't1-read', is_read: true };
+    vi.mocked(backendSetThreadsRead).mockResolvedValueOnce([{ thread_id: 't1', unread_count: 0, undo: receipt }]);
+
+    await expect(threads.setThreadsRead(['t1'], true)).resolves.toEqual([receipt]);
+    expect(threads.find('t1')?.unreadCount).toBe(0);
+    expect(mailboxes.mailboxes[0]?.unread_count).toBe(0);
+
+    const undo: BackendThreadReadResult[] = [{ thread_id: 't1', unread_count: 2, undo: null }];
+    vi.mocked(backendUndoThreadsRead).mockResolvedValueOnce(undo);
+    await threads.undoThreadsRead([receipt]);
+    expect(backendUndoThreadsRead).toHaveBeenCalledExactlyOnceWith([receipt]);
+    expect(threads.find('t1')?.unreadCount).toBe(2);
+    expect(mailboxes.mailboxes[0]?.unread_count).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(backendDismissMobileNotifications).not.toHaveBeenCalled();
   });
 });
