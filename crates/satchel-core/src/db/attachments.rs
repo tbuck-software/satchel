@@ -1,8 +1,14 @@
 //! Attachment rows as the attachment commands read and update them.
 
+use std::collections::{HashMap, HashSet};
+
 use sqlx::{Executor, FromRow, QueryBuilder, Sqlite, SqliteConnection};
 
-use super::signed_attachments::{DECRYPTED_BESIDE_ROOT_SIGNATURE, HIDDEN_BESIDE_ROOT_SIGNATURE};
+use super::signed_attachments::{
+    DECRYPTED_BESIDE_ROOT_SIGNATURE, HIDDEN_BESIDE_ROOT_SIGNATURE, LISTING_RULES,
+};
+use crate::providers::traits::RemoteAttachment;
+use crate::utils::filename::safe_attachment_name;
 
 /// One attachment of a listing with the message and account columns its
 /// cache identity needs.
@@ -209,4 +215,96 @@ pub async fn set_cache(
     .execute(conn)
     .await?;
     Ok(result.rows_affected())
+}
+
+#[derive(Debug, FromRow)]
+struct StoredPart {
+    id: String,
+    remote_part_id: String,
+    filename: Option<String>,
+    content_type: String,
+    content_id: Option<String>,
+}
+
+/// Name, type and content ID of a part. A part without a name is stored as
+/// `attachment` once its bytes were fetched.
+type PartKey = (String, String, Option<String>);
+
+fn part_key(filename: Option<&str>, content_type: &str, content_id: Option<&str>) -> PartKey {
+    (
+        safe_attachment_name(filename.unwrap_or("attachment")),
+        content_type.to_ascii_lowercase(),
+        content_id.map(str::to_string),
+    )
+}
+
+/// Give stored rows the part IDs `incoming` uses for the same parts.
+///
+/// Gmail hands out a new attachment ID with every read of a message. Taken as
+/// new parts, they replaced the rows on each label change and dropped the
+/// downloaded files with them. The parts of one Gmail message never change, so
+/// within one `remote_id` a key that is unique on both sides is the same part.
+/// Look-alikes, and rows from older listing rules, are left to be replaced.
+pub async fn adopt_renamed_parts(
+    conn: &mut SqliteConnection,
+    message_id: &str,
+    remote_id: &str,
+    incoming: &[RemoteAttachment],
+) -> Result<(), sqlx::Error> {
+    let stored: Vec<StoredPart> = sqlx::query_as(
+        "SELECT id, remote_part_id, filename, content_type, content_id FROM attachments
+         WHERE message_id = ? AND remote_uid = ? AND remote_part_id IS NOT NULL
+           AND listing_rules = ?",
+    )
+    .bind(message_id)
+    .bind(remote_id)
+    .bind(LISTING_RULES)
+    .fetch_all(&mut *conn)
+    .await?;
+    let listed: HashSet<&str> = incoming
+        .iter()
+        .map(|part| part.remote_part_id.as_str())
+        .collect();
+    if stored
+        .iter()
+        .all(|part| listed.contains(part.remote_part_id.as_str()))
+    {
+        return Ok(());
+    }
+
+    let mut incoming_by_key: HashMap<PartKey, Vec<&str>> = HashMap::new();
+    for part in incoming {
+        let key = part_key(
+            part.filename.as_deref(),
+            &part.content_type,
+            part.content_id.as_deref(),
+        );
+        incoming_by_key
+            .entry(key)
+            .or_default()
+            .push(&part.remote_part_id);
+    }
+    let mut stored_by_key: HashMap<PartKey, Vec<&StoredPart>> = HashMap::new();
+    for part in &stored {
+        let key = part_key(
+            part.filename.as_deref(),
+            &part.content_type,
+            part.content_id.as_deref(),
+        );
+        stored_by_key.entry(key).or_default().push(part);
+    }
+    for (key, parts) in stored_by_key {
+        let ([part], Some([remote_part_id])) = (
+            parts.as_slice(),
+            incoming_by_key.get(&key).map(Vec::as_slice),
+        ) else {
+            continue;
+        };
+        sqlx::query("UPDATE attachments SET remote_part_id = ? WHERE id = ?")
+            .bind(remote_part_id)
+            .bind(&part.id)
+            .execute(&mut *conn)
+            .await?;
+    }
+    Ok(())
 }
