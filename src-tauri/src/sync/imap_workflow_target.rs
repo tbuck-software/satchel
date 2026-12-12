@@ -22,6 +22,7 @@ use crate::providers::{
 };
 use crate::AppState;
 
+use super::attachment_carry::carry_cached_attachments;
 use super::folder_reconcile::{
     reconcile_imap_folder_snapshot, reconcile_remote_message_removals, reset_local_provider_folder,
 };
@@ -1397,6 +1398,7 @@ async fn persist_completed_imap_workflow_projection_with_replacements(
     for (source, target) in replacements {
         satchel_core::mail_actions::undo::remap_message_in_transaction(&mut tx, source, target)
             .await?;
+        carry_cached_attachments(&mut tx, source, target).await?;
     }
     let deleted =
         delete_completed_imap_workflow_sources_in_transaction(&mut tx, account_id, refs).await?;
