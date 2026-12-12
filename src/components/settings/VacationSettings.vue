@@ -137,7 +137,8 @@ async function loadVacation(id: string) {
         remoteUnconfirmed.value = !vacation.remote_confirmed;
       } else if (imap) {
         // Sieve retains the draft for script retries and tracks its last push separately.
-        remoteUnconfirmed.value = !sieveState?.enabled || !sieveState.server_active || Boolean(sieveState.last_error)
+        remoteUnconfirmed.value = !vacation.remote_confirmed || !sieveState?.enabled
+          || !sieveState.server_active || Boolean(sieveState.last_error)
           || sieveState.pushed_vacation !== (vacation.enabled === 1);
       }
     }
@@ -235,8 +236,8 @@ async function save() {
     const result = await pending;
     if (request !== selection) return;
     applyVacation(result);
-    remoteUnconfirmed.value = false;
-    saved.value = true;
+    remoteUnconfirmed.value = !result.remote_confirmed;
+    saved.value = result.remote_confirmed;
   } catch (cause) {
     if (request !== selection) return;
     const key = backendErrorKey(cause);

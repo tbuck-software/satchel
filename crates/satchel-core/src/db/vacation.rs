@@ -121,6 +121,26 @@ impl<'a> VacationRepository<'a> {
         Ok(())
     }
 
+    /// A retry can finish after a different vacation was saved. Confirm only
+    /// the exact revision used to compile the activated Sieve script.
+    pub(crate) async fn confirm_sieve_revision(
+        &self,
+        account_id: &str,
+        updated_at: &str,
+        pushed_vacation: bool,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE vacation_settings SET remote_confirmed = 1
+             WHERE account_id = ? AND updated_at = ? AND enabled = ? AND remote_confirmed = 0",
+        )
+        .bind(account_id)
+        .bind(updated_at)
+        .bind(pushed_vacation)
+        .execute(self.pool)
+        .await?;
+        Ok(())
+    }
+
     pub async fn save_remote_confirmed(
         &self,
         update: VacationSettingsUpdate,

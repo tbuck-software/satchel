@@ -1269,8 +1269,10 @@
       "undoHint": "Dieses Fenster schließt sich, sobald die Nachricht rausgeht."
     },
     "backup": {
+      "acknowledge": "Verstanden",
       "attachments": "Enthält {count} Anhang. | Enthält {count} Anhänge.",
       "attachmentsMissing": "Diese Anhänge ließen sich nicht wiederherstellen: {names}",
+      "checkAttachments": "Anhänge vor dem Senden prüfen",
       "chooseSender": "Wähle ein Absenderkonto aus, bevor du diesen Entwurf sendest.",
       "currentDraftNotSaved": "Speichere den aktuellen Entwurf, bevor du diese Kopie wiederherstellst.",
       "detail": "Anhänge sind in dieser Kopie nicht enthalten.",

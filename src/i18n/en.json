@@ -1269,8 +1269,10 @@
       "undoHint": "This window closes when the message goes out."
     },
     "backup": {
+      "acknowledge": "Understood",
       "attachments": "It includes {count} attachment. | It includes {count} attachments.",
       "attachmentsMissing": "These attachments could not be restored: {names}",
+      "checkAttachments": "Check attachments before sending",
       "chooseSender": "Choose a sender account before sending this draft.",
       "currentDraftNotSaved": "Save the current draft before restoring this copy.",
       "detail": "Attachments are not part of this copy.",

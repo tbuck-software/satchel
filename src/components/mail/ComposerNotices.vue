@@ -7,6 +7,7 @@ import type { ComposerSaveError } from '@/composables/useComposerDraftPersistenc
 defineProps<{
   /** Set when the recovered backup's sender no longer exists. */
   missingSenderNotice: string | null;
+  missingFiles: string[];
   saveError: ComposerSaveError | null;
   retryingSave: boolean;
   setupFailed: boolean;
@@ -25,6 +26,7 @@ const emit = defineEmits<{
   retrySetup: [];
   restoreBackup: [];
   dismissBackup: [];
+  acknowledgeMissingFiles: [];
 }>();
 </script>
 
@@ -36,6 +38,17 @@ const emit = defineEmits<{
       :title="missingSenderNotice"
       :detail="$t('compose.backup.chooseSender')"
     />
+    <AppBanner
+      v-if="missingFiles.length"
+      tone="warning"
+      :title="$t('compose.backup.checkAttachments')"
+      :detail="$t('compose.backup.attachmentsMissing', { names: missingFiles.join(', ') })"
+      full-detail
+    >
+      <template #actions>
+        <AppButton size="sm" variant="soft" @click="emit('acknowledgeMissingFiles')">{{ $t('compose.backup.acknowledge') }}</AppButton>
+      </template>
+    </AppBanner>
     <AppBanner
       v-if="saveError"
       tone="danger"

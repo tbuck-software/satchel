@@ -114,10 +114,15 @@ pub async fn set_vacation(
 
     if account.provider == "imap" {
         // The Sieve compiler reads the saved settings and can retry the script.
-        let record = repo.save(update).await?;
+        let saved = repo.save(update).await?;
         crate::commands::server_rules::push_vacation(pool, &input.account_id, input.enabled)
             .await?;
-        return Ok(record.into());
+        let confirmed = repo
+            .get(&input.account_id)
+            .await?
+            .filter(|row| row.remote_confirmed && row.updated_at == saved.updated_at)
+            .ok_or_else(|| CommandError::new("backend.errors.serverRules.vacationUnsupported"))?;
+        return Ok(confirmed.into());
     }
 
     let provider = OAuthProvider::parse(&account.provider)

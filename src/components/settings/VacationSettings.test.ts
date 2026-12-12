@@ -268,3 +268,22 @@ it('shows uncertainty when the active Sieve script still has a reply after a fai
   await flushPromises();
   expect(wrapper.get('.banner--warning').text()).toContain('may differ from the server');
 });
+
+it('keeps an unconfirmed Sieve text change visible until the new script was pushed', async () => {
+  const reply = { ...state, account_id: 'c', body: 'New text', remote_confirmed: false };
+  backend.backendGetVacation.mockResolvedValue(reply);
+  backend.backendGetServerRulesOverview.mockResolvedValue({
+    accounts: [{ account_id: 'c', enabled: true, server_active: true, vacation_available: true, pushed_vacation: true }],
+  });
+  const wrapper = mount(VacationSettings);
+  await flushPromises();
+  await wrapper.get('select').setValue('c');
+  await flushPromises();
+  expect(wrapper.get('.banner--warning').text()).toContain('may differ from the server');
+  await wrapper.get('select').setValue('a');
+  await flushPromises();
+  backend.backendGetVacation.mockResolvedValue({ ...reply, remote_confirmed: true });
+  await wrapper.get('select').setValue('c');
+  await flushPromises();
+  expect(wrapper.find('.banner--warning').exists()).toBe(false);
+});

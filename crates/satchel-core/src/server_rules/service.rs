@@ -405,7 +405,7 @@ async fn load_vacation(
     pool: &SqlitePool,
     account_id: &str,
     addresses: &[String],
-) -> Result<VacationSpec, ServiceError> {
+) -> Result<(VacationSpec, Option<String>), ServiceError> {
     let record = VacationRepository::new(pool)
         .get(account_id)
         .await
@@ -417,7 +417,7 @@ async fn load_vacation(
             .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
             .map(|value| value.with_timezone(&chrono::Utc))
     };
-    Ok(match record {
+    let spec = match &record {
         Some(record) => VacationSpec {
             enabled: record.enabled == 1,
             subject: record.subject.clone(),
@@ -427,7 +427,8 @@ async fn load_vacation(
             addresses: addresses.to_vec(),
         },
         None => VacationSpec::default(),
-    })
+    };
+    Ok((spec, record.map(|row| row.updated_at)))
 }
 
 /// The person turned server rules on (or asked to send again): compile and
@@ -516,7 +517,7 @@ async fn push_locked(
 
     let rules = load_rules(pool).await?;
     let folders = load_folders(pool, account_id).await?;
-    let vacation = load_vacation(pool, account_id, &creds.addresses).await?;
+    let (vacation, revision) = load_vacation(pool, account_id, &creds.addresses).await?;
     let compiled = compile_script_for(
         &rules,
         &vacation,
@@ -570,6 +571,12 @@ async fn push_locked(
                 _ => None,
             };
             repo.save(&state).await?;
+            // This also covers a manual push after restore and automatic retries.
+            if let Some(revision) = revision.filter(|_| state.last_error.is_none()) {
+                VacationRepository::new(pool)
+                    .confirm_sieve_revision(account_id, &revision, state.pushed_vacation)
+                    .await?;
+            }
             list_after(&repo, client, &mut state).await;
             Ok(state)
         }
@@ -945,7 +952,7 @@ async fn script_is_stale(pool: &SqlitePool, account_id: &str) -> Result<bool, Se
     .bind(account_id)
     .fetch_all(pool)
     .await?;
-    let vacation = load_vacation(pool, account_id, &addresses).await?;
+    let (vacation, _) = load_vacation(pool, account_id, &addresses).await?;
     let compiled = compile_script_for(
         &rules,
         &vacation,
@@ -1171,6 +1178,45 @@ mod tests {
             port: DEFAULT_PORT,
             tls: SieveTls::Starttls,
         }
+    }
+
+    #[tokio::test]
+    async fn sieve_activation_confirms_only_the_compiled_vacation_revision() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::init(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO accounts (id, display_name, email, provider, config, credentials_ref, created_at, updated_at)
+             VALUES ('acc', 'Me', 'me@example.com', 'imap', '{}', '', '', '')",
+        ).execute(&pool).await.unwrap();
+        let repo = VacationRepository::new(&pool);
+        let mut reply = crate::db::vacation::VacationSettingsUpdate {
+            account_id: "acc".into(),
+            enabled: true,
+            subject: None,
+            body: "First".into(),
+            starts_at: None,
+            ends_at: None,
+            only_contacts: false,
+        };
+        repo.save(reply.clone()).await.unwrap();
+        let (_, first) = load_vacation(&pool, "acc", &[]).await.unwrap();
+        reply.body = "Changed".into();
+        let changed = repo.save(reply).await.unwrap();
+        repo.confirm_sieve_revision("acc", &first.unwrap(), true)
+            .await
+            .unwrap();
+        repo.confirm_sieve_revision("acc", &changed.updated_at, false)
+            .await
+            .unwrap();
+        assert!(!repo.get("acc").await.unwrap().unwrap().remote_confirmed);
+        repo.confirm_sieve_revision("acc", &changed.updated_at, true)
+            .await
+            .unwrap();
+        assert!(repo.get("acc").await.unwrap().unwrap().remote_confirmed);
     }
 
     #[tokio::test]

@@ -722,6 +722,34 @@ describe('composer fields and actions', () => {
     } finally { done(); }
   });
 
+  it('keeps the missing-file warning through a recovery timeout and a late save', async () => {
+    let finish!: () => void;
+    const slowSave = new Promise<void>((resolve) => { finish = resolve; });
+    const { wrapper, done } = await restoreOverDraft(undefined, { baseRevision: 2 }, {
+      attachments: [{ id: 'gone', filename: 'new.pdf', mime_type: 'application/pdf', content_id: null, inline: false }],
+      beforeRestore: async () => {
+        const save = harness.saveDraft.getMockImplementation()!;
+        harness.saveDraft.mockImplementationOnce(async (input) => {
+          await slowSave;
+          return save(input);
+        });
+      },
+      wait: 10_100,
+    });
+    try {
+      expect(harness.saveDraft).toHaveBeenCalledOnce();
+      expect(wrapper.text()).toContain('could not be restored: new.pdf');
+      expect(sendButton(wrapper).attributes('disabled')).toBeDefined();
+      finish();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(wrapper.text()).toContain('could not be restored: new.pdf');
+      expect(sendButton(wrapper).attributes('disabled')).toBeDefined();
+      expect(composerBackupPersistence.keys()).toContain('copy-of-draft');
+      await wrapper.findAll('button').find((button) => button.text() === 'Understood')!.trigger('click');
+      expect(sendButton(wrapper).attributes('disabled')).toBeUndefined();
+    } finally { done(); }
+  });
+
   it.each(openings)('keeps the original attachment when a replacement is missing, from $opened', async ({ initialDraftId }) => {
     const { wrapper, rows, done } = await restoreOverDraft(initialDraftId, { baseRevision: 2 }, {
       attachments: [{ id: 'gone', filename: 'new.pdf', mime_type: 'application/pdf', content_id: null, inline: false }],

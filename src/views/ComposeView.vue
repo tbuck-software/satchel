@@ -191,6 +191,7 @@ function reportStored() {
 const sending = ref(false);
 const discarding = ref(false);
 const restoringBackup = ref(false);
+const missingBackupFiles = ref<string[]>([]);
 let leavingComposer = false;
 onBeforeUnmount(() => { leavingComposer = true; });
 const status = ref<ComposerStatus | null>(null);
@@ -746,7 +747,7 @@ const sendBlocker = computed(() => composerSendBlocker({
   scheduledFor: scheduledFor.value,
 }, scheduleClock.now.value));
 // A restored signing choice stays, but nothing goes out before it can be vouched for.
-const canSend = computed(() => !restoringBackup.value && sendBlocker.value === null && !draftConflict() && !signingBlocked.value);
+const canSend = computed(() => !restoringBackup.value && !missingBackupFiles.value.length && sendBlocker.value === null && !draftConflict() && !signingBlocked.value);
 const missingBackupSenderNotice = computed(() => {
   const address = missingBackupSender.value;
   if (address === null) return null;
@@ -1175,18 +1176,16 @@ async function recoverOfferedBackup(offered: BackupOffer, signal: AbortSignal) {
   const restoredAttachments = files?.restored ?? base?.attachments ?? [];
   replaceDraftIdentity(reuse?.id ?? null, reuse?.revision ?? null);
   backupOffer.value = null;
+  // Once the editor changes, the deadline may release Send at any await.
+  // Keep this warning independent of the status line a late save can replace.
+  missingBackupFiles.value = files?.missing ?? [];
   status.value = null;
   await applyBackupContent(copy.content, restoredAttachments);
   if (stopped()) return;
 
   const savedAsNew = asNewDraft ? await persistDraft() : null;
   if (stopped()) return;
-  if (files?.missing.length) {
-    status.value = {
-      tone: 'warning',
-      text: t('compose.backup.attachmentsMissing', { names: files.missing.join(', ') }),
-    };
-  } else if (asNewDraft) {
+  if (asNewDraft && !files?.missing.length) {
     status.value = savedAsNew
       ? { tone: 'info', text: t('compose.backup.restoredAsNew') }
       : { tone: 'warning', text: t('compose.backup.restoreNotSaved') };
@@ -1717,7 +1716,9 @@ defineExpose({
 
     <template v-else>
     <ComposerNotices
-      v-if="saveError || failedSetupParts.length > 0 || backupOffer || missingBackupSenderNotice"
+      v-if="saveError || failedSetupParts.length > 0 || backupOffer || missingBackupSenderNotice || missingBackupFiles.length"
+      :missing-files="missingBackupFiles"
+      @acknowledge-missing-files="missingBackupFiles = []"
       :missing-sender-notice="missingBackupSenderNotice"
       :save-error="saveError"
       :retrying-save="retryingSave"
