@@ -7,7 +7,7 @@ import {
   type BodyExtraction,
   type QuotePart,
 } from '@/utils/emailQuotes';
-import { createInlineImageUrls, resolveInlineImageReferences } from '@/utils/emailInlineImages';
+import { createInlineImageUrls, resolveInlineImageReferences, showInlineImageTile } from '@/utils/emailInlineImages';
 import { buildIsolatedDocument, htmlToPlainText } from '@/utils/emailDocument';
 import { provisionalLinkAnswers, publicSuffixTableLoaded } from '@/utils/externalLinks';
 import { hasMeaningfulMarkdown } from '@/utils/safeMarkdown';
@@ -17,8 +17,10 @@ export interface EmailBodyInput {
   text?: string;
   attachments: readonly Attachment[];
   normalizeQuotes: boolean;
-  /** Placeholder for a `cid:` image whose part is gone. */
-  missingImageSource: string;
+  /** Names a `cid:` image whose part is gone. */
+  missingImageLabel: string;
+  /** Images without bytes are still on their way, rather than gone. */
+  inlineImagesLoading?: boolean;
 }
 
 export interface DocumentOptions {
@@ -122,9 +124,10 @@ function createPreparedBody(input: EmailBodyInput, onGrow: (chars: number) => vo
   const resolveInlineImages = input.html && /cid:/i.test(input.html)
     ? (roots: Element[]) => {
       resolveInlineImageReferences(roots, attachments, {
-        attachmentsResolved: true,
-        missingSource: input.missingImageSource,
+        attachmentsResolved: !input.inlineImagesLoading,
+        missingSource: '',
         keepPendingAttachments: false,
+        showUnresolved: (image, state) => showInlineImageTile(image, state, input.missingImageLabel),
         sourceFor: inlineImages.sourceFor,
       });
     }
@@ -234,7 +237,8 @@ export function prepareEmailBody(cacheKey: string | undefined, input: EmailBodyI
 
   const key = `${cacheKey}\u0000${input.normalizeQuotes ? 'quotes' : 'flat'}`;
   const attachments = inlineAttachmentInputs(input);
-  const signature = input.missingImageSource;
+  const loading = Boolean(input.inlineImagesLoading) && /cid:/i.test(input.html ?? '');
+  const signature = `${loading ? 'loading' : 'settled'}:${input.missingImageLabel}`;
   const existing = cache.get(key);
   if (
     existing

@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Attachment } from '@/types/mail';
-import { missingInlineImageSource } from './emailInlineImages';
 import {
   clearPreparedEmailBodies,
   prepareEmailBody,
@@ -18,7 +17,7 @@ function input(overrides: Partial<EmailBodyInput> = {}): EmailBodyInput {
     text: '',
     attachments: [],
     normalizeQuotes: true,
-    missingImageSource: missingInlineImageSource(),
+    missingImageLabel: 'Image unavailable',
     ...overrides,
   };
 }
@@ -62,6 +61,31 @@ describe('prepareEmailBody', () => {
     expect(allowed.blockedCount).toBe(0);
     expect(allowed.html).toContain('https://tracker.example/p.gif');
     expect(dark.html).not.toBe(blocked.html);
+  });
+
+  it('holds the place of images on their way, and names only the ones that are gone', () => {
+    const options = { autoDark: false, allowRemoteImages: false };
+    const image = (body: ReturnType<typeof prepareEmailBody>) => new DOMParser()
+      .parseFromString(body.document(options).html, 'text/html')
+      .querySelector('img[data-satchel-image]')!;
+    const cid = '<p>Hi</p><img alt="cid123*logo.png@01DD" src="cid:logo@host" width="187" height="65">';
+
+    const loading = image(prepareEmailBody('m-wait', input({ html: cid, inlineImagesLoading: true })));
+    expect(loading.getAttribute('data-satchel-image')).toBe('loading');
+    expect(decodeURIComponent(loading.getAttribute('src')!)).toContain('width="187" height="65"');
+    expect(decodeURIComponent(loading.getAttribute('src')!)).not.toContain('Image unavailable');
+
+    const missing = image(prepareEmailBody('m-wait', input({ html: cid })));
+    expect(missing.getAttribute('data-satchel-image')).toBe('missing');
+    expect(decodeURIComponent(missing.getAttribute('src')!)).toContain('width="187" height="65"');
+    expect(missing.getAttribute('title')).toBe('Image unavailable');
+    expect(missing.getAttribute('alt')).toBe('Image unavailable');
+  });
+
+  it('does not rebuild a body without inline images once the images settle', () => {
+    const plain = input({ html: '<p>Hallo</p>', inlineImagesLoading: true });
+    const first = prepareEmailBody('m-plain', plain);
+    expect(prepareEmailBody('m-plain', { ...plain, inlineImagesLoading: false })).toBe(first);
   });
 
   it('blocks sources the renderer would load, in the body and in quotes', () => {

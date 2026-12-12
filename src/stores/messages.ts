@@ -279,7 +279,12 @@ function mergeMessagePreview(preview: Message, existing?: Message): Message {
     ? existing.attachments
     : preview.attachments;
   if (existing.bodyLoaded === false || preview.bodyLoaded !== false) {
-    return { ...preview, attachments: stableAttachments };
+    return {
+      ...preview,
+      attachments: stableAttachments,
+      inlineImagesPending: existing.inlineImagesPending,
+      inlineImagesError: existing.inlineImagesError,
+    };
   }
 
   return {
