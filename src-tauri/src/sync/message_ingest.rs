@@ -1266,6 +1266,16 @@ async fn persist_provider_message(
     // parser's depth limit — and the next maintenance run then dropped the cache
     // files nothing pointed at any more.
     if !message.attachments.is_empty() {
+        if provider_kind.eq_ignore_ascii_case("gmail") {
+            satchel_core::db::attachments::adopt_renamed_parts(
+                tx,
+                &message_id,
+                &message.remote_id,
+                &message.attachments,
+            )
+            .await
+            .map_err(|err| err.to_string())?;
+        }
         let remote_attachment_parts = serde_json::to_string(
             &message
                 .attachments
@@ -5222,6 +5232,104 @@ mod tests {
                 .unwrap(),
             "<INBOX-42@imap.flowmail.local>"
         );
+    }
+
+    fn gmail_part(id: &str, filename: Option<&str>, content_id: Option<&str>) -> RemoteAttachment {
+        RemoteAttachment {
+            remote_part_id: id.into(),
+            filename: filename.map(str::to_string),
+            content_type: "image/png".into(),
+            size: Some(1),
+            content_id: content_id.map(str::to_string),
+            is_inline: content_id.is_some(),
+            content_base64: None,
+        }
+    }
+
+    /// `(remote_part_id, cached_path)` of every attachment, by part ID.
+    async fn cached_parts(pool: &sqlx::SqlitePool) -> Vec<(String, Option<String>)> {
+        sqlx::query_as("SELECT remote_part_id, cached_path FROM attachments ORDER BY 1")
+            .fetch_all(pool)
+            .await
+            .unwrap()
+    }
+
+    /// Gmail names the same parts anew on every read, so archiving a mail
+    /// used to throw away the images and files already downloaded for it.
+    #[tokio::test]
+    async fn archiving_a_gmail_message_keeps_its_downloaded_attachments() {
+        let pool = ingest_pool().await;
+        sqlx::query("INSERT INTO folders (id, account_id, name, full_path, remote_id, folder_type, created_at, updated_at) VALUES ('archive', 'account', 'ARCHIVE', 'ARCHIVE', 'ARCHIVE', 'archive', '', '')")
+            .execute(&pool).await.unwrap();
+        let mut message = envelope("42");
+        message.mailbox_ids = vec!["INBOX".into()];
+        message.attachments = vec![
+            gmail_part("read1-a", Some("logo.png"), Some("logo@x")),
+            gmail_part("read1-b", None, Some("photo@x")),
+        ];
+        ingest_identity_fixture(&pool, "gmail", "inbox", "INBOX", &message).await;
+        // What a download stores, including the name it gives a nameless part.
+        sqlx::query(
+            "UPDATE attachments SET cached_path = '/cache/' || remote_part_id, size = 2,
+                    filename = COALESCE(filename, 'attachment')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let ids = "SELECT id FROM attachments ORDER BY id";
+        let before: Vec<String> = sqlx::query_scalar(ids).fetch_all(&pool).await.unwrap();
+
+        message.mailbox_ids.clear();
+        message.attachments[0].remote_part_id = "read2-a".into();
+        message.attachments[1].remote_part_id = "read2-b".into();
+        ingest_identity_fixture(&pool, "gmail", "archive", "ARCHIVE", &message).await;
+
+        assert_eq!(
+            cached_parts(&pool).await,
+            [
+                ("read2-a".to_string(), Some("/cache/read1-a".to_string())),
+                ("read2-b".to_string(), Some("/cache/read1-b".to_string())),
+            ]
+        );
+        let after: Vec<String> = sqlx::query_scalar(ids).fetch_all(&pool).await.unwrap();
+        assert_eq!(after, before);
+    }
+
+    /// Two parts that look alike cannot be told apart under new IDs, and rows
+    /// from older listing rules may name a part outside the signed entity.
+    #[tokio::test]
+    async fn gmail_parts_that_cannot_be_matched_lose_their_cache() {
+        for older_rules in [false, true] {
+            let pool = ingest_pool().await;
+            let mut message = envelope("42");
+            message.mailbox_ids = vec!["INBOX".into()];
+            message.attachments = vec![gmail_part("read1-a", Some("scan.png"), None)];
+            if !older_rules {
+                message
+                    .attachments
+                    .push(gmail_part("read1-b", Some("scan.png"), None));
+            }
+            ingest_identity_fixture(&pool, "gmail", "inbox", "INBOX", &message).await;
+            sqlx::query("UPDATE attachments SET cached_path = '/cache/x', listing_rules = ?")
+                .bind(if older_rules { 0 } else { 1 })
+                .execute(&pool)
+                .await
+                .unwrap();
+
+            for part in &mut message.attachments {
+                part.remote_part_id = part.remote_part_id.replace("read1", "read2");
+            }
+            ingest_identity_fixture(&pool, "gmail", "inbox", "INBOX", &message).await;
+
+            let parts = cached_parts(&pool).await;
+            assert_eq!(parts.len(), message.attachments.len());
+            assert!(
+                parts
+                    .iter()
+                    .all(|(id, cached)| id.starts_with("read2") && cached.is_none()),
+                "{parts:?}"
+            );
+        }
     }
 
     #[tokio::test]
