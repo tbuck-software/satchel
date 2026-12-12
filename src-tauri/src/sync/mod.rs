@@ -5,6 +5,7 @@
 //! resolving.
 pub use satchel_core::sync::*;
 
+pub mod attachment_carry;
 pub mod attachment_processing;
 pub mod auth_park;
 pub mod calendar_reminders;
