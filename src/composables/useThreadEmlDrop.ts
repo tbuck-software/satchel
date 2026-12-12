@@ -75,7 +75,7 @@ export function useThreadEmlDrop(
     const drag = readAppDrag(event);
     finishAppDrag();
     if (!drag || drag.kind === 'recipients') return;
-    void attach(drag);
+    return attach(drag);
   }
 
   /** Attaches the originals; the keyboard path ("Attach to draft") lands here too. */

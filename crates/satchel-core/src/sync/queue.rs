@@ -282,6 +282,16 @@ impl SyncQueue {
         tx: &mut Transaction<'_, Sqlite>,
         action: &QueuedAction,
     ) -> Result<(), String> {
+        crate::db::folders::ensure_move_paths_not_renaming(tx, std::slice::from_ref(action))
+            .await?;
+        self.insert_in_transaction(tx, action).await
+    }
+
+    async fn insert_in_transaction(
+        &self,
+        tx: &mut Transaction<'_, Sqlite>,
+        action: &QueuedAction,
+    ) -> Result<(), String> {
         super::flag_intents::supersede(tx, action).await?;
         let payload = serde_json::to_string(&action.payload).unwrap_or_else(|_| "null".into());
         let now_ms = Utc::now().timestamp_millis();
@@ -385,9 +395,10 @@ impl SyncQueue {
         tx: &mut Transaction<'_, Sqlite>,
         actions: &[QueuedAction],
     ) -> Result<(), String> {
+        crate::db::folders::ensure_move_paths_not_renaming(tx, actions).await?;
         if actions.len() < 2 || !all_new(tx, actions).await? {
             for action in actions {
-                self.enqueue_in_transaction(tx, action).await?;
+                self.insert_in_transaction(tx, action).await?;
             }
             return Ok(());
         }

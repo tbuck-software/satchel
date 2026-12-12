@@ -367,6 +367,18 @@ pub async fn request_sync_in_transaction(
     account_id: &str,
     enabled: Option<bool>,
 ) -> Result<(), String> {
+    let held: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM restored_rule_accounts WHERE account_id = ?)",
+    )
+    .bind(account_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    if held {
+        // Periodic verification or reauthentication must not rebuild a
+        // write job from the same settings the restore held.
+        return Ok(());
+    }
     let now = chrono::Utc::now().to_rfc3339();
     sqlx::query(
         "INSERT INTO provider_rule_accounts (account_id, enabled, generation, updated_at)
@@ -404,6 +416,29 @@ pub async fn request_sync(
 ) -> Result<(), String> {
     let mut tx = pool
         .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| error.to_string())?;
+    request_sync_in_transaction(&mut tx, queue, account_id, enabled).await?;
+    tx.commit().await.map_err(|error| error.to_string())?;
+    queue.wake_worker();
+    Ok(())
+}
+
+/// A choice in the server rules settings releases the hold and queues a fresh
+/// reconciliation together, so normal recovery applies from this point on.
+pub async fn request_reviewed_sync(
+    pool: &SqlitePool,
+    queue: &SyncQueue,
+    account_id: &str,
+    enabled: Option<bool>,
+) -> Result<(), String> {
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| error.to_string())?;
+    sqlx::query("DELETE FROM restored_rule_accounts WHERE account_id = ?")
+        .bind(account_id)
+        .execute(&mut *tx)
         .await
         .map_err(|error| error.to_string())?;
     request_sync_in_transaction(&mut tx, queue, account_id, enabled).await?;

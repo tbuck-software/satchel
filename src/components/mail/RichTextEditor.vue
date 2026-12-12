@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { composerNestedDialogOpen } from '@/composables/composerChords';
+import { useComposerPendingEdit } from '@/composables/composerPendingEdits';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import CardButton from '@/components/ui/CardButton.vue';
@@ -37,6 +38,7 @@ import { ariaKeyshortcuts, bindingKeycaps, formatBinding } from '@/config/keybin
 import type { ShortcutHint } from '@/types/shortcuts';
 
 const { t } = useI18n();
+const trackEdit = useComposerPendingEdit();
 
 /** Inline elements that carry text styling in real mail signatures. */
 const STYLED_INLINE_TAGS = ['span', 'strong', 'b', 'em', 'i', 'u', 's', 'a', 'font'];
@@ -182,9 +184,9 @@ editor.value = new Editor({
         // WebKit binds no paste to this chord, so there is no paste event to
         // strip; read the clipboard ourselves.
         event.preventDefault();
-        void readClipboardText().then((text) => {
+        void trackEdit(readClipboardText().then((text) => {
           if (text && !view.isDestroyed) view.pasteText(text);
-        });
+        }));
         return true;
       }
       return false;
@@ -198,7 +200,7 @@ editor.value = new Editor({
       if (files.length > 0) {
         const images = files.filter((file) => file.type.startsWith('image/'));
         const attachments = files.filter((file) => !file.type.startsWith('image/'));
-        images.forEach((file) => void insertImageFromFile(file));
+        images.forEach((file) => void trackEdit(insertImageFromFile(file)));
         if (attachments.length) emit('paste-files', attachments);
         return true;
       }
@@ -211,7 +213,9 @@ editor.value = new Editor({
       const images = files.filter((file) => file.type.startsWith('image/'));
       const attachments = files.filter((file) => !file.type.startsWith('image/'));
       const position = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos;
-      images.forEach((file, index) => void insertImageFromFile(file, position === undefined ? undefined : position + index));
+      images.forEach((file, index) => void trackEdit(
+        insertImageFromFile(file, position === undefined ? undefined : position + index),
+      ));
       if (attachments.length) emit('paste-files', attachments);
       return true;
     },

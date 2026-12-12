@@ -1,6 +1,8 @@
 import type { TrashReceipt } from './generated/core/mail_actions/TrashReceipt';
 import type { StoppedEarly } from './generated/core/mail_actions/StoppedEarly';
 import type { NotSpamReceipt } from './generated/core/mail_actions/NotSpamReceipt';
+import type { ReadUndoReceipt } from './generated/core/mail_actions/ReadUndoReceipt';
+import type { ThreadReadResult } from './generated/core/mail_actions/ThreadReadResult';
 import type { SpamFilterMode } from './generated/core/spam/SpamFilterMode';
 import type { SpamFilterStatus } from './generated/core/spam/SpamFilterStatus';
 import type { ProjectedWireFields, RefinedWireFields } from './wireTypes';
@@ -143,8 +145,14 @@ export async function backendTrashThreads(threadIds: string[]): Promise<BackendT
 }
 
 
-export async function backendSetThreadsRead(threadIds: string[], isRead: boolean): Promise<void> {
-  return invoke<void>('set_threads_read', {
+export type BackendReadUndoReceipt = ReadUndoReceipt;
+export type BackendThreadReadResult = ThreadReadResult;
+
+export async function backendSetThreadsRead(
+  threadIds: string[],
+  isRead: boolean,
+): Promise<BackendThreadReadResult[]> {
+  return invoke<BackendThreadReadResult[]>('set_threads_read', {
     input: {
       thread_ids: threadIds,
       is_read: isRead,
@@ -152,12 +160,16 @@ export async function backendSetThreadsRead(threadIds: string[], isRead: boolean
   });
 }
 
+export async function backendUndoThreadsRead(receipts: BackendReadUndoReceipt[]): Promise<BackendThreadReadResult[]> {
+  return invoke('undo_threads_read', { receipts });
+}
 
 /** One round trip for a whole selection; each thread keeps its own `from`. */
 export async function backendTransitionThreads(
   input: BatchTransitionInput,
+  readUndo: BackendReadUndoReceipt[] = [],
 ): Promise<BatchTransitionResult> {
-  return invoke('transition_threads', { input });
+  return invoke('transition_threads', readUndo.length ? { input, readUndo } : { input });
 }
 
 

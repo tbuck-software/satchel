@@ -1,5 +1,5 @@
 import type { WorkflowState } from '@/types/workflow';
-import type { BatchTransitionResult } from '@/services/backend';
+import type { BackendReadUndoReceipt, BackendThreadReadResult, BatchTransitionInput, BatchTransitionResult } from '@/services/backend';
 import type { WorkflowRowMutation } from '@/stores/threads/collection';
 import { useMailboxesStore } from '@/stores/mailboxes';
 import { useThreadsStore } from '@/stores/threads';
@@ -125,6 +125,10 @@ export function useWorkflow() {
        * device's change) are reached but get no entry.
        */
       leftStates?: Record<string, WorkflowState>;
+      /** Done's receipt to restore inside the reverse transition. */
+      readUndo?: BackendReadUndoReceipt[];
+      /** Committed read projections and any new receipts for the caller's Undo. */
+      readResults?: BackendThreadReadResult[];
     } = {},
   ): Promise<string[]> {
     const rowsById = new Map(threadsStore.threads.map((thread) => [thread.id, thread]));
@@ -166,11 +170,16 @@ export function useWorkflow() {
 
     let outcome: BatchTransitionResult;
     try {
-      outcome = await threadsStore.trackListWrite(() => withPersistenceSlot(() => backendTransitionThreads({
+      const input: BatchTransitionInput = {
         threads: targets.map((target) => ({ thread_id: target.threadId, from: target.from })),
         to,
         snooze_until: snoozeUntil ?? null,
-      })), targets.map((target) => target.threadId));
+      };
+      outcome = await threadsStore.trackListWrite(() => withPersistenceSlot(() =>
+        options.readUndo?.length
+          ? backendTransitionThreads(input, options.readUndo)
+          : backendTransitionThreads(input),
+      ), targets.map((target) => target.threadId));
     } catch (err) {
       const message = backendErrorLabel(err);
       recordFrontendDiagnostic(
@@ -196,6 +205,14 @@ export function useWorkflow() {
     const adopted: WorkflowRowMutation[] = [];
     const discarded: string[] = [];
     const failuresByMessage = new Map<string, number>();
+    const readResults = outcome.read ?? [];
+    options.readResults?.push(...readResults);
+    for (const { thread_id, unread_count } of readResults) {
+      const row = threadsStore.find(thread_id);
+      if (row && row.unreadCount !== unread_count) {
+        adopted.push({ threadId: thread_id, state: to, snoozeUntil, unreadCount: unread_count });
+      }
+    }
     for (const failure of outcome.failed) {
       const target = targetsById.get(failure.thread_id);
       if (!target) continue;

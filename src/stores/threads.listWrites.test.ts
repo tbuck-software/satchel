@@ -716,8 +716,8 @@ describe('list reads and writes in flight', () => {
     vi.mocked(backendGetThreads).mockReset()
       .mockImplementation(async () => [{ ...row('a', A), unread_count: committed ? 0 : 1 }] as never);
     let finish!: () => void;
-    vi.mocked(backendSetThreadsRead).mockReturnValueOnce(new Promise<void>((resolve) => {
-      finish = () => { committed = true; resolve(); };
+    vi.mocked(backendSetThreadsRead).mockReturnValueOnce(new Promise((resolve) => {
+      finish = () => { committed = true; resolve([{ thread_id: 'a', unread_count: 0, undo: null }]); };
     }));
 
     const marking = threads.setThreadsRead(['a'], true);

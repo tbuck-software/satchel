@@ -454,13 +454,13 @@ impl<'a> WebhookRepository<'a> {
         Ok(())
     }
 
-    /// Drops history nobody looks at: delivered rows after a week, failed after a month.
+    /// Drops delivered history after a week, failed and restore-held history after a month.
     pub async fn prune(&self) -> Result<u64, WebhookError> {
         let now = chrono::Utc::now();
         let result = sqlx::query(
             "DELETE FROM webhook_deliveries
              WHERE (status IN ('delivered', 'superseded') AND updated_at < ?)
-                OR (status = 'failed' AND updated_at < ?)",
+                OR (status IN ('failed', 'held_after_restore') AND updated_at < ?)",
         )
         .bind((now - chrono::Duration::days(7)).to_rfc3339())
         .bind((now - chrono::Duration::days(30)).to_rfc3339())

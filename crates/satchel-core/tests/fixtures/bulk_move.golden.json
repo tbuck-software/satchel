@@ -921,6 +921,7 @@
         "payload": {
           "kind": "workflow_marker",
           "marker": "done",
+          "may_have_written": false,
           "threads": [
             {
               "refs": [
@@ -994,6 +995,7 @@
         "payload": {
           "kind": "workflow_marker",
           "marker": "done",
+          "may_have_written": false,
           "threads": [
             {
               "refs": [
@@ -1067,6 +1069,7 @@
         "payload": {
           "kind": "workflow_marker",
           "marker": "done",
+          "may_have_written": false,
           "threads": [
             {
               "refs": [
@@ -3778,6 +3781,7 @@
         "payload": {
           "kind": "workflow_marker",
           "marker": "done",
+          "may_have_written": false,
           "threads": [
             {
               "refs": [
@@ -3851,6 +3855,7 @@
         "payload": {
           "kind": "workflow_marker",
           "marker": "done",
+          "may_have_written": false,
           "threads": [
             {
               "refs": [
@@ -3924,6 +3929,7 @@
         "payload": {
           "kind": "workflow_marker",
           "marker": "done",
+          "may_have_written": false,
           "threads": [
             {
               "refs": [

@@ -15,7 +15,7 @@ function readSql(path) {
   return readFileSync(new URL(`../crates/satchel-core/src/${path}.sql`, import.meta.url), 'utf8');
 }
 
-/** @param {string} snapshot */
+/** Hold externally effective work before the Daily copy can be opened. @param {string} snapshot */
 export function holdImportedSends(snapshot) {
   const queueColumns = sqlite(snapshot, "SELECT name FROM pragma_table_info('sync_queue');").split('\n');
   let holdSends = readSql('backup/hold_sends');
@@ -23,13 +23,15 @@ export function holdImportedSends(snapshot) {
     // Legacy snapshots cannot tell whether a claimed send reached the provider.
     holdSends = holdSends.replaceAll("submission_started_at IS NOT NULL", "status = 'sending'");
   }
-  const hasDraftSchedules = sqlite(
-    snapshot,
-    "SELECT 1 FROM pragma_table_info('messages') WHERE name = 'scheduled_for';",
-  );
+  const accountColumns = sqlite(snapshot, "SELECT name FROM pragma_table_info('accounts');").split('\n');
+  const hasProviders = accountColumns.includes('id') && accountColumns.includes('provider');
+  const folderColumns = sqlite(snapshot, "SELECT name FROM pragma_table_info('folders');").split('\n');
+  const threadColumns = sqlite(snapshot, "SELECT name FROM pragma_table_info('threads');").split('\n');
+  const messageColumns = sqlite(snapshot, "SELECT name FROM pragma_table_info('messages');").split('\n');
+  const taskColumns = sqlite(snapshot, "SELECT name FROM pragma_table_info('tasks');").split('\n');
   const tables = sqlite(
     snapshot,
-    "SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN ('mail_merge_jobs', 'ingest_effects', 'notification_outbox');",
+    "SELECT name FROM sqlite_schema WHERE type = 'table';",
   ).split('\n');
   sqlite(snapshot, [
     'PRAGMA foreign_keys = ON;',
@@ -39,10 +41,31 @@ export function holdImportedSends(snapshot) {
     readSql('backup/preserve_queue_failures'),
     holdSends,
     readSql('backup/hold_sent_copies'),
-    hasDraftSchedules ? readSql('backup/clear_draft_schedules') : '',
+    readSql('db/migrations/0310_restore_work_quarantine'),
+    hasProviders && accountColumns.includes('sync_state')
+      ? readSql('backup/reset_outlook_delete_cursors') : '',
+    hasProviders && ['account_id', 'full_path', 'remote_id', 'uidvalidity'].every((name) => folderColumns.includes(name))
+      ? readSql('db/folders/invalidate_legacy_imap_rename') : '',
+    readSql('backup/archive_sync_actions'),
+    hasProviders && threadColumns.includes('account_id') && threadColumns.includes('remote_workflow_marker')
+      ? readSql('backup/release_snooze_ownership') : '',
+    tables.includes('workflow_marker_observations') ? readSql('backup/reset_marker_observations') : '',
+    tables.includes('discarded_gmail_workflow_marker_refs') ? 'DELETE FROM discarded_gmail_workflow_marker_refs;' : '',
+    messageColumns.includes('scheduled_for') ? readSql('backup/clear_draft_schedules') : '',
+    messageColumns.includes('pending_folder_id') ? readSql('backup/release_mail_projections') : '',
+    tables.includes('sender_sweep_rules') ? readSql('backup/hold_sender_sweep_rules') : '',
+    tables.includes('mail_action_receipts') ? readSql('backup/hold_mail_action_receipts') : '',
     tables.includes('mail_merge_jobs') ? readSql('backup/pause_mail_merge') : '',
     tables.includes('ingest_effects') ? readSql('backup/skip_ingest_rules') : '',
     tables.includes('notification_outbox') ? readSql('backup/clear_notification_intents') : '',
+    tables.includes('webhook_deliveries') ? readSql('backup/hold_webhook_deliveries') : '',
+    tables.includes('calendar_series_splits') ? readSql('backup/hold_calendar_splits') : '',
+    tables.includes('contact_cards') ? readSql('backup/hold_contact_writes') : '',
+    tables.includes('managesieve_accounts') ? readSql('backup/hold_managesieve_pushes') : '',
+    tables.includes('provider_rule_accounts') ? readSql('backup/hold_api_rule_pushes') : '',
+    tables.includes('tasks') ? readSql('backup/hold_task_writes').replaceAll(
+      'delete_confirmed_at IS NULL', taskColumns.includes('delete_confirmed_at') ? 'delete_confirmed_at IS NULL' : '1',
+    ) : '',
     'COMMIT;',
   ].join('\n'));
 }

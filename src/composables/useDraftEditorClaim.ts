@@ -15,29 +15,75 @@ export function useDraftEditorClaim(
   options: { onRefused: () => void },
 ) {
   let claimed: string | null = null;
+  let generation = 0;
+  let pending: Promise<unknown> = Promise.resolve();
+  let watchedClaim: Promise<boolean | undefined> | undefined;
 
-  async function claim(id: string | null) {
-    if (!id || id === claimed || !backendCommandsAvailable()) return;
+  async function releaseClaim(id: string) {
     try {
-      if (await backendClaimDraftEditor(id)) claimed = id;
-      else options.onRefused();
+      await backendReleaseDraftEditor(id);
+    } catch (error) {
+      console.warn('draft editor release failed', error);
+    }
+  }
+
+  async function claim(id: string, requested: number, signal?: AbortSignal) {
+    if (requested !== generation || signal?.aborted || !backendCommandsAvailable()) return;
+    if (id === claimed) return true;
+    try {
+      if (!await backendClaimDraftEditor(id)) return false;
+      // A window holds one claim. Release an obsolete grant before the next request.
+      claimed = null;
+      if (requested !== generation || signal?.aborted) {
+        await releaseClaim(id);
+        return;
+      }
+      claimed = id;
+      return true;
     } catch (error) {
       console.warn('draft editor claim failed', error);
     }
   }
 
-  /** The draft has left this editor (sent, discarded, popped out). */
-  function release() {
+  function releaseHeldClaim() {
     const id = claimed;
     claimed = null;
-    if (!id) return;
-    backendReleaseDraftEditor(id).catch((error: unknown) => {
-      console.warn('draft editor release failed', error);
-    });
+    if (id) pending = pending.then(() => releaseClaim(id));
   }
 
-  watch(draftId, (id) => void claim(id), { immediate: true });
+  /** The draft has left this editor (sent, discarded, popped out). */
+  function release() {
+    generation += 1;
+    watchedClaim = undefined;
+    releaseHeldClaim();
+  }
+
+  /** Preflight reuse without invoking the normal duplicate-window close handler. */
+  function claimForRecovery(id: string, signal: AbortSignal) {
+    if (id === draftId.value && watchedClaim) return watchedClaim;
+    const requested = generation;
+    const result = pending.then(() => claim(id, requested, signal));
+    pending = result;
+    return result;
+  }
+
+  function releaseUnusedRecoveryClaim(id: string) {
+    if (claimed === id && draftId.value !== id) releaseHeldClaim();
+  }
+
+  watch(draftId, (id) => {
+    if (!id) {
+      release();
+      return;
+    }
+    const requested = ++generation;
+    watchedClaim = pending.then(() => claim(id, requested));
+    pending = watchedClaim;
+    void watchedClaim.then((granted) => {
+      if (granted === false && requested === generation) options.onRefused();
+    });
+  }, { immediate: true, flush: 'sync' });
   onBeforeUnmount(release);
 
-  return { release };
+  return { release, claimForRecovery, releaseUnusedRecoveryClaim };
 }

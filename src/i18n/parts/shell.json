@@ -209,7 +209,7 @@
         "close": "Close folder picker",
         "confirmDelete": "Really delete the folder “{name}”?",
         "created": "Folder “{name}” created.",
-        "deleted": "Folder “{name}” deleted.",
+        "deleteQueued": "Deletion requested for “{name}”.",
         "hint": "Favourite folders show up in the sidebar on the left. System labels such as Gmail categories and markers stay hidden.",
         "nameLabel": "Name of the new folder",
         "namePlaceholder": "Folder name",
@@ -217,7 +217,7 @@
         "newFolderShort": "+ Folder",
         "removeFavorite": "Remove from favourites",
         "renameLabel": "New folder name",
-        "renamed": "Folder renamed.",
+        "renamed": "Folder rename requested.",
         "title": "Favourites from all folders"
       },
       "folders": {
@@ -718,7 +718,7 @@
         "close": "Ordnerauswahl schließen",
         "confirmDelete": "Ordner „{name}\" wirklich löschen?",
         "created": "Ordner „{name}\" angelegt.",
-        "deleted": "Ordner „{name}\" gelöscht.",
+        "deleteQueued": "Löschen von „{name}“ angefordert.",
         "hint": "Favorisierte Ordner erscheinen links in der Sidebar. Systemlabels wie Gmail-Kategorien und Marker bleiben ausgeblendet.",
         "nameLabel": "Name des neuen Ordners",
         "namePlaceholder": "Ordnername",
@@ -726,7 +726,7 @@
         "newFolderShort": "+ Ordner",
         "removeFavorite": "Aus Favoriten entfernen",
         "renameLabel": "Neuer Ordnername",
-        "renamed": "Ordner umbenannt.",
+        "renamed": "Umbenennung des Ordners angefordert.",
         "title": "Favoriten aus allen Ordnern"
       },
       "folders": {

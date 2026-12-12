@@ -3,8 +3,14 @@
 //! Queue intent and local presentation commit together. Confirmed provider
 //! identities never change before the queued move has been reconciled.
 
+mod read;
 pub mod sweep;
 pub mod undo;
+
+pub use read::{
+    set_threads_read, set_threads_read_in_transaction, undo_threads_read,
+    undo_threads_read_in_transaction, ReadOutcome, ReadUndoReceipt, ThreadReadResult,
+};
 
 use std::collections::HashMap;
 
@@ -79,7 +85,10 @@ pub struct MoveOutcome {
 pub enum MoveTarget<'a> {
     Folder(&'a str),
     Archive,
+    /// Delete action. A thread already fully in Trash is permanently deleted.
     Trash,
+    /// File in Trash. A thread already there is skipped.
+    MoveToTrash,
     Spam,
     /// Back to the Inbox from Spam: only messages in a Spam folder move, and
     /// the thread returns to the Inbox state.
@@ -188,6 +197,9 @@ pub async fn discard_failed_sync_action(pool: &SqlitePool, id: &str) -> Result<b
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| e.to_string())?;
+    crate::db::folders::invalidate_discarded_legacy_imap_rename(&mut tx, id)
+        .await
+        .map_err(|e| e.to_string())?;
     let row: Option<(String, String, String)> = sqlx::query_as(
         "DELETE FROM sync_queue WHERE id = ? AND status = 'failed'
            AND (action_type = 'sync_draft' OR (action_type = ? AND last_error = ?)
@@ -210,6 +222,14 @@ pub async fn discard_failed_sync_action(pool: &SqlitePool, id: &str) -> Result<b
     let kind = serde_json::from_str::<serde_json::Value>(&payload)
         .ok()
         .and_then(|value| value.get("kind")?.as_str().map(str::to_owned));
+    if action_type == "remote_mutation" && kind.as_deref() == Some("workflow_marker") {
+        crate::sync::workflow_markers::remember_discarded_workflow_marker(
+            &mut tx,
+            &account_id,
+            &payload,
+        )
+        .await?;
+    }
     if action_type == "remote_mutation"
         && matches!(kind.as_deref(), Some("workflow_move" | "blocked_move"))
     {
@@ -428,6 +448,33 @@ pub async fn set_flags_in_transaction(
     starred: Option<bool>,
     prefix: Option<&str>,
 ) -> Result<Vec<String>, String> {
+    let mut queued = match read {
+        Some(is_read) => {
+            set_threads_read_in_transaction(tx, queue, ids, is_read, prefix)
+                .await?
+                .queued
+        }
+        None => Vec::new(),
+    };
+    if let Some(starred) = starred {
+        let star_prefix = prefix
+            .filter(|_| read.is_some())
+            .map(|prefix| format!("{prefix}:star"));
+        queued.extend(
+            set_starred_in_transaction(tx, queue, ids, starred, star_prefix.as_deref().or(prefix))
+                .await?,
+        );
+    }
+    Ok(queued)
+}
+
+async fn set_starred_in_transaction(
+    tx: &mut Transaction<'_, Sqlite>,
+    queue: &SyncQueue,
+    ids: &[String],
+    starred: bool,
+    prefix: Option<&str>,
+) -> Result<Vec<String>, String> {
     ensure_no_pending_move(tx, ids).await?;
     let now = chrono::Utc::now().to_rfc3339();
     let mut groups = HashMap::<String, Vec<MessageRef>>::new();
@@ -447,11 +494,21 @@ pub async fn set_flags_in_transaction(
                 .or_default()
                 .extend(rows.iter().filter_map(Message::remote_ref));
         }
-        sqlx::query("UPDATE messages SET is_read = COALESCE(?, is_read), is_starred = COALESCE(?, is_starred), updated_at = ? WHERE thread_id = ?")
-            .bind(read).bind(starred).bind(&now).bind(id).execute(&mut **tx).await.map_err(|e| e.to_string())?;
+        sqlx::query("UPDATE messages SET is_starred = ?, updated_at = ? WHERE thread_id = ?")
+            .bind(starred)
+            .bind(&now)
+            .bind(id)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| e.to_string())?;
         if rows.is_empty() {
-            sqlx::query("UPDATE threads SET is_starred = COALESCE(?, is_starred), unread_count = CASE WHEN ? = 1 THEN 0 WHEN ? = 0 THEN MAX(1, unread_count) ELSE unread_count END, updated_at = ? WHERE id = ?")
-                .bind(starred).bind(read).bind(read).bind(&now).bind(id).execute(&mut **tx).await.map_err(|e| e.to_string())?;
+            sqlx::query("UPDATE threads SET is_starred = ?, updated_at = ? WHERE id = ?")
+                .bind(starred)
+                .bind(&now)
+                .bind(id)
+                .execute(&mut **tx)
+                .await
+                .map_err(|e| e.to_string())?;
         } else {
             refresh_thread_projection_tx(tx, id, &now)
                 .await
@@ -468,8 +525,8 @@ pub async fn set_flags_in_transaction(
                     &account,
                     RemoteMutationPayload::Flags {
                         refs,
-                        read,
-                        starred,
+                        read: None,
+                        starred: Some(starred),
                         superseded: Vec::new(),
                     },
                     prefix,
@@ -867,6 +924,51 @@ enum MoveScope {
     /// Only those in the Inbox: what a rule run on new mail saw. The
     /// person's sent replies and filed messages stay where they are.
     Inbox,
+    /// A confirmed sender selection still eligible in this transaction.
+    SenderSweep,
+}
+
+/// Run a single bounded sweep batch, keeping the eligibility check and the
+/// move under the same write reservation. A failed batch has no effects.
+async fn move_sweep_threads(
+    pool: &SqlitePool,
+    queue: &SyncQueue,
+    ids: &[String],
+    scope: &crate::db::sender_sweep::SweepScope<'_>,
+    folder_id: Option<&str>,
+    record_undo: bool,
+) -> Result<(Vec<String>, TrashReceipt), String> {
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|error| error.to_string())?;
+    let eligible: std::collections::HashSet<_> = scope
+        .eligible_targets(&mut tx, ids)
+        .await
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(|target| target.thread_id)
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    let ids: Vec<_> = ids
+        .iter()
+        .filter(|id| eligible.contains(*id) && seen.insert(id.as_str()))
+        .cloned()
+        .collect();
+    if ids.is_empty() {
+        return Ok((Vec::new(), TrashReceipt::default()));
+    }
+
+    let target = folder_id.map_or(MoveTarget::MoveToTrash, MoveTarget::Folder);
+    let mut run = BulkMove::new(target, record_undo, MoveScope::SenderSweep);
+    ensure_no_pending_move(&mut tx, &ids).await?;
+    let moved = run.apply(&mut tx, queue, &ids).await?;
+    tx.commit().await.map_err(|error| error.to_string())?;
+    if record_undo && !moved.is_empty() {
+        run.receipt.undo_token = Some(run.receipt_id);
+    }
+    queue.wake_worker();
+    Ok((moved, run.receipt))
 }
 
 /// A rule's move of a thread's Inbox messages into one of its account's
@@ -931,6 +1033,9 @@ impl<'a> BulkMove<'a> {
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(|e| e.to_string())?;
+        // A later batch must resolve and check its destination under its
+        // own write reservation. A cached path can outlive a folder change.
+        self.targets.clear();
         if position == 0 {
             ensure_no_pending_move(&mut tx, all).await?;
             self.check(&mut tx, all).await?;
@@ -1064,6 +1169,12 @@ impl<'a> BulkMove<'a> {
             return Ok(target.clone());
         }
         let resolved = resolve_target(tx, account, provider, &self.target, &self.now).await?;
+        if crate::db::folders::folder_delete_pending(tx, account, &resolved.1)
+            .await
+            .map_err(|error| error.to_string())?
+        {
+            return Err(crate::db::folders::IMAP_FOLDER_DELETE_PENDING.into());
+        }
         self.targets.insert(account.to_string(), resolved.clone());
         Ok(resolved)
     }
@@ -1076,7 +1187,7 @@ impl<'a> BulkMove<'a> {
         tx: &mut Transaction<'_, Sqlite>,
         queue: &SyncQueue,
         ids: &[String],
-    ) -> Result<(), String> {
+    ) -> Result<Vec<String>, String> {
         let threads = thread_accounts(tx, ids).await?;
         let mut messages = thread_messages(tx, ids).await?;
         let mut actions = Vec::new();
@@ -1095,13 +1206,13 @@ impl<'a> BulkMove<'a> {
             let Some((account, provider)) = threads.get(id) else {
                 continue;
             };
-            refresh.push(id.clone());
             let rows = messages.remove(id).unwrap_or_default();
             let pop3 = provider.eq_ignore_ascii_case("pop3");
             let permanent = matches!(self.target, MoveTarget::Trash)
                 && !rows.is_empty()
                 && rows.iter().all(|m| m.folder_type == "trash");
             if permanent {
+                refresh.push(id.clone());
                 if provider.eq_ignore_ascii_case("gmail") {
                     return Err(GMAIL_PERMANENT_DELETE_UNAVAILABLE.into());
                 }
@@ -1136,15 +1247,14 @@ impl<'a> BulkMove<'a> {
                 continue;
             }
             let queue_start = actions.len();
-            if self.record_undo {
-                snapshots.push(id.clone());
-                self.receipt.undo_thread_ids.push(id.clone());
-            }
             let (folder_id, remote, kind) = self.target_for(tx, account, provider).await?;
             let rows = rows
                 .into_iter()
                 .filter(|m| m.source_folder != remote)
-                .filter(|m| self.scope == MoveScope::Thread || m.folder_type == "inbox")
+                .filter(|m| self.scope != MoveScope::Inbox || m.folder_type == "inbox")
+                .filter(|m| {
+                    !matches!(self.target, MoveTarget::MoveToTrash) || m.folder_type != "trash"
+                })
                 .filter(|m| !matches!(self.target, MoveTarget::Inbox) || m.folder_type == "spam")
                 .filter(|m| {
                     !matches!(self.target, MoveTarget::Archive)
@@ -1154,6 +1264,14 @@ impl<'a> BulkMove<'a> {
                         )
                 })
                 .collect::<Vec<_>>();
+            if self.scope == MoveScope::SenderSweep && rows.is_empty() {
+                continue;
+            }
+            refresh.push(id.clone());
+            if self.record_undo {
+                snapshots.push(id.clone());
+                self.receipt.undo_thread_ids.push(id.clone());
+            }
             let refs = rows
                 .iter()
                 .filter_map(Message::remote_ref)
@@ -1216,6 +1334,9 @@ impl<'a> BulkMove<'a> {
             }
         }
 
+        if self.scope == MoveScope::SenderSweep && !refresh.is_empty() {
+            self.open_receipt(tx, &refresh).await?;
+        }
         let now = self.now.as_str();
         if !snapshots.is_empty() {
             sqlx::query(
@@ -1325,7 +1446,8 @@ impl<'a> BulkMove<'a> {
         }
         crate::db::threads::refresh_thread_projections_batch_tx(tx, &refresh, now)
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        Ok(refresh)
     }
 }
 
@@ -1398,7 +1520,7 @@ async fn resolve_target(
     }
     let kind = match target {
         MoveTarget::Archive => "archive",
-        MoveTarget::Trash => "trash",
+        MoveTarget::Trash | MoveTarget::MoveToTrash => "trash",
         MoveTarget::Spam => "spam",
         MoveTarget::Inbox => "inbox",
         MoveTarget::Folder(_) => unreachable!(),

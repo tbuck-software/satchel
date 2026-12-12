@@ -173,6 +173,25 @@ async fn apply(
         {
             return invalidate(tx, receipt_id).await;
         }
+        if current_folder != snapshot.original_folder_id {
+            let original_path: Option<String> = sqlx::query_scalar(
+                "SELECT COALESCE(remote_id, full_path) FROM folders WHERE id = ? AND account_id = ?",
+            )
+            .bind(&snapshot.original_folder_id)
+            .bind(&account)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
+            let Some(original_path) = original_path else {
+                return invalidate(tx, receipt_id).await;
+            };
+            if crate::db::folders::folder_delete_pending(&mut tx, &account, &original_path)
+                .await
+                .map_err(|error| error.to_string())?
+            {
+                return Err(crate::db::folders::IMAP_FOLDER_DELETE_PENDING.into());
+            }
+        }
         if current_folder == snapshot.original_folder_id || provider.eq_ignore_ascii_case("pop3") {
             local_moves.push((
                 snapshot.original_folder_id.clone(),
@@ -495,7 +514,7 @@ mod tests {
         }
     }
     #[tokio::test]
-    async fn folder_move_undo_after_a_confirmed_imap_move_uses_the_replacement_uid() {
+    async fn folder_move_undo_waits_for_a_pending_imap_rename_and_uses_the_replacement_uid() {
         let pool = pool("imap").await;
         add_projects_folder(&pool).await;
         let queue = SyncQueue::new();
@@ -523,6 +542,33 @@ mod tests {
         queue.mark_completed(&pool, &forward.id).await.unwrap();
         let before = workflow_fields(&pool).await;
 
+        crate::db::folders::FolderRepository::new(&pool, &queue)
+            .rename("projects", "Renamed")
+            .await
+            .unwrap();
+        assert_eq!(
+            undo_trash(&pool, &queue, &token).await,
+            Err(crate::db::folders::IMAP_FOLDER_RENAME_UNCONFIRMED.into())
+        );
+        let receipt: (String, Option<String>, i64) = sqlx::query_as(
+            "SELECT state, (SELECT pending_folder_id FROM messages WHERE id = 'target-message'),
+                    (SELECT COUNT(*) FROM sync_queue)
+             FROM mail_action_receipts WHERE id = ?",
+        )
+        .bind(&token)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(receipt, ("available".into(), None, 1));
+
+        let rename = queue.claim_next(&pool).await.unwrap().unwrap();
+        queue
+            .mark_failed_permanent(&pool, &rename.id, "rename refused")
+            .await
+            .unwrap();
+        assert!(super::super::discard_failed_sync_action(&pool, &rename.id)
+            .await
+            .unwrap());
         undo_trash(&pool, &queue, &token).await.expect("undo");
         let reverse = queue.claim_next(&pool).await.unwrap().unwrap();
         assert_eq!(reverse.payload["refs"][0]["remote_id"], "700");

@@ -5,7 +5,7 @@ use async_imap::extensions::idle::IdleResponse;
 use async_imap::imap_proto::{
     types::{
         AttributeValue, Capability, MailboxDatum, MessageSection, NameAttribute, ResponseCode,
-        SectionPath,
+        SectionPath, StatusAttribute,
     },
     Response, Status,
 };
@@ -388,11 +388,19 @@ fn quoted_mailbox(name: &str) -> String {
     format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+#[derive(Debug)]
+struct ListedMailbox {
+    folder: RemoteFolder,
+    delimiter: Option<String>,
+    selectable: bool,
+    has_children: bool,
+}
+
 async fn checked_list<T>(
     session: &mut async_imap::Session<T>,
     command: &str,
     duration: Duration,
-) -> Result<Vec<(RemoteFolder, Option<String>)>, String>
+) -> Result<Vec<ListedMailbox>, String>
 where
     T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
 {
@@ -416,14 +424,22 @@ where
                         NameAttribute::Trash => Some("trash"),
                         _ => None,
                     });
-                folders.push((
-                    RemoteFolder {
+                let extension = |flag: &str| {
+                    name_attributes.iter().any(|attribute| {
+                        matches!(attribute, NameAttribute::Extension(name) if name.eq_ignore_ascii_case(flag))
+                    })
+                };
+                folders.push(ListedMailbox {
+                    folder: RemoteFolder {
                         id: name.to_string(),
                         name: name.to_string(),
                         kind: kind.map(str::to_string),
                     },
-                    delimiter.as_ref().map(ToString::to_string),
-                ));
+                    delimiter: delimiter.as_ref().map(ToString::to_string),
+                    selectable: !name_attributes.contains(&NameAttribute::NoSelect)
+                        && !extension(r"\NonExistent"),
+                    has_children: extension(r"\HasChildren"),
+                });
             }
         }),
     )
@@ -431,6 +447,116 @@ where
     .map_err(|_| "imap LIST timed out".to_string())?
     .map_err(|error| format!("imap LIST failed: {error}"))?;
     Ok(folders)
+}
+
+pub const FOLDER_DELETE_UNVERIFIED: &str = "backend.errors.imapFolderDeleteUnverified";
+const FOLDER_DELETE_HAS_CHILDREN: &str = "backend.errors.imapFolderDeleteHasChildren";
+const FOLDER_DELETE_HAS_MESSAGES: &str = "backend.errors.imapFolderDeleteHasMessages";
+pub(crate) const FOLDER_DELETE_UNCONFIRMED: &str = "backend.errors.imapFolderDeleteUnconfirmed";
+
+/// A folder delete that needs a fresh confirmation rather than a replay.
+pub fn folder_delete_requires_confirmation(error: &str) -> bool {
+    matches!(
+        error,
+        FOLDER_DELETE_UNVERIFIED
+            | FOLDER_DELETE_HAS_CHILDREN
+            | FOLDER_DELETE_HAS_MESSAGES
+            | FOLDER_DELETE_UNCONFIRMED
+    )
+}
+
+async fn delete_empty_mailbox<T>(
+    session: &mut async_imap::Session<T>,
+    path: &str,
+    generation: u32,
+) -> SyncResult<()>
+where
+    T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + std::fmt::Debug + Send,
+{
+    const LIST_ALL: &str = r#"LIST "" "*""#;
+    let duration = ImapProvider::op_timeout();
+    let unverified = || SyncError::Permanent(FOLDER_DELETE_UNVERIFIED.into());
+    // LIST is a pattern match and names can themselves contain wildcards.
+    // Test the literal path and descendants using the server's delimiter.
+    let listing = checked_list(session, LIST_ALL, duration)
+        .await
+        .map_err(|error| {
+            tracing::debug!(%error, "could not verify IMAP deletion listing");
+            unverified()
+        })?;
+    let mut matching = listing.iter().filter(|entry| entry.folder.id == path);
+    let target = matching
+        .next()
+        .filter(|target| target.selectable && target.folder.kind.is_none())
+        .ok_or_else(unverified)?;
+    if matching.next().is_some() {
+        return Err(unverified());
+    }
+    let child_prefix = target
+        .delimiter
+        .as_ref()
+        .map(|delimiter| format!("{path}{delimiter}"));
+    let is_target_or_descendant = |entry: &ListedMailbox| {
+        entry.folder.id == path
+            || child_prefix.as_ref().is_some_and(|prefix| {
+                entry
+                    .folder
+                    .id
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| !rest.is_empty())
+            })
+    };
+    if target.has_children
+        || listing
+            .iter()
+            .any(|entry| entry.folder.id != path && is_target_or_descendant(entry))
+    {
+        return Err(SyncError::Permanent(FOLDER_DELETE_HAS_CHILDREN.into()));
+    }
+
+    let mailbox = quoted_mailbox(path);
+    let status = format!("STATUS {mailbox} (UIDVALIDITY MESSAGES)");
+    let mut replies = Vec::new();
+    let result = timeout(
+        duration,
+        read_checked_command(session, &status, |response| {
+            if let Response::MailboxData(MailboxDatum::Status { mailbox, status }) = response {
+                if mailbox == path {
+                    use StatusAttribute::{Messages, UidValidity};
+                    replies.push(match status.as_slice() {
+                        [UidValidity(validity), Messages(count)]
+                        | [Messages(count), UidValidity(validity)] => Some((*validity, *count)),
+                        _ => None,
+                    });
+                }
+            }
+        }),
+    )
+    .await;
+    let [Some((validity, count))] = replies.as_slice() else {
+        return Err(unverified());
+    };
+    if !matches!(result, Ok(Ok(()))) || *validity != generation {
+        return Err(unverified());
+    }
+    if *count != 0 {
+        return Err(SyncError::Permanent(FOLDER_DELETE_HAS_MESSAGES.into()));
+    }
+
+    // IMAP has no conditional DELETE. Send it immediately after STATUS to
+    // limit the window in which another client can change the mailbox.
+    if !matches!(timeout(duration, session.delete(path)).await, Ok(Ok(()))) {
+        return Err(SyncError::Permanent(FOLDER_DELETE_UNCONFIRMED.into()));
+    }
+    // Some servers leave a dangling subscription. Only clean up after an
+    // acknowledged DELETE and a fresh listing where the path is still absent.
+    if checked_list(session, LIST_ALL, duration)
+        .await
+        .is_ok_and(|listing| !listing.iter().any(is_target_or_descendant))
+    {
+        let _ = timeout(duration, session.unsubscribe(path)).await;
+    }
+    Ok(())
 }
 
 async fn collect_sync_fetch<T>(
@@ -1226,8 +1352,8 @@ impl ImapProvider {
             .await
             .ok()?
             .into_iter()
-            .find(|(folder, _)| folder.name.eq_ignore_ascii_case("INBOX"))
-            .map(|(folder, delimiter)| (folder.name, delimiter))
+            .find(|entry| entry.folder.name.eq_ignore_ascii_case("INBOX"))
+            .map(|entry| (entry.folder.name, entry.delimiter))
     }
 
     async fn select_draft_folder(
@@ -2697,7 +2823,7 @@ impl ImapProvider {
         let mut folders = checked_list(&mut session, r#"LIST "" "*""#, Self::op_timeout())
             .await?
             .into_iter()
-            .map(|(folder, _)| folder)
+            .map(|entry| entry.folder)
             .collect::<Vec<_>>();
 
         if folders.is_empty() {
@@ -3351,6 +3477,8 @@ impl MailProvider for ImapProvider {
         from_path: &str,
         to_path: &str,
     ) -> crate::sync::errors::SyncResult<()> {
+        use async_imap::error::Error;
+
         let from_path = from_path.trim();
         let to_path = to_path.trim();
         if from_path.is_empty() || to_path.is_empty() {
@@ -3358,31 +3486,43 @@ impl MailProvider for ImapProvider {
         }
 
         let mut session = self.login_session().await?;
-        timeout(Self::op_timeout(), session.rename(from_path, to_path))
-            .await
-            .map_err(|_| format!("imap RENAME {from_path} timed out"))?
-            .map_err(|err| format!("imap RENAME {from_path} -> {to_path} failed: {err}"))?;
+        let command = format!(
+            "RENAME {} {}",
+            quoted_mailbox(from_path),
+            quoted_mailbox(to_path)
+        );
+        match timeout(
+            Self::op_timeout(),
+            read_checked_command(&mut session, &command, |_| {}),
+        )
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(err @ (Error::No(_) | Error::Bad(_) | Error::Validate(_)))) => {
+                return Err(format!("imap RENAME {from_path} -> {to_path} failed: {err}").into());
+            }
+            other => {
+                tracing::debug!(?other, "IMAP RENAME outcome could not be confirmed");
+                return Err(SyncError::Permanent(
+                    crate::db::folders::IMAP_FOLDER_RENAME_UNCONFIRMED.into(),
+                ));
+            }
+        }
         let _ = timeout(Self::op_timeout(), session.subscribe(to_path)).await;
         let _ = timeout(Self::op_timeout(), session.logout()).await;
         Ok(())
     }
 
-    async fn delete_folder(&self, path: &str) -> crate::sync::errors::SyncResult<()> {
-        let path = path.trim();
-        if path.is_empty() {
-            return Err("folder name is empty".into());
+    async fn delete_folder(&self, path: &str, uidvalidity: Option<u32>) -> SyncResult<()> {
+        let generation = uidvalidity
+            .filter(|value| *value != 0)
+            .ok_or_else(|| SyncError::Permanent(FOLDER_DELETE_UNVERIFIED.into()))?;
+        if path.trim().is_empty() || path.eq_ignore_ascii_case("INBOX") {
+            return Err(SyncError::Permanent(FOLDER_DELETE_UNVERIFIED.into()));
         }
 
         let mut session = self.login_session().await?;
-        // Unsubscribe first: DELETE on a subscribed mailbox leaves a dangling
-        // subscription on several servers (Dovecot among them).
-        let _ = timeout(Self::op_timeout(), session.unsubscribe(path)).await;
-        timeout(Self::op_timeout(), session.delete(path))
-            .await
-            .map_err(|_| format!("imap DELETE {path} timed out"))?
-            .map_err(|err| format!("imap DELETE {path} failed: {err}"))?;
-        let _ = timeout(Self::op_timeout(), session.logout()).await;
-        Ok(())
+        delete_empty_mailbox(&mut session, path, generation).await
     }
 
     async fn move_messages(
@@ -6509,8 +6649,11 @@ impl MarkerTally {
                     .iter()
                     .copied()
                     .collect::<std::collections::HashSet<_>>();
-                // Chunks before the interruption were accepted: in INBOX that
-                // shows the server takes keywords, whatever stopped the rest.
+                // Keep both verdicts. Earlier chunks still need recording,
+                // and a later definite INBOX refusal starts the retry hold.
+                if refused && folder.eq_ignore_ascii_case("INBOX") {
+                    self.refused_in_inbox = true;
+                }
                 if self.adds_keywords
                     && folder.eq_ignore_ascii_case("INBOX")
                     && written.iter().any(|target| !skipped.contains(target))
@@ -9037,6 +9180,125 @@ Content-Type: text/html\r\n\r\n\
         (chunk_session(address).await, server)
     }
 
+    const DELETE_LIST: &str = r#"LIST "" "*""#;
+    const DELETE_STATUS: &str = r#"STATUS "Work%" (UIDVALIDITY MESSAGES)"#;
+    const DELETE_TARGET: &str = "* LIST () \".\" \"Work%\"\r\n";
+    const DELETE_EMPTY: &str = "* STATUS \"Work%\" (MESSAGES 0 UIDVALIDITY 71)\r\n";
+
+    async fn delete_with_script(script: &[(&str, &str, &'static str)]) -> super::SyncResult<()> {
+        let (mut session, server) = scripted_mailbox(
+            script
+                .iter()
+                .map(|&(command, data, verdict)| (command.into(), data.into(), verdict))
+                .collect(),
+        )
+        .await;
+        let result = super::delete_empty_mailbox(&mut session, "Work%", 71).await;
+        drop(session);
+        server.await.unwrap();
+        result
+    }
+
+    #[tokio::test]
+    async fn folder_deletion_requires_the_exact_empty_generation() {
+        for (status, verdict, expected_error) in [
+            (
+                "* STATUS \"Work%\" (UIDVALIDITY 72 MESSAGES 0)\r\n",
+                "OK status",
+                super::FOLDER_DELETE_UNVERIFIED,
+            ),
+            (
+                "* STATUS \"Work%\" (UIDVALIDITY 71 MESSAGES 1)\r\n",
+                "OK status",
+                super::FOLDER_DELETE_HAS_MESSAGES,
+            ),
+            (
+                "* STATUS \"WorkX\" (UIDVALIDITY 71 MESSAGES 0)\r\n",
+                "OK status",
+                super::FOLDER_DELETE_UNVERIFIED,
+            ),
+            (
+                "* STATUS \"Work%\" (UIDVALIDITY 71)\r\n",
+                "OK status",
+                super::FOLDER_DELETE_UNVERIFIED,
+            ),
+            (
+                "* STATUS \"Work%\" (UIDVALIDITY 71)\r\n* STATUS \"Work%\" (MESSAGES 0)\r\n",
+                "OK status",
+                super::FOLDER_DELETE_UNVERIFIED,
+            ),
+            (
+                DELETE_EMPTY,
+                "NO status refused",
+                super::FOLDER_DELETE_UNVERIFIED,
+            ),
+        ] {
+            let result = delete_with_script(&[
+                (DELETE_LIST, DELETE_TARGET, "OK list"),
+                (DELETE_STATUS, status, verdict),
+            ])
+            .await;
+            assert_eq!(
+                result,
+                Err(super::SyncError::Permanent(expected_error.into()))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn folder_deletion_uses_the_server_hierarchy_and_requires_a_complete_listing() {
+        for (listing, verdict, expected_error) in [
+            (
+                "* LIST () \".\" \"Work%\"\r\n* LIST (\\Noselect) \".\" \"Work%.Child.Grandchild\"\r\n",
+                "OK list",
+                super::FOLDER_DELETE_HAS_CHILDREN,
+            ),
+            (
+                "* LIST (\\HasChildren) \".\" \"Work%\"\r\n",
+                "OK list",
+                super::FOLDER_DELETE_HAS_CHILDREN,
+            ),
+            (
+                "* LIST () \".\" \"WorkX\"\r\n",
+                "OK list",
+                super::FOLDER_DELETE_UNVERIFIED,
+            ),
+            (DELETE_TARGET, "NO incomplete", super::FOLDER_DELETE_UNVERIFIED),
+        ] {
+            let result = delete_with_script(&[(DELETE_LIST, listing, verdict)]).await;
+            assert_eq!(result, Err(super::SyncError::Permanent(expected_error.into())));
+        }
+    }
+
+    #[tokio::test]
+    async fn folder_deletion_cleans_up_only_a_subscription_to_an_absent_path() {
+        let listing = "* LIST () \".\" \"Work%\"\r\n* LIST () \".\" \"WorkX.Child\"\r\n";
+        let confirmed = [
+            (DELETE_LIST, listing, "OK list"),
+            (DELETE_STATUS, DELETE_EMPTY, "OK status"),
+            (r#"DELETE "Work%""#, "", "OK deleted"),
+        ];
+        let mut absent = confirmed.to_vec();
+        absent.extend([
+            (DELETE_LIST, "", "OK list"),
+            (r#"UNSUBSCRIBE "Work%""#, "", "OK unsubscribed"),
+        ]);
+        assert_eq!(delete_with_script(&absent).await, Ok(()));
+
+        let mut recreated = confirmed.to_vec();
+        recreated.push((DELETE_LIST, DELETE_TARGET, "OK list"));
+        assert_eq!(delete_with_script(&recreated).await, Ok(()));
+
+        let mut refused = confirmed;
+        refused[2].2 = "NO delete refused";
+        assert_eq!(
+            delete_with_script(&refused).await,
+            Err(super::SyncError::Permanent(
+                super::FOLDER_DELETE_UNCONFIRMED.into()
+            ))
+        );
+    }
+
     fn mailbox_provider() -> super::ImapProvider {
         super::ImapProvider::from_account_config(
             r#"{"host":"mail.example.test","password":"fixture"}"#,
@@ -10328,12 +10590,11 @@ Content-Type: text/html\r\n\r\n\
                 refused: true,
             }
         );
-        // A refusal leaves the rest refused, not skipped; INBOX shows the
-        // server took the first chunk's keywords.
+        // The accepted first chunk and the subsequent refusal both count.
         let mut refused = super::MarkerTally::new(1001, true);
         refused.add("INBOX", &group, outcome.clone());
         let refused = refused.report();
-        assert!(refused.applied_in_inbox && !refused.refused_in_inbox);
+        assert!(refused.applied_in_inbox && refused.refused_in_inbox);
         assert_eq!(
             refused.targets[1000],
             crate::providers::traits::WorkflowMarkerWrite::Refused

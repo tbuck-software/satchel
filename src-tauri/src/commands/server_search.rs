@@ -256,6 +256,33 @@ pub(crate) async fn fetch_server_search_hit_impl(
     pool: &SqlitePool,
     input: &FetchServerHitInput,
 ) -> Result<FetchedServerHit, String> {
+    if let Some(existing) = load_local_hit(pool, input).await? {
+        return Ok(existing);
+    }
+
+    // A new hit imports flags and workflow labels, just like a mailbox
+    // snapshot. Do not let a queued write settle between fetch and ingest.
+    crate::sync::mailbox_sync::account_run_exclusive(&input.account_id, async {
+        #[cfg(target_os = "android")]
+        {
+            let lease =
+                crate::sync::leases::CrossProcessSyncLease::acquire(pool, &input.account_id)
+                    .await?
+                    .ok_or("backend.errors.mailboxSyncBusy")?;
+            let result = lease.run(fetch_missing_hit(pool, input)).await;
+            lease.release().await;
+            result
+        }
+        #[cfg(not(target_os = "android"))]
+        fetch_missing_hit(pool, input).await
+    })
+    .await
+}
+
+async fn load_local_hit(
+    pool: &SqlitePool,
+    input: &FetchServerHitInput,
+) -> Result<Option<FetchedServerHit>, String> {
     // Keep the existing identity and local state. The normal body loader also
     // handles retained headers whose bodies have been evicted, and short-circuits
     // for cached bodies without contacting the provider.
@@ -267,6 +294,18 @@ pub(crate) async fn fetch_server_search_hit_impl(
         )
         .await
         .map_err(|err| err.encoded())?;
+        return Ok(Some(existing));
+    }
+
+    Ok(None)
+}
+
+async fn fetch_missing_hit(
+    pool: &SqlitePool,
+    input: &FetchServerHitInput,
+) -> Result<FetchedServerHit, String> {
+    // The mailbox run we waited for may already have imported the hit.
+    if let Some(existing) = load_local_hit(pool, input).await? {
         return Ok(existing);
     }
 

@@ -197,6 +197,19 @@ describe('sender sweep dialog', () => {
     }));
   });
 
+  it('shows a copied rule as paused and only saves it on explicit resume', async () => {
+    harness.rules = [rule({ held_after_restore: true, keep_latest: true })];
+    await open({ accountId: 'acc-1', email: 'news@shop.example', focus: 'rule' });
+    expect(dialog().textContent).toContain('This copied rule is paused.');
+    expect(backendUpsertSweepRule).not.toHaveBeenCalled();
+    button('Save and resume').click();
+    await flushPromises();
+    expect(backendUpsertSweepRule).toHaveBeenCalledWith({
+      account_id: 'acc-1', sender_email: 'news@shop.example', action: 'archive',
+      older_than_days: 30, keep_latest: true, target_folder_id: null,
+    });
+  });
+
   it('edits and removes an existing rule', async () => {
     harness.rules = [rule({ action: 'trash', older_than_days: 10, keep_latest: true })];
     await open({ accountId: 'acc-1', email: 'news@shop.example' });

@@ -123,7 +123,9 @@ async fn queued(pool: &SqlitePool) -> Vec<QueuedRow> {
     .expect("queue")
     .into_iter()
     .map(|(id, payload)| match serde_json::from_str(&payload).expect("payload") {
-        RemoteMutationPayload::WorkflowMarker { threads, marker } => (
+        RemoteMutationPayload::WorkflowMarker {
+            threads, marker, ..
+        } => (
             id,
             marker,
             threads.iter().map(|t| t.thread_id.clone()).collect(),
@@ -196,10 +198,10 @@ async fn record(pool: &SqlitePool, marker: &WorkflowMarker) {
 }
 
 async fn pull(pool: &SqlitePool) -> bool {
-    !reconcile_remote_workflow_markers(pool, &HashSet::from(["t".to_string()]))
-        .await
-        .expect("reconcile")
-        .is_empty()
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let applied = reconcile_thread(&mut tx, "t").await.unwrap();
+    tx.commit().await.unwrap();
+    applied
 }
 
 fn snooze_at(wake: chrono::DateTime<Utc>, generation: u8) -> WorkflowMarker {
@@ -308,6 +310,149 @@ async fn a_marker_in_flight_is_followed_by_the_new_one() {
 }
 
 #[tokio::test]
+async fn individual_and_bulk_retries_keep_only_threads_with_current_intent() {
+    let pool = pool("imap").await;
+    let queue = SyncQueue::new();
+    thread(&pool, "other").await;
+    message(&pool, "m2", "other", "INBOX", "42", None).await;
+    thread(&pool, "solo").await;
+    message(&pool, "m3", "solo", "INBOX", "43", None).await;
+    let marker = snooze_at(Utc::now() + Duration::hours(3), 1);
+    let shared = push(&pool, marker).await.remove(0);
+    assert_eq!(push_for(&pool, "other", marker).await, vec![shared.clone()]);
+    queue
+        .mark_failed_permanent(&pool, &shared, "failed")
+        .await
+        .unwrap();
+    let single = push_for(&pool, "solo", WorkflowMarker::Done)
+        .await
+        .remove(0);
+    queue
+        .mark_failed_permanent(&pool, &single, "failed")
+        .await
+        .unwrap();
+
+    // Choosing Inbox needs no write. It must still remove older work, even
+    // when the account cannot send markers at the moment.
+    record_inbox_keyword_support(&pool, "acc", KeywordSupport::NotAllowed)
+        .await
+        .unwrap();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    assert!(enqueue_workflow_markers_in_transaction(
+        &mut tx,
+        &queue,
+        &["t".into(), "solo".into(), "t".into()],
+        &WorkflowMarker::None,
+        None,
+    )
+    .await
+    .unwrap()
+    .is_empty());
+    tx.commit().await.unwrap();
+
+    assert!(!queue
+        .requeue_failed_sync_action(&pool, &single)
+        .await
+        .unwrap());
+    assert!(queue
+        .requeue_failed_sync_action(&pool, &shared)
+        .await
+        .unwrap());
+    queue
+        .mark_failed_permanent(&pool, &shared, "failed")
+        .await
+        .unwrap();
+    assert_eq!(
+        queue.requeue_failed_remote_mutations(&pool).await.unwrap(),
+        1
+    );
+    let action = queue.claim_next(&pool).await.unwrap().unwrap();
+    assert_eq!(action.id, shared);
+    let RemoteMutationPayload::WorkflowMarker {
+        threads,
+        marker: retried,
+        ..
+    } = serde_json::from_value(action.payload).unwrap()
+    else {
+        panic!("expected a marker row");
+    };
+    assert_eq!(retried, marker);
+    assert_eq!(threads.len(), 1);
+    assert_eq!(threads[0].thread_id, "other");
+    assert_eq!(threads[0].refs[0].remote_id, "42");
+}
+
+#[tokio::test]
+async fn a_marker_that_fails_after_an_undo_cannot_retry_the_undone_thread() {
+    let pool = pool("imap").await;
+    let queue = SyncQueue::new();
+    thread(&pool, "other").await;
+    message(&pool, "m2", "other", "INBOX", "42", None).await;
+    let marker = snooze_at(Utc::now() + Duration::hours(3), 1);
+    let shared = push(&pool, marker).await.remove(0);
+    push_for(&pool, "other", marker).await;
+    queue.claim_ready(&pool, &shared).await.unwrap().unwrap();
+    assert_eq!(push(&pool, WorkflowMarker::None).await.len(), 1);
+    queue
+        .mark_failed_permanent(&pool, &shared, "failed")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        queue.requeue_failed_remote_mutations(&pool).await.unwrap(),
+        1
+    );
+    let retry = queue.claim_ready(&pool, &shared).await.unwrap().unwrap();
+    let RemoteMutationPayload::WorkflowMarker { threads, .. } =
+        serde_json::from_value(retry.payload).unwrap()
+    else {
+        panic!("expected a marker row");
+    };
+    let targets = retain_current_entries(&pool, threads).await.unwrap();
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].thread_id, "other");
+}
+
+#[tokio::test]
+async fn undo_compensates_after_recovering_an_interrupted_marker_attempt() {
+    let pool = pool("gmail").await;
+    let queue = SyncQueue::new();
+    let snooze = snooze_at(Utc::now() + Duration::hours(3), 1);
+    let initial = push(&pool, snooze).await.remove(0);
+    queue.claim_ready(&pool, &initial).await.unwrap().unwrap();
+    // The provider may have accepted the write, but the worker never
+    // recorded its answer and the next process only sees the queue row.
+    record_marker_attempt(&pool, "acc", &initial)
+        .await
+        .unwrap()
+        .unwrap();
+    sqlx::query("UPDATE sync_queue SET sending_session = 'departed' WHERE id = ?")
+        .bind(&initial)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(queue.reset_sending(&pool).await.unwrap(), 1);
+    assert_eq!(state(&pool).await.2, None);
+
+    let clear = push(&pool, WorkflowMarker::None).await.remove(0);
+    let pending = queue.peek_next_ready(&pool).await.unwrap().unwrap();
+    assert_eq!(pending.id, clear);
+    assert_eq!(
+        queued_threads_at(&pool, &clear).await[0].refs[0].remote_id,
+        "41"
+    );
+    // If even the compensating clear fails, a pull must not revive the
+    // withdrawn snooze while the clear is waiting for manual retry.
+    queue
+        .mark_failed_permanent(&pool, &clear, "provider refused the clear")
+        .await
+        .unwrap();
+    set_server(&pool, &snooze).await;
+    assert!(!pull(&pool).await);
+    assert_eq!(state(&pool).await.0, "inbox");
+}
+
+#[tokio::test]
 async fn each_imap_snooze_takes_the_other_generation() {
     let pool = pool("imap").await;
     let wake = Utc::now() + Duration::hours(3);
@@ -359,11 +504,76 @@ async fn a_refused_inbox_store_stays_local_only_whatever_the_flags_say() {
         None,
         "a refused write is not recorded"
     );
-    // INBOX still lists `\*`; that does not undo a refused STORE.
+    // Neither losing nor regaining keyword support can shorten the hold.
+    record_inbox_keyword_support(&pool, "acc", KeywordSupport::NotAllowed)
+        .await
+        .unwrap();
+    assert_eq!(reasons(&pool).await, [REASON_NO_CUSTOM_KEYWORDS]);
     record_inbox_keyword_support(&pool, "acc", KeywordSupport::Allowed)
         .await
         .unwrap();
-    assert_eq!(local_only(&pool).await, vec!["acc".to_string()]);
+    assert_eq!(reasons(&pool).await, [REASON_STORE_REFUSED]);
+
+    record_inbox_keyword_support(&pool, "acc", KeywordSupport::NotAllowed)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE account_workflow_sync SET checked_at = '2000-01-01T00:00:00Z'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(reasons(&pool).await, [REASON_NO_CUSTOM_KEYWORDS]);
+    record_inbox_keyword_support(&pool, "acc", KeywordSupport::Allowed)
+        .await
+        .unwrap();
+    assert!(local_only(&pool).await.is_empty());
+}
+
+#[tokio::test]
+async fn an_allowed_snapshot_cannot_overwrite_a_refusal_at_the_point_of_update() {
+    let pool = pool("imap").await;
+    // At INSERT time, inject the state a concurrent STORE just committed.
+    // A separate read of the verdict would already have seen an empty table.
+    sqlx::query(
+        "CREATE TRIGGER fresh_refusal BEFORE INSERT ON account_workflow_sync
+         WHEN NEW.mode = 'server' BEGIN
+             INSERT INTO account_workflow_sync(account_id, mode, reason, checked_at)
+             VALUES (NEW.account_id, 'local_only', 'store_refused', NEW.checked_at);
+         END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    record_inbox_keyword_support(&pool, "acc", KeywordSupport::Allowed)
+        .await
+        .unwrap();
+    assert_eq!(reasons(&pool).await, [REASON_STORE_REFUSED]);
+}
+
+#[tokio::test]
+async fn recheck_expands_refs_before_looking_up_messages() {
+    let pool = pool("imap").await;
+    let plan = sqlx::query_as::<_, (i64, i64, i64, String)>(&format!(
+        "EXPLAIN QUERY PLAN {MARK_APPLIED_COPIES_FOR_RECHECK}"
+    ))
+    .bind("[]")
+    .bind("acc")
+    .fetch_all(&pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|(_, _, _, detail)| detail)
+    .collect::<Vec<_>>();
+    let refs = plan
+        .iter()
+        .position(|detail| detail.contains("SCAN r VIRTUAL TABLE"));
+    let lookup = plan.iter().position(|detail| {
+        detail.contains("idx_messages_account_remote")
+            && detail.contains("account_id=? AND remote_id=?")
+    });
+    assert!(
+        matches!((refs, lookup), (Some(refs), Some(lookup)) if refs < lookup),
+        "{plan:?}"
+    );
 }
 
 #[tokio::test]
@@ -400,8 +610,291 @@ async fn an_accepted_write_is_recorded_per_thread() {
     assert!(local_only(&pool).await.is_empty());
 }
 
-/// A provider that refuses every write the way a full keyword table does.
-struct RefusingProvider;
+#[tokio::test]
+async fn a_confirmed_snooze_is_rechecked_only_on_a_fresh_marker_observation() {
+    use crate::providers::traits::RemoteMessageState;
+    use crate::sync::folder_reconcile::{
+        reconcile_imap_folder_delta, reconcile_imap_folder_snapshot,
+    };
+
+    let pool = pool("imap").await;
+    let marker = snooze_at(Utc::now() + Duration::hours(3), 1);
+    message(&pool, "m3", "t", "INBOX", "42", None).await;
+    sqlx::query("UPDATE threads SET workflow_state = 'snoozed', snooze_until = ?")
+        .bind((Utc::now() + Duration::hours(3)).to_rfc3339())
+        .execute(&pool)
+        .await
+        .unwrap();
+    mark_snapshot_baseline(&pool, "acc").await.unwrap();
+    let id = push(&pool, marker).await.remove(0);
+    let threads = queued_threads(&pool).await;
+    // This copy has the same UID in another mailbox but was not in the write.
+    message(&pool, "m2", "t", "Archive", "41", None).await;
+    apply_marker_report(
+        &pool,
+        "acc",
+        &threads,
+        &marker,
+        &report(WorkflowMarkerWrite::Applied, false, true),
+    )
+    .await
+    .unwrap();
+    SyncQueue::new().mark_completed(&pool, &id).await.unwrap();
+    let mut observed = RemoteMessageState {
+        remote_id: "41".into(),
+        is_read: Some(false),
+        is_starred: Some(false),
+        workflow_marker: None,
+    };
+    let changes = reconcile_imap_folder_delta(
+        &pool,
+        "acc",
+        "INBOX",
+        "INBOX",
+        std::slice::from_ref(&observed),
+        &[],
+        Some(7),
+    )
+    .await
+    .unwrap();
+    assert!(changes.marker_threads.is_empty());
+    assert_eq!(state(&pool).await.0, "snoozed");
+
+    observed.workflow_marker = Some(WorkflowMarker::None);
+    let changes = reconcile_imap_folder_snapshot(
+        &pool,
+        "acc",
+        "Archive",
+        "Archive",
+        std::slice::from_ref(&observed),
+        Some(7),
+    )
+    .await
+    .unwrap();
+    assert!(changes.marker_threads.is_empty());
+
+    observed.workflow_marker = Some(imap_snooze(1));
+    let changes = reconcile_imap_folder_delta(
+        &pool,
+        "acc",
+        "INBOX",
+        "INBOX",
+        std::slice::from_ref(&observed),
+        &[],
+        Some(7),
+    )
+    .await
+    .unwrap();
+    assert!(
+        reconcile_remote_workflow_markers(&pool, &changes.marker_threads)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(state(&pool).await.0, "snoozed");
+
+    let cleared = RemoteMessageState {
+        remote_id: "42".into(),
+        workflow_marker: Some(WorkflowMarker::None),
+        ..observed.clone()
+    };
+    let changes = reconcile_imap_folder_delta(
+        &pool,
+        "acc",
+        "INBOX",
+        "INBOX",
+        std::slice::from_ref(&cleared),
+        &[],
+        Some(7),
+    )
+    .await
+    .unwrap();
+    let applied = reconcile_remote_workflow_markers(&pool, &changes.marker_threads)
+        .await
+        .unwrap();
+    assert_eq!(applied, HashSet::from(["t".to_string()]));
+    assert_eq!(state(&pool).await, ("inbox".to_string(), None, None));
+
+    let unchanged = reconcile_imap_folder_snapshot(
+        &pool,
+        "acc",
+        "INBOX",
+        "INBOX",
+        &[observed, cleared],
+        Some(7),
+    )
+    .await
+    .unwrap();
+    assert!(unchanged.marker_threads.is_empty());
+}
+
+#[tokio::test]
+async fn a_newer_local_todo_supersedes_an_interrupted_server_snooze() {
+    use crate::workflow::transitions::{transition_thread_inner, TransitionInput};
+
+    let pool = pool("gmail").await;
+    let queue = SyncQueue::new();
+    let future = snooze_at(Utc::now() + Duration::hours(2), 1);
+    set_server(&pool, &future).await;
+    thread(&pool, "other").await;
+    message(
+        &pool,
+        "m2",
+        "other",
+        "INBOX",
+        "42",
+        Some(&future.as_db_value()),
+    )
+    .await;
+    let mut tx = pool.begin().await.unwrap();
+    for message in ["m1", "m2"] {
+        record_workflow_marker_observation(&mut tx, "acc", message)
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+
+    transition_thread_inner(
+        &pool,
+        &queue,
+        TransitionInput {
+            thread_id: "t".into(),
+            from: WorkflowState::Inbox,
+            to: WorkflowState::Todo,
+            snooze_until: None,
+        },
+    )
+    .await
+    .unwrap();
+    let remaining: Vec<String> =
+        sqlx::query_scalar("SELECT message_id FROM workflow_marker_observations")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(remaining, ["m2"]);
+    // The local selection also supersedes the newly observed server label.
+    // Even after the queue settles it must survive replay of the other thread.
+    let rows = queued(&pool).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].1, WorkflowMarker::None);
+    queue.mark_completed(&pool, &rows[0].0).await.unwrap();
+    let applied = replay_workflow_marker_observations(&pool, "acc")
+        .await
+        .unwrap();
+    assert_eq!(applied, HashSet::from(["other".to_string()]));
+    assert_eq!(state(&pool).await.0, "todo");
+}
+
+#[tokio::test]
+async fn a_committed_snapshot_clear_replays_after_interrupted_reconciliation() {
+    use crate::providers::traits::RemoteMessageState;
+    use crate::sync::folder_reconcile::reconcile_imap_folder_snapshot;
+
+    let pool = pool("imap").await;
+    let wake = Utc::now() + Duration::hours(3);
+    let marker = snooze_at(wake, 1);
+    sqlx::query("UPDATE threads SET workflow_state = 'snoozed', snooze_until = ?")
+        .bind(wake.to_rfc3339())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let id = push(&pool, marker).await.remove(0);
+    apply_marker_report(
+        &pool,
+        "acc",
+        &queued_threads(&pool).await,
+        &marker,
+        &report(WorkflowMarkerWrite::Applied, false, true),
+    )
+    .await
+    .unwrap();
+    SyncQueue::new().mark_completed(&pool, &id).await.unwrap();
+    let cleared = [RemoteMessageState {
+        remote_id: "41".into(),
+        is_read: Some(false),
+        is_starred: Some(false),
+        workflow_marker: Some(WorkflowMarker::None),
+    }];
+
+    // The FLAGS write commits, but the process never uses its returned IDs.
+    reconcile_imap_folder_snapshot(&pool, "acc", "INBOX", "INBOX", &cleared, Some(7))
+        .await
+        .unwrap();
+    assert_eq!(state(&pool).await.0, "snoozed");
+    let unchanged =
+        reconcile_imap_folder_snapshot(&pool, "acc", "INBOX", "INBOX", &cleared, Some(7))
+            .await
+            .unwrap();
+    assert!(unchanged.marker_threads.is_empty());
+
+    sqlx::query(
+        "CREATE TRIGGER interrupt_reconciliation BEFORE INSERT ON workflow_events
+         BEGIN SELECT RAISE(ABORT, 'interrupted'); END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(replay_workflow_marker_observations(&pool, "acc")
+        .await
+        .is_err());
+    assert_eq!(state(&pool).await.0, "snoozed");
+    sqlx::query("DROP TRIGGER interrupt_reconciliation")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let applied = replay_workflow_marker_observations(&pool, "acc")
+        .await
+        .unwrap();
+    assert_eq!(applied, HashSet::from(["t".to_string()]));
+    assert_eq!(state(&pool).await, ("inbox".to_string(), None, None));
+    assert!(replay_workflow_marker_observations(&pool, "acc")
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn a_local_only_snapshot_observation_cannot_replay_after_markers_are_reenabled() {
+    use crate::providers::traits::RemoteMessageState;
+    use crate::sync::folder_reconcile::reconcile_imap_folder_snapshot;
+
+    let pool = pool("imap").await;
+    let marker = imap_snooze(1);
+    set_server(&pool, &marker).await;
+    mark_snapshot_baseline(&pool, "acc").await.unwrap();
+    assert!(pull(&pool).await);
+    record_inbox_keyword_support(&pool, "acc", KeywordSupport::NotAllowed)
+        .await
+        .unwrap();
+    reconcile_imap_folder_snapshot(
+        &pool,
+        "acc",
+        "INBOX",
+        "INBOX",
+        &[RemoteMessageState {
+            remote_id: "41".into(),
+            is_read: Some(false),
+            is_starred: Some(false),
+            workflow_marker: Some(WorkflowMarker::None),
+        }],
+        Some(7),
+    )
+    .await
+    .unwrap();
+    record_inbox_keyword_support(&pool, "acc", KeywordSupport::Allowed)
+        .await
+        .unwrap();
+    assert!(replay_workflow_marker_observations(&pool, "acc")
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(state(&pool).await.0, "snoozed");
+}
+
+/// A provider that refuses its first write the way a full keyword table does.
+#[derive(Default)]
+struct RefusingProvider(std::sync::atomic::AtomicUsize);
 
 #[async_trait::async_trait]
 impl MailProvider for RefusingProvider {
@@ -443,10 +936,16 @@ impl MailProvider for RefusingProvider {
         targets: &[MarkerTarget],
         _: &WorkflowMarker,
     ) -> crate::sync::errors::SyncResult<WorkflowMarkerReport> {
+        let refused = self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0;
+        let outcome = if refused {
+            WorkflowMarkerWrite::Refused
+        } else {
+            WorkflowMarkerWrite::Applied
+        };
         Ok(WorkflowMarkerReport {
-            targets: vec![WorkflowMarkerWrite::Refused; targets.len()],
-            refused_in_inbox: true,
-            applied_in_inbox: false,
+            targets: vec![outcome; targets.len()],
+            refused_in_inbox: refused,
+            applied_in_inbox: !refused,
         })
     }
 }
@@ -462,7 +961,7 @@ async fn a_refused_write_settles_and_leaves_the_queue_free() {
     execute_marker_write(
         &pool,
         "acc",
-        &RefusingProvider,
+        &RefusingProvider::default(),
         &threads,
         &WorkflowMarker::Done,
     )
@@ -476,6 +975,44 @@ async fn a_refused_write_settles_and_leaves_the_queue_free() {
         .await
         .unwrap();
     assert!(push(&pool, WorkflowMarker::None).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_queued_marker_respects_an_inbox_refusal_until_it_expires() {
+    use std::sync::atomic::Ordering;
+
+    let pool = pool("imap").await;
+    thread(&pool, "other").await;
+    message(&pool, "m2", "other", "INBOX", "42", None).await;
+    let provider = RefusingProvider::default();
+    let first = push(&pool, WorkflowMarker::Done).await.remove(0);
+    let marker = snooze_at(Utc::now() + Duration::hours(3), 1);
+    let second = push_for(&pool, "other", marker).await.remove(0);
+    let first = queued_threads_at(&pool, &first).await;
+    let second = queued_threads_at(&pool, &second).await;
+    execute_marker_write(&pool, "acc", &provider, &first, &WorkflowMarker::Done)
+        .await
+        .unwrap();
+    execute_marker_write(&pool, "acc", &provider, &second, &marker)
+        .await
+        .unwrap();
+    assert_eq!(provider.0.load(Ordering::Relaxed), 1);
+    assert_eq!(reasons(&pool).await, vec![REASON_STORE_REFUSED]);
+
+    sqlx::query("UPDATE account_workflow_sync SET checked_at = ?")
+        .bind((Utc::now() - Duration::hours(7)).to_rfc3339())
+        .execute(&pool)
+        .await
+        .unwrap();
+    execute_marker_write(&pool, "acc", &provider, &second, &marker)
+        .await
+        .unwrap();
+    assert_eq!(provider.0.load(Ordering::Relaxed), 2);
+    let mode: String = sqlx::query_scalar("SELECT mode FROM account_workflow_sync")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(mode, MODE_SERVER);
 }
 
 #[tokio::test]
@@ -754,10 +1291,7 @@ async fn a_refused_store_is_retried_after_some_hours_or_a_restart() {
         .unwrap();
     assert!(local_only(&pool).await.is_empty());
 
-    // An accepted INBOX store lifts it for good.
-    apply_marker_report(&pool, "acc", &one_thread(), &WorkflowMarker::Done, &refused)
-        .await
-        .unwrap();
+    // An accepted INBOX store confirms that server mode is back.
     apply_marker_report(
         &pool,
         "acc",

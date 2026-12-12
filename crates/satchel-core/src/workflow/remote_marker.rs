@@ -219,9 +219,10 @@ fn truncate_to_second(value: DateTime<Utc>) -> DateTime<Utc> {
 
 /// The wake time a Gmail label names, if it is one of Satchel's.
 pub fn gmail_wake_label_time(name: &str) -> Option<DateTime<Utc>> {
-    let time = name.trim().strip_prefix(GMAIL_LABEL_WAKE_PREFIX)?;
+    let time = name.strip_prefix(GMAIL_LABEL_WAKE_PREFIX)?;
     NaiveDateTime::parse_from_str(time, WAKE_FORMAT)
         .ok()
+        .filter(|value| value.format(WAKE_FORMAT).to_string() == time)
         .map(|value| value.and_utc())
 }
 
@@ -254,7 +255,6 @@ pub fn marker_from_gmail_labels<'a>(names: impl IntoIterator<Item = &'a str>) ->
     let (mut done, mut snoozed) = (false, false);
     let mut wake = None::<DateTime<Utc>>;
     for name in names {
-        let name = name.trim();
         if name == GMAIL_LABEL_DONE {
             done = true;
         } else if name == GMAIL_LABEL_SNOOZED {
@@ -286,7 +286,6 @@ pub fn is_satchel_imap_keyword(keyword: &str) -> bool {
 /// `Satchel/` is an ordinary label namespace, and `Satchel/Invoices` belongs
 /// to the person.
 pub fn is_satchel_gmail_label(name: &str) -> bool {
-    let name = name.trim();
     name == GMAIL_LABEL_DONE || name == GMAIL_LABEL_SNOOZED || gmail_wake_label_time(name).is_some()
 }
 

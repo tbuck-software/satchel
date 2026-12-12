@@ -136,9 +136,18 @@ pub enum RemoteMutationPayload {
     RenameFolder {
         from_path: String,
         to_path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        imap_rename: Option<crate::db::folders::ImapFolderRename>,
     },
     DeleteFolder {
         path: String,
+        /// Generation recorded at confirmation. Old queue rows have no proof.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uidvalidity: Option<u32>,
+        /// A refused verification invalidates this confirmation even if the
+        /// mailbox becomes empty before an individual or bulk queue retry.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refusal: Option<String>,
     },
     /// Satchel's Done/Snooze marker for the listed threads (ADR 0009).
     /// Absolute: the provider replaces whatever Satchel marker the copies
@@ -147,6 +156,10 @@ pub enum RemoteMutationPayload {
     WorkflowMarker {
         threads: Vec<crate::sync::workflow_markers::MarkedThread>,
         marker: crate::workflow::remote_marker::WorkflowMarker,
+        /// These refs may already carry a write, including a write this row
+        /// was queued to compensate. Absent on legacy rows.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        may_have_written: Option<bool>,
     },
     /// File the copy of a mail that has already been delivered.
     ///
@@ -709,6 +722,64 @@ pub async fn execute_remote_mutation(
         .map(|_| ())
 }
 
+/// Consume the confirmation for a claimed folder delete before using IMAP.
+pub async fn execute_queued_folder_delete(
+    pool: &SqlitePool,
+    action: &QueuedAction,
+) -> crate::sync::errors::SyncResult<()> {
+    use crate::{
+        providers::imap::{folder_delete_requires_confirmation, FOLDER_DELETE_UNCONFIRMED},
+        sync::errors::SyncError,
+    };
+
+    let payload = &action.payload;
+    if payload["uidvalidity"]
+        .as_u64()
+        .is_none_or(|value| value == 0)
+        || !payload["refusal"].is_null()
+    {
+        return execute_remote_mutation(pool, &action.account_id, payload.clone()).await;
+    }
+
+    // Record the attempt before talking to IMAP. If the process disappears
+    // before recording the verdict, a retry needs a new user confirmation.
+    let claimed = sqlx::query(
+        "UPDATE sync_queue SET payload = json_set(payload, '$.refusal', ?)
+         WHERE id = ? AND status = 'sending' AND json_extract(payload, '$.refusal') IS NULL",
+    )
+    .bind(FOLDER_DELETE_UNCONFIRMED)
+    .bind(&action.id)
+    .execute(pool)
+    .await
+    .map_err(|error| format!("could not record IMAP folder delete attempt: {error}"))?
+    .rows_affected();
+    if claimed != 1 {
+        return Err(SyncError::Permanent(FOLDER_DELETE_UNCONFIRMED.into()));
+    }
+
+    let result = execute_remote_mutation(pool, &action.account_id, payload.clone()).await;
+    if let Err(failure) = &result {
+        // A failure before verification began (for instance connecting to
+        // IMAP) can be retried with the original confirmation.
+        let refusal = match failure {
+            SyncError::Permanent(reason) if folder_delete_requires_confirmation(reason) => {
+                Some(reason.as_str())
+            }
+            _ => None,
+        };
+        sqlx::query(
+            "UPDATE sync_queue SET payload = json_set(payload, '$.refusal', ?)
+             WHERE id = ? AND status = 'sending'",
+        )
+        .bind(refusal)
+        .bind(&action.id)
+        .execute(pool)
+        .await
+        .map_err(|error| format!("could not record IMAP folder delete outcome: {error}"))?;
+    }
+    result
+}
+
 /// `execute_remote_mutation`, returning where a workflow move's messages
 /// landed when the server said so.
 pub async fn execute_remote_mutation_with_receipt(
@@ -717,18 +788,74 @@ pub async fn execute_remote_mutation_with_receipt(
     payload: serde_json::Value,
 ) -> crate::sync::errors::SyncResult<crate::providers::traits::MoveReceipt> {
     let mut receipt = crate::providers::traits::MoveReceipt::default();
-    execute_remote_mutation_inner(pool, account_id, payload, &mut receipt).await?;
+    execute_remote_mutation_inner(pool, account_id, payload, None, None, &mut receipt).await?;
     Ok(receipt)
+}
+
+pub async fn execute_queued_workflow_marker(
+    pool: &SqlitePool,
+    action: &crate::sync::queue::QueuedAction,
+) -> crate::sync::errors::SyncResult<()> {
+    execute_remote_mutation_inner(
+        pool,
+        &action.account_id,
+        action.payload.clone(),
+        Some(&action.id),
+        None,
+        &mut Default::default(),
+    )
+    .await
+}
+
+pub async fn execute_queued_folder_rename(
+    pool: &SqlitePool,
+    action: &QueuedAction,
+) -> crate::sync::errors::SyncResult<()> {
+    execute_remote_mutation_inner(
+        pool,
+        &action.account_id,
+        action.payload.clone(),
+        None,
+        Some(action),
+        &mut Default::default(),
+    )
+    .await
 }
 
 async fn execute_remote_mutation_inner(
     pool: &SqlitePool,
     account_id: &str,
     payload: serde_json::Value,
+    marker_action_id: Option<&str>,
+    rename_action: Option<&QueuedAction>,
     receipt: &mut crate::providers::traits::MoveReceipt,
 ) -> crate::sync::errors::SyncResult<()> {
     let mutation: RemoteMutationPayload =
         serde_json::from_value(payload).map_err(|err| format!("decode remote mutation: {err}"))?;
+    if let RemoteMutationPayload::RenameFolder {
+        imap_rename: Some(rename),
+        ..
+    } = &mutation
+    {
+        if !rename.ready_for_execution()? {
+            return Ok(());
+        }
+    }
+    if let RemoteMutationPayload::DeleteFolder {
+        refusal: Some(reason),
+        ..
+    } = &mutation
+    {
+        use crate::providers::imap::{
+            folder_delete_requires_confirmation, FOLDER_DELETE_UNVERIFIED,
+        };
+        let reason = if folder_delete_requires_confirmation(reason) {
+            reason.as_str()
+        } else {
+            FOLDER_DELETE_UNVERIFIED
+        };
+        return Err(crate::sync::errors::SyncError::Permanent(reason.into()));
+    }
     if let RemoteMutationPayload::CleanupSentDraft {
         draft_id,
         draft_reference,
@@ -748,15 +875,25 @@ async fn execute_remote_mutation_inner(
         .map_err(Into::into);
     }
     let mutation = match mutation {
-        RemoteMutationPayload::WorkflowMarker { threads, marker } => {
+        RemoteMutationPayload::WorkflowMarker {
+            threads,
+            marker,
+            may_have_written,
+        } => {
             // Compare-and-clear entries whose thread moved on are dropped
             // before any network work, like superseded flags below.
             let threads =
                 crate::sync::workflow_markers::retain_current_entries(pool, threads).await?;
-            if threads.is_empty() {
+            if threads.is_empty()
+                || crate::sync::workflow_markers::account_is_local_only(pool, account_id).await?
+            {
                 return Ok(());
             }
-            RemoteMutationPayload::WorkflowMarker { threads, marker }
+            RemoteMutationPayload::WorkflowMarker {
+                threads,
+                marker,
+                may_have_written,
+            }
         }
         other => other,
     };
@@ -780,6 +917,22 @@ async fn execute_remote_mutation_inner(
     .fetch_one(pool)
     .await
     .map_err(|err| format!("account lookup failed: {err}"))?;
+    if account.1.eq_ignore_ascii_case("imap") {
+        if let RemoteMutationPayload::DeleteFolder {
+            path, uidvalidity, ..
+        } = &mutation
+        {
+            let generation = uidvalidity
+                .filter(|generation| *generation != 0)
+                .ok_or_else(|| {
+                    crate::sync::errors::SyncError::Permanent(
+                        crate::providers::imap::FOLDER_DELETE_UNVERIFIED.into(),
+                    )
+                })?;
+            crate::db::folders::verify_imap_folder_delete(pool, account_id, path, generation)
+                .await?;
+        }
+    }
     let config =
         crate::utils::oauth::refresh_account_config(pool, &account.0, &account.1, &account.3)
             .await?;
@@ -931,11 +1084,58 @@ async fn execute_remote_mutation_inner(
             Ok(())
         }
         RemoteMutationPayload::CreateFolder { path } => provider.create_folder(&path).await,
-        RemoteMutationPayload::RenameFolder { from_path, to_path } => {
-            provider.rename_folder(&from_path, &to_path).await
+        RemoteMutationPayload::RenameFolder {
+            from_path,
+            to_path,
+            imap_rename,
+        } => {
+            if let Some(rename) = imap_rename {
+                let action = rename_action.ok_or_else(|| {
+                    crate::sync::errors::SyncError::Permanent(
+                        crate::db::folders::IMAP_FOLDER_RENAME_UNCONFIRMED.into(),
+                    )
+                })?;
+                rename
+                    .execute(
+                        pool,
+                        action,
+                        &from_path,
+                        &to_path,
+                        provider.rename_folder(&from_path, &to_path),
+                    )
+                    .await
+            } else {
+                provider.rename_folder(&from_path, &to_path).await
+            }
         }
-        RemoteMutationPayload::DeleteFolder { path } => provider.delete_folder(&path).await,
-        RemoteMutationPayload::WorkflowMarker { threads, marker } => {
+        RemoteMutationPayload::DeleteFolder {
+            path, uidvalidity, ..
+        } => {
+            provider.delete_folder(&path, uidvalidity).await?;
+            if let Some(generation) = uidvalidity.filter(|_| account.1.eq_ignore_ascii_case("imap"))
+            {
+                if let Err(error) = crate::db::folders::finish_imap_folder_delete(
+                    pool, account_id, &path, generation,
+                )
+                .await
+                {
+                    tracing::warn!(%error, %account_id, "could not project confirmed IMAP folder deletion");
+                }
+            }
+            Ok(())
+        }
+        RemoteMutationPayload::WorkflowMarker {
+            threads, marker, ..
+        } => {
+            if let Some(action_id) = marker_action_id {
+                return crate::sync::workflow_markers::execute_claimed_marker_write(
+                    pool,
+                    account_id,
+                    action_id,
+                    provider.as_ref(),
+                )
+                .await;
+            }
             crate::sync::workflow_markers::execute_marker_write(
                 pool,
                 account_id,

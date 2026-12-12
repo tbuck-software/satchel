@@ -7,7 +7,9 @@ import {
   backendMoveThreadsToFolder,
   backendUndoNotSpam,
   backendUndoTrash,
+  type BackendReadUndoReceipt,
   type BackendStoppedEarly,
+  type BackendThreadReadResult,
   type BackendTrashReceipt,
 } from '@/services/backend';
 import { translateBackendError } from '@/utils/backendErrors';
@@ -28,8 +30,7 @@ export interface StateSnapshot {
   snoozeUntil?: string;
   /** State confirmed by the action; used for undo even after row eviction. */
   expectedState?: WorkflowState;
-  /** Done includes Read; Undo has to give the unread mark back. */
-  wasUnread?: boolean;
+  readUndo?: BackendReadUndoReceipt;
 }
 
 const actionQueues = new WeakMap<ReturnType<typeof useThreadsStore>, ReturnType<typeof createThreadActionQueue>>();
@@ -88,7 +89,6 @@ export function useThreadActions() {
         threadId,
         previousState: thread.workflowState,
         snoozeUntil: thread.snoozeUntil,
-        ...((thread.unreadCount ?? 0) > 0 ? { wasUnread: true } : {}),
       }] : [];
     });
   }
@@ -125,24 +125,27 @@ export function useThreadActions() {
   async function restoreStatesNow(snapshot: StateSnapshot[], reveal = true) {
     if (snapshot.length === 0) return false;
     // Batch only threads whose previous state and wake time both match.
-    const groups = new Map<string, { snapshot: StateSnapshot; threadIds: string[]; restoreFrom: Record<string, WorkflowState> }>();
+    const groups = new Map<string, { snapshot: StateSnapshot; threadIds: string[]; restoreFrom: Record<string, WorkflowState>; readUndo: BackendReadUndoReceipt[] }>();
     for (const entry of snapshot) {
       const key = JSON.stringify([entry.previousState, entry.snoozeUntil]);
       const group = groups.get(key);
       if (group) {
         group.threadIds.push(entry.threadId);
         group.restoreFrom[entry.threadId] = entry.expectedState ?? entry.previousState;
+        if (entry.readUndo) group.readUndo.push(entry.readUndo);
       } else groups.set(key, {
         snapshot: entry,
         threadIds: [entry.threadId],
         restoreFrom: { [entry.threadId]: entry.expectedState ?? entry.previousState },
+        readUndo: entry.readUndo ? [entry.readUndo] : [],
       });
     }
     const restored = await Promise.all(
-      [...groups.values()].map(({ snapshot: entry, threadIds, restoreFrom }) =>
+      [...groups.values()].map(({ snapshot: entry, threadIds, restoreFrom, readUndo }) =>
         workflow.transitionMany(threadIds, entry.previousState, 'manual', entry.snoozeUntil, {
           refresh: false,
           restoreFrom,
+          ...(readUndo.length ? { readUndo } : {}),
         }),
       ),
     );
@@ -151,19 +154,6 @@ export function useThreadActions() {
       return false;
     }
     const restoredIds = new Set(restored.flat());
-    // The backend commits Read with Done; the threads that were unread before
-    // must come back unread, or Undo leaves the list different from before.
-    const unreadAgain = snapshot
-      .filter((entry) => entry.wasUnread && entry.expectedState === 'done' && restoredIds.has(entry.threadId))
-      .map((entry) => entry.threadId);
-    if (unreadAgain.length > 0) {
-      try {
-        await threads.setThreadsRead(unreadAgain, false);
-      } catch (error) {
-        // The workflow restore stands; the read mark is a lesser loss.
-        console.warn('restoring unread after undo failed', error);
-      }
-    }
     refreshListsInBackground();
     // A sweep restores threads far below the loaded page; loading each one to
     // put the cursor on it would be one request per thread.
@@ -277,15 +267,22 @@ export function useThreadActions() {
       const requested = snapshotStates(normalizedThreadIds);
       if (requested.length === 0) return false;
       const leftStates: Record<string, WorkflowState> = {};
+      const readResults: BackendThreadReadResult[] = [];
       const applied = await workflow.transitionMany(
-        normalizedThreadIds, nextState, 'manual', snoozeUntil, { refresh: false, leftStates },
+        normalizedThreadIds, nextState, 'manual', snoozeUntil, {
+          refresh: false, leftStates, ...(nextState === 'done' ? { readResults } : {}),
+        },
       );
 
       // Offering undo for a thread the backend refused would be a lie — and the
       // failure already announced itself with its own toast.
       const appliedIds = new Set(applied);
       // Another device's change is not ours to undo.
-      const snapshot = requested.filter((entry) => leftStates[entry.threadId]);
+      const readById = new Map(readResults.map((result) => [result.thread_id, result]));
+      const snapshot = requested.filter((entry) => leftStates[entry.threadId]).map((entry) => {
+        const readUndo = readById.get(entry.threadId)?.undo;
+        return readUndo ? { ...entry, readUndo } : entry;
+      });
       const complete = requested.length === normalizedThreadIds.length && requested.every(
         (entry) => appliedIds.has(entry.threadId) || entry.previousState === nextState,
       );
@@ -304,7 +301,7 @@ export function useThreadActions() {
           threadId: entry.threadId,
           state: nextState,
           snoozeUntil,
-          unreadCount: nextState === 'done' ? 0 : undefined,
+          unreadCount: readById.get(entry.threadId)?.unread_count ?? (nextState === 'done' ? 0 : undefined),
         })));
       }
 
@@ -608,7 +605,6 @@ export function useThreadActions() {
     return runSenderSweep({
       queue,
       threads,
-      workflow,
       toast,
       undoTimeoutMs: UNDO_TIMEOUT_MS,
       showWorkflowUndo,
@@ -747,22 +743,21 @@ export function useThreadActions() {
   }
 
   async function setRead(ids: string[], read: boolean, options: { undo?: boolean } = {}) {
-    const changed = ids.filter(id => {
-      const thread = threads.find(id);
-      return thread && (thread.unreadCount > 0) === read;
-    });
-    const applied = await attempt(() => threads.setThreadsRead(ids, read));
-    if (applied && options.undo && changed.length > 0) {
+    let receipts: BackendReadUndoReceipt[] = [];
+    const applied = await queue.run(ids, () => attempt(async () => {
+      receipts = await threads.setThreadsRead(ids, read);
+    }));
+    if (applied && options.undo && receipts.length) {
       toast.success(t('thread.result.readChanged'), {
         timeout: UNDO_TIMEOUT_MS,
         action: {
           label: t('thread.actions.undo'),
           present: 'fab',
-          handler: () => attempt(async () => {
-            await threads.setThreadsRead(changed, !read);
+          handler: () => queue.run(receipts.map(receipt => receipt.thread_id), () => attempt(async () => {
+            await threads.undoThreadsRead(receipts);
             await threads.refreshHead();
             await restorePlace(ids);
-          }),
+          })),
         },
       });
     }

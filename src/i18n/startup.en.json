@@ -213,6 +213,11 @@
       "imapDraftUidWithoutValidity": "Cannot verify this draft in \"{folder}\". Its server copy was kept.",
       "imapFlagStoreRefused": "The server refused to change the read or star state of these messages. The folder may be read-only. Check it in webmail.",
       "imapFolderAccessRefused": "The server does not let this account open the folder. Check its permissions in webmail.",
+      "imapFolderDeleteHasChildren": "This folder still has subfolders on the server. Remove or move them before requesting deletion again.",
+      "imapFolderDeleteHasMessages": "This folder still contains messages on the server. Remove or move them before requesting deletion again.",
+      "imapFolderDeletePending": "Deletion of this folder is already pending.",
+      "imapFolderDeleteUnconfirmed": "Satchel could not confirm the server deleted this folder. Check the folder before requesting deletion again.",
+      "imapFolderDeleteUnverified": "Satchel could not verify the folder you asked to delete. Check the folder after sync and confirm deletion again.",
       "imapMixedUidValidity": "The messages belong to different versions of \"{folder}\". Sync the folder before retrying.",
       "imapMoveCopyNeedsReview": "The server may have copied the messages. Check both folders before moving them again.",
       "imapMoveCopyRefused": "The server refused to copy these messages. Check the destination folder in webmail and retry.",
@@ -233,6 +238,7 @@
       "mailPlaintextRefused": "This account is set to send its password without encryption. Satchel will not do that: change the connection security to SSL/TLS or STARTTLS.",
       "mailSecurityContradiction": "This account's connection settings contradict each other (encryption turned off, yet a connection security chosen). Open the account's connection settings and choose one.",
       "mailUndoUnavailable": "This action can no longer be undone.",
+      "mailboxSyncBusy": "This mailbox is syncing in the background. Try opening the message again shortly.",
       "messageBodyProviderUnsupported": "Loading message bodies is not supported for {provider} accounts.",
       "messageDeliveryStatusUnknown": "Satchel was interrupted while sending. Check the provider's Sent folder before taking any further action.",
       "messageNotAvailableLocally": "This message is no longer available on this device.",
@@ -321,6 +327,7 @@
       "senderPreferenceEmailInvalid": "Enter a valid sender email address.",
       "senderPreferencePersistenceFailed": "Sender preferences are currently unavailable. Please try again.",
       "senderSweepAccountInvalid": "This account cannot be cleaned up.",
+      "senderSweepBatchTooLarge": "Select up to 200 conversations at a time.",
       "senderSweepDaysInvalid": "Choose between 0 and 3650 days.",
       "senderSweepOwnAddress": "You cannot clean up your own address.",
       "senderSweepPersistenceFailed": "The cleanup rule could not be saved.",
@@ -329,6 +336,9 @@
       "sentCopyUnverified": "The message was sent, but Satchel could not tell whether its copy is already in the Sent folder. It checks a few times, then keeps the entry in the Outbox for you to decide. Do not send it again.",
       "sentMessagePersistenceFailed": "The message was sent, but its local Sent record could not be saved. Do not send it again.",
       "sentMessagePostProcessingFailed": "The message was sent, but its local follow-up could not be completed. Do not send it again.",
+      "serverRules": {
+        "restoreHeld": "Review and apply the restored server rules for this account in Settings."
+      },
       "signatureAccountMismatch": "This signature belongs to another account.",
       "signatureFirstContactModeInvalid": "Choose a valid first-contact signature mode.",
       "signatureNameRequired": "Enter a signature name.",
@@ -740,6 +750,9 @@
       "reconnect": {
         "timeout": "The sign-in took too long. Please try again."
       }
+    },
+    "notifications": {
+      "saved": "Saved."
     },
     "plugins": {
       "noContent": "No content."

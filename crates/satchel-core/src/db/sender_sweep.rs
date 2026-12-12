@@ -13,7 +13,7 @@
 //! trashed, moved to a folder) is not picked up again on the next run.
 
 use serde::Serialize;
-use sqlx::{FromRow, QueryBuilder, Sqlite, SqlitePool};
+use sqlx::{FromRow, QueryBuilder, Sqlite, SqlitePool, Transaction};
 use thiserror::Error;
 
 use crate::db::threads::mailbox_section_predicate;
@@ -187,6 +187,10 @@ pub struct SweepRuleRecord {
     /// until it is given a folder again.
     pub target_folder_id: Option<String>,
     pub target_folder_name: Option<String>,
+    /// A copied rule stays on hold until it is explicitly saved again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ipc-types", ts(optional))]
+    pub held_after_restore: Option<bool>,
     pub last_run_at: Option<String>,
     pub last_swept_count: i64,
     pub created_at: String,
@@ -213,6 +217,17 @@ struct CandidateRow {
     sole_sender: i64,
 }
 
+impl CandidateRow {
+    fn into_target(self) -> Option<SweepTarget> {
+        Some(SweepTarget {
+            thread_id: self.thread_id,
+            workflow_state: WorkflowState::from_db_value(&self.workflow_state)?,
+            last_message_date: self.last_message_date,
+            unread_count: self.unread_count,
+        })
+    }
+}
+
 #[derive(FromRow)]
 struct SenderRow {
     account_id: String,
@@ -236,6 +251,7 @@ struct RuleRow {
     keep_latest: i64,
     target_folder_id: Option<String>,
     target_folder_name: Option<String>,
+    held_after_restore: bool,
     last_run_at: Option<String>,
     last_swept_count: i64,
     created_at: String,
@@ -253,6 +269,7 @@ impl From<RuleRow> for SweepRuleRecord {
             keep_latest: row.keep_latest != 0,
             target_folder_id: row.target_folder_id,
             target_folder_name: row.target_folder_name,
+            held_after_restore: row.held_after_restore.then_some(true),
             last_run_at: row.last_run_at,
             last_swept_count: row.last_swept_count,
             created_at: row.created_at,
@@ -303,10 +320,189 @@ fn push_inbox_thread(query: &mut QueryBuilder<'_, Sqlite>) {
           AND EXISTS (SELECT 1 FROM messages mailbox_messages
             JOIN folders mailbox_folders
               ON mailbox_folders.id = COALESCE(mailbox_messages.pending_folder_id, mailbox_messages.folder_id)
-            WHERE mailbox_messages.thread_id = t.id AND ",
+            WHERE mailbox_messages.thread_id = t.id
+              AND mailbox_folders.account_id = t.account_id AND ",
     );
     query.push(predicate);
     query.push(")");
+}
+
+const STARRED_THREAD: &str = "(COALESCE(t.is_starred, 0) = 1
+    OR EXISTS (SELECT 1 FROM messages pinned
+        WHERE pinned.thread_id = t.id AND pinned.is_starred = 1))";
+
+fn push_sole_sender(query: &mut QueryBuilder<'_, Sqlite>, sender_email: &str) {
+    query.push(
+        "NOT EXISTS (SELECT 1 FROM messages other
+            WHERE other.thread_id = t.id
+              AND (other.account_id <> t.account_id
+                   OR COALESCE(other.is_draft, 0) = 1
+                   OR other.from_address IS NULL
+                   OR other.from_address <> ",
+    );
+    query.push_bind(sender_email.to_owned());
+    query.push(" COLLATE NOCASE))");
+}
+
+fn push_candidates(query: &mut QueryBuilder<'_, Sqlite>, account_id: &str, sender_email: &str) {
+    query.push(
+        "SELECT t.id AS thread_id, t.workflow_state AS workflow_state,
+                t.last_message_date AS last_message_date,
+                COALESCE(t.unread_count, 0) AS unread_count, ",
+    );
+    query.push(STARRED_THREAD).push(" AS starred, ");
+    push_sole_sender(query, sender_email);
+    query.push(
+        " AS sole_sender
+         FROM threads t
+         JOIN accounts a ON a.id = t.account_id
+         WHERE a.kind = 'email' AND t.account_id = ",
+    );
+    query.push_bind(account_id.to_owned());
+    query.push(
+        " AND EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.account_id = t.account_id
+                       AND m.from_address = ",
+    );
+    query.push_bind(sender_email.to_owned());
+    query.push(" COLLATE NOCASE)");
+    push_inbox_thread(query);
+}
+
+const NEWEST_FIRST: &str = " ORDER BY last_message_date DESC, thread_id DESC";
+
+/// Scope of a confirmed sweep. The later write can only take requested
+/// threads that still match this sender and selection.
+pub struct SweepScope<'a> {
+    account_id: String,
+    sender_email: String,
+    pub(crate) selection: SweepSelection,
+    rule: Option<&'a SweepRuleRecord>,
+}
+
+impl<'a> SweepScope<'a> {
+    pub fn new(
+        account_id: &str,
+        sender_email: &str,
+        selection: SweepSelection,
+    ) -> Result<Self, SenderSweepError> {
+        Ok(Self {
+            account_id: normalize_account_id(account_id)?,
+            sender_email: normalize_sender_email(sender_email)?,
+            selection,
+            rule: None,
+        })
+    }
+
+    pub(crate) fn for_rule(
+        rule: &'a SweepRuleRecord,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Self, SenderSweepError> {
+        let selection = SweepSelection::for_rule(rule.older_than_days, rule.keep_latest, now);
+        let mut scope = Self::new(&rule.account_id, &rule.sender_email, selection)?;
+        scope.rule = Some(rule);
+        Ok(scope)
+    }
+
+    /// Called under the write reservation, before queueing or changing rows.
+    /// Reapply the same criteria as the preview, including the newest eligible
+    /// thread across the Inbox when keep-latest is enabled.
+    pub(crate) async fn eligible_targets(
+        &self,
+        tx: &mut Transaction<'_, Sqlite>,
+        ids: &[String],
+    ) -> Result<Vec<SweepTarget>, SenderSweepError> {
+        if ids.is_empty() || !self.rule_still_applies(tx).await? {
+            return Ok(Vec::new());
+        }
+        ensure_foreign_sender(&mut **tx, &self.account_id, &self.sender_email).await?;
+
+        let mut query = QueryBuilder::new("SELECT candidate.* FROM (");
+        push_candidates(&mut query, &self.account_id, &self.sender_email);
+        query.push(" AND t.id IN (SELECT value FROM json_each(");
+        query.push_bind(sqlx::types::Json(ids.to_vec()));
+        query.push("))) AS candidate WHERE candidate.starred = 0 AND candidate.sole_sender = 1");
+        if let Some(cutoff) = &self.selection.older_than {
+            query
+                .push(" AND candidate.last_message_date < ")
+                .push_bind(cutoff.clone());
+        }
+        if self.selection.keep_latest {
+            // Start with the sender index, then probe threads by id. A single
+            // newer eligible thread is enough, even if it is too young to file.
+            query.push(
+                " AND EXISTS (
+                    SELECT 1 FROM messages sender INDEXED BY idx_messages_from_address_nocase
+                    CROSS JOIN threads t
+                    WHERE sender.from_address = ",
+            );
+            query.push_bind(self.sender_email.clone());
+            query
+                .push(" COLLATE NOCASE AND sender.account_id = ")
+                .push_bind(self.account_id.clone());
+            query.push(
+                " AND t.id = sender.thread_id AND t.account_id = sender.account_id
+                  AND (t.last_message_date, t.id) > (candidate.last_message_date, candidate.thread_id)
+                  AND NOT ",
+            );
+            query.push(STARRED_THREAD).push(" AND ");
+            push_sole_sender(&mut query, &self.sender_email);
+            push_inbox_thread(&mut query);
+            query.push(")");
+        }
+        Ok(query
+            .build_query_as::<CandidateRow>()
+            .fetch_all(&mut **tx)
+            .await?
+            .into_iter()
+            .filter_map(CandidateRow::into_target)
+            .collect())
+    }
+
+    async fn rule_still_applies(
+        &self,
+        tx: &mut Transaction<'_, Sqlite>,
+    ) -> Result<bool, sqlx::Error> {
+        let Some(rule) = self.rule else {
+            return Ok(true);
+        };
+        sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM sender_sweep_rules r
+              JOIN accounts a ON a.id = r.account_id
+              WHERE r.id = ? AND r.updated_at = ? AND r.account_id = ? AND r.sender_email = ?
+                AND r.action = ? AND r.target_folder_id IS ? AND r.older_than_days IS ?
+                AND r.keep_latest = ? AND COALESCE(a.is_active, 1) <> 0
+                AND NOT EXISTS (SELECT 1 FROM restored_sweep_rules h WHERE h.rule_id = r.id))",
+        )
+        .bind(&rule.id)
+        .bind(&rule.updated_at)
+        .bind(&rule.account_id)
+        .bind(&rule.sender_email)
+        .bind(&rule.action)
+        .bind(rule.target_folder_id.as_deref())
+        .bind(rule.older_than_days)
+        .bind(rule.keep_latest)
+        .fetch_one(&mut **tx)
+        .await
+    }
+}
+
+/// Refuses the account's own address and its aliases: their "mail" is the
+/// user's sent replies.
+async fn ensure_foreign_sender(
+    executor: impl sqlx::SqliteExecutor<'_>,
+    account_id: &str,
+    sender_email: &str,
+) -> Result<(), SenderSweepError> {
+    let own: bool = sqlx::query_scalar(&format!("SELECT ? IN {OWN_ADDRESS_SQL}"))
+        .bind(sender_email)
+        .bind(account_id)
+        .bind(account_id)
+        .fetch_one(executor)
+        .await?;
+    if own {
+        return Err(SenderSweepError::OwnAddress);
+    }
+    Ok(())
 }
 
 pub struct SenderSweepRepository<'a> {
@@ -316,25 +512,6 @@ pub struct SenderSweepRepository<'a> {
 impl<'a> SenderSweepRepository<'a> {
     pub fn new(pool: &'a SqlitePool) -> Self {
         Self { pool }
-    }
-
-    /// Refuses the account's own address and its aliases: their "mail" is the
-    /// user's sent replies.
-    async fn ensure_foreign_sender(
-        &self,
-        account_id: &str,
-        sender_email: &str,
-    ) -> Result<(), SenderSweepError> {
-        let own: bool = sqlx::query_scalar(&format!("SELECT ? IN {OWN_ADDRESS_SQL}"))
-            .bind(sender_email)
-            .bind(account_id)
-            .bind(account_id)
-            .fetch_one(self.pool)
-            .await?;
-        if own {
-            return Err(SenderSweepError::OwnAddress);
-        }
-        Ok(())
     }
 
     /// The sender's Inbox threads in one account that `selection` takes,
@@ -353,38 +530,10 @@ impl<'a> SenderSweepRepository<'a> {
     ) -> Result<SweepPlan, SenderSweepError> {
         let account_id = normalize_account_id(account_id)?;
         let sender_email = normalize_sender_email(sender_email)?;
-        self.ensure_foreign_sender(&account_id, &sender_email)
-            .await?;
-        let mut query = QueryBuilder::<Sqlite>::new(
-            "SELECT t.id AS thread_id, t.workflow_state AS workflow_state,
-                    t.last_message_date AS last_message_date,
-                    COALESCE(t.unread_count, 0) AS unread_count,
-                    (COALESCE(t.is_starred, 0) = 1
-                     OR EXISTS (SELECT 1 FROM messages pinned
-                        WHERE pinned.thread_id = t.id AND pinned.is_starred = 1)) AS starred,
-                    NOT EXISTS (SELECT 1 FROM messages other
-                        WHERE other.thread_id = t.id
-                          AND (COALESCE(other.is_draft, 0) = 1
-                               OR other.from_address IS NULL
-                               OR other.from_address <> ",
-        );
-        query.push_bind(sender_email.clone());
-        query.push(
-            " COLLATE NOCASE)) AS sole_sender
-             FROM threads t
-             JOIN accounts a ON a.id = t.account_id
-             WHERE a.kind = 'email' AND t.account_id = ",
-        );
-        query.push_bind(account_id.clone());
-        query.push(
-            " AND EXISTS (SELECT 1 FROM messages m WHERE m.thread_id = t.id AND m.account_id = ",
-        );
-        query.push_bind(account_id);
-        query.push(" AND m.from_address = ");
-        query.push_bind(sender_email);
-        query.push(" COLLATE NOCASE)");
-        push_inbox_thread(&mut query);
-        query.push(" ORDER BY t.last_message_date DESC, t.id DESC");
+        ensure_foreign_sender(self.pool, &account_id, &sender_email).await?;
+        let mut query = QueryBuilder::new("");
+        push_candidates(&mut query, &account_id, &sender_email);
+        query.push(NEWEST_FIRST);
         let rows = query
             .build_query_as::<CandidateRow>()
             .fetch_all(self.pool)
@@ -410,16 +559,7 @@ impl<'a> SenderSweepRepository<'a> {
                     .as_deref()
                     .is_none_or(|cutoff| row.last_message_date.as_str() < cutoff)
             })
-            .filter_map(|row| {
-                WorkflowState::from_db_value(&row.workflow_state).map(|workflow_state| {
-                    SweepTarget {
-                        thread_id: row.thread_id,
-                        workflow_state,
-                        last_message_date: row.last_message_date,
-                        unread_count: row.unread_count,
-                    }
-                })
-            })
+            .filter_map(CandidateRow::into_target)
             .collect();
         Ok(plan)
     }
@@ -585,17 +725,17 @@ impl<'a> SenderSweepRepository<'a> {
         if input.action == SweepAction::Trash && older_than_days.unwrap_or(0) < 1 {
             return Err(SenderSweepError::TrashNeedsAge);
         }
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
         let account_exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM accounts WHERE id = ? AND kind = 'email')",
         )
         .bind(&account_id)
-        .fetch_one(self.pool)
+        .fetch_one(&mut *tx)
         .await?;
         if !account_exists {
             return Err(SenderSweepError::AccountIdEmpty);
         }
-        self.ensure_foreign_sender(&account_id, &sender_email)
-            .await?;
+        ensure_foreign_sender(&mut *tx, &account_id, &sender_email).await?;
         let target_folder_id = match input.action {
             SweepAction::Move => {
                 let folder = input
@@ -609,7 +749,7 @@ impl<'a> SenderSweepRepository<'a> {
                 )
                 .bind(folder)
                 .bind(&account_id)
-                .fetch_one(self.pool)
+                .fetch_one(&mut *tx)
                 .await?;
                 if !owned {
                     return Err(SenderSweepError::FolderInvalid);
@@ -641,8 +781,13 @@ impl<'a> SenderSweepRepository<'a> {
         .bind(target_folder_id)
         .bind(&now)
         .bind(&now)
-        .fetch_one(self.pool)
+        .fetch_one(&mut *tx)
         .await?;
+        sqlx::query("DELETE FROM restored_sweep_rules WHERE rule_id = ?")
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
         self.get_rule(&id).await
     }
 
@@ -658,7 +803,8 @@ impl<'a> SenderSweepRepository<'a> {
 
     pub async fn record_run(&self, id: &str, at: &str, swept: i64) -> Result<(), SenderSweepError> {
         sqlx::query(
-            "UPDATE sender_sweep_rules SET last_run_at = ?, last_swept_count = ? WHERE id = ?",
+            "UPDATE sender_sweep_rules SET last_run_at = ?, last_swept_count = ?
+             WHERE id = ? AND id NOT IN (SELECT rule_id FROM restored_sweep_rules)",
         )
         .bind(at)
         .bind(swept)
@@ -680,11 +826,14 @@ impl<'a> SenderSweepRepository<'a> {
 
     /// A run that failed still ran: it goes to the back of the queue.
     pub async fn record_attempt(&self, id: &str, at: &str) -> Result<(), SenderSweepError> {
-        sqlx::query("UPDATE sender_sweep_rules SET last_run_at = ? WHERE id = ?")
-            .bind(at)
-            .bind(id)
-            .execute(self.pool)
-            .await?;
+        sqlx::query(
+            "UPDATE sender_sweep_rules SET last_run_at = ?
+             WHERE id = ? AND id NOT IN (SELECT rule_id FROM restored_sweep_rules)",
+        )
+        .bind(at)
+        .bind(id)
+        .execute(self.pool)
+        .await?;
         Ok(())
     }
 }
@@ -693,6 +842,7 @@ fn rule_select(tail: &str) -> String {
     format!(
         "SELECT r.id, r.account_id, r.sender_email, r.action, r.older_than_days, r.keep_latest,
                 r.target_folder_id, COALESCE(f.full_path, f.name) AS target_folder_name,
+                EXISTS (SELECT 1 FROM restored_sweep_rules h WHERE h.rule_id = r.id) AS held_after_restore,
                 r.last_run_at, r.last_swept_count, r.created_at, r.updated_at
          FROM sender_sweep_rules r
          LEFT JOIN folders f ON f.id = r.target_folder_id

@@ -10,6 +10,16 @@ use sqlx::SqlitePool;
 const THREAD_PAGE: i64 = 100;
 const MESSAGE_BATCH: i64 = 500;
 
+pub const RETENTION_KEY: &str = "maintenance.trash_auto_delete_days";
+pub const DEFAULT_RETENTION_DAYS: i64 = 30;
+pub const MAX_RETENTION_DAYS: i64 = 3650;
+
+pub fn parse_retention_days(raw: &str) -> Option<i64> {
+    raw.parse::<i64>()
+        .ok()
+        .filter(|days| (0..=MAX_RETENTION_DAYS).contains(days))
+}
+
 /// Eligibility of thread `t`, bound to one `cutoff`. Discovery filters by it
 /// without the writer lock; each candidate is checked again under the lock.
 const ELIGIBLE: &str = "t.workflow_state = 'done'

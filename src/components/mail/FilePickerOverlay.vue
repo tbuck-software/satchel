@@ -15,7 +15,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { Check, Folder, Plus, Search } from 'lucide';
 import { useI18n } from 'vue-i18n';
 import { useUiStore } from '@/stores/ui';
-import { useTopicsStore } from '@/stores/topics';
+import { useTopicsStore, type TopicPickerTarget } from '@/stores/topics';
 import { useThreadsStore } from '@/stores/threads';
 import { useMailboxesStore } from '@/stores/mailboxes';
 import { useThreadActions } from '@/composables/useThreadActions';
@@ -33,7 +33,7 @@ const query = ref('');
 const activeIndex = ref(0);
 const inputRef = ref<HTMLInputElement | null>(null);
 const panelRef = ref<HTMLElement | null>(null);
-const pendingCreateNames = new Set<string>();
+let pendingCreateNames = new Set<string>();
 
 const open = computed(() => topics.pickerTarget !== null);
 
@@ -106,16 +106,15 @@ const activeId = computed(() =>
   rows.value.length > 0 ? `topic-picker-item-${activeIndex.value}` : undefined,
 );
 
-// App mounts the picker only once it has a target, so `open` is already true
-// on the first run: without `immediate` the field never took the focus and
-// the keys typed into it went to the list behind.
-watch(open, async (value) => {
-  if (!value) return;
+watch(() => topics.pickerTarget, async (target) => {
+  const pending = new Set<string>();
+  pendingCreateNames = pending;
+  if (!target) return;
   query.value = '';
   activeIndex.value = 0;
   await nextTick();
-  inputRef.value?.focus();
-}, { immediate: true });
+  if (pendingCreateNames === pending) inputRef.value?.focus();
+}, { immediate: true, flush: 'sync' });
 
 const enterKeyLabel = formatBinding('enter');
 const escapeKeyLabel = formatBinding('escape');
@@ -182,25 +181,27 @@ function activate(row: PickerRow, options: { close?: boolean } = {}) {
   }
   if (row.kind === 'create') {
     const key = row.name.trim().toLowerCase();
-    if (pendingCreateNames.has(key)) return;
-    pendingCreateNames.add(key);
+    const pending = pendingCreateNames;
+    if (pending.has(key)) return;
+    pending.add(key);
+    const original = { itemType: target.itemType, itemIds: [...target.itemIds] };
     const creation = topics.create({ name: row.name });
     query.value = '';
     void creation.persisted
-      .then(() => assign(creation.topic.id, false))
-      .catch(() => {
-        if (topics.pickerTarget && !query.value) query.value = row.name;
+      .then((topic) => assign(topic.id, false, original), () => {
+        if (pendingCreateNames === pending && topics.pickerTarget === target && !query.value) {
+          query.value = row.name;
+        }
         toast.error(t('topics.picker.createFailed'));
       })
-      .finally(() => pendingCreateNames.delete(key));
+      .finally(() => pending.delete(key));
     return;
   }
-  void assign(row.id, row.checked);
+  void assign(row.id, row.checked, target);
 }
 
 /** Toggle membership for all target items; the picker stays open for multi-assign. */
-async function assign(topicId: string, currentlyChecked: boolean, target = topics.pickerTarget) {
-  if (!target) return;
+async function assign(topicId: string, currentlyChecked: boolean, target: TopicPickerTarget) {
   if (target.itemType === 'thread') {
     if (currentlyChecked) await threadActions.removeFromTopic(target.itemIds, topicId);
     else await threadActions.addToTopic(target.itemIds, topicId);

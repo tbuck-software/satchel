@@ -131,6 +131,12 @@ impl ActionExecutor for TauriExecutor {
                 Ok(())
             }
             ACTION_REMOTE_MUTATION => {
+                if action.payload["kind"] == "rename_folder" {
+                    return satchel_core::sync::remote_mutations::execute_queued_folder_rename(
+                        &self.pool, action,
+                    )
+                    .await;
+                }
                 execute_queued_remote_mutation(&self.pool, Some(&self.app), &self.state, action)
                     .await
             }
@@ -187,6 +193,22 @@ impl ActionExecutor for TauriExecutor {
                 if action.action_type == ACTION_SEND_MESSAGE {
                     let _ = self.app.emit("outbox:sent", serde_json::json!({"queued_id": action.id, "action_type": action.action_type}));
                 } else if action.action_type == ACTION_REMOTE_MUTATION {
+                    if action.payload["kind"] == "rename_folder"
+                        && action.payload["imap_rename"].is_object()
+                    {
+                        let _ = self.app.emit("mail:resync", ());
+                        crate::commands::rules::spawn_server_rules_push(self.pool.clone());
+                    }
+                    if action.payload["kind"] == "delete_folder"
+                        && action.payload["uidvalidity"].is_u64()
+                    {
+                        crate::commands::rules::spawn_server_rules_push(self.pool.clone());
+                        crate::commands::folders::spawn_folder_refresh(
+                            &self.pool,
+                            &self.app,
+                            &action.account_id,
+                        );
+                    }
                     if let Some(id) = action
                         .id
                         .strip_prefix(satchel_core::mail_actions::IMAP_TRASH_DELETE_ID_PREFIX)
@@ -208,6 +230,16 @@ impl ActionExecutor for TauriExecutor {
                 let _ = self.app.emit("outbox:retry", serde_json::json!({"queued_id": action.id, "retry_count": retry_count, "next_retry_at": next_at.to_rfc3339(), "error": error}));
             }
             Ok(Outcome::Failed { error }) => {
+                if action.action_type == ACTION_REMOTE_MUTATION
+                    && action.payload["kind"] == "delete_folder"
+                    && satchel_core::providers::imap::folder_delete_requires_confirmation(&error)
+                {
+                    crate::commands::folders::spawn_folder_refresh(
+                        &self.pool,
+                        &self.app,
+                        &action.account_id,
+                    );
+                }
                 if matches!(
                     error.as_str(),
                     satchel_core::sync::errors::IMAP_UID_EXPUNGE_UNSUPPORTED
@@ -327,15 +359,22 @@ fn needs_cross_process_lease(action: &QueuedAction) -> bool {
     action.action_type == ACTION_SYNC_DRAFT
         || matches!(
             action.payload["kind"].as_str(),
-            Some("delete" | "delete_draft" | "flags")
+            Some(
+                "delete"
+                    | "delete_draft"
+                    | "delete_folder"
+                    | "flags"
+                    | "rename_folder"
+                    | "workflow_marker"
+            )
         )
 }
 
-/// Hold the account locks of the IMAP flag rows among `ids`, for a caller
+/// Hold the account locks of the flag and marker rows among `ids`, for a caller
 /// that executes and settles them itself (the notification actions). `None`:
 /// the accounts stayed busy, and the rows are left for the queue worker.
 #[cfg(target_os = "android")]
-pub(crate) async fn acquire_flag_permits(
+pub(crate) async fn acquire_notification_mutation_permits(
     pool: &SqlitePool,
     ids: &[String],
 ) -> Result<Option<Vec<MailboxMutationPermit>>, String> {
@@ -343,8 +382,10 @@ pub(crate) async fn acquire_flag_permits(
         "SELECT DISTINCT q.account_id
          FROM sync_queue q JOIN accounts a ON a.id = q.account_id
          WHERE q.id IN (SELECT value FROM json_each(?))
-           AND q.action_type = ? AND json_extract(q.payload, '$.kind') = 'flags'
-           AND a.is_active = 1 AND lower(a.provider) = 'imap'
+           AND q.action_type = ? AND a.is_active = 1
+           AND ((json_extract(q.payload, '$.kind') = 'flags' AND lower(a.provider) = 'imap')
+             OR (json_extract(q.payload, '$.kind') = 'workflow_marker'
+                 AND lower(trim(a.provider)) IN ('imap', 'gmail')))
          ORDER BY q.account_id",
     )
     .bind(serde_json::to_string(ids).map_err(|error| error.to_string())?)
@@ -379,8 +420,14 @@ async fn queued_action_needs_sync_permit(
     if action.action_type == ACTION_SYNC_DRAFT {
         return Ok(true);
     }
-    if action.action_type != ACTION_REMOTE_MUTATION
-        || !matches!(
+    if action.action_type != ACTION_REMOTE_MUTATION {
+        return Ok(false);
+    }
+    // Both IMAP snapshots and Gmail history fetches can carry markers. The
+    // worker holds the permit from before claim through provider settlement.
+    let marker = action.payload["kind"] == "workflow_marker";
+    if !marker
+        && !matches!(
             serde_json::from_value::<RemoteMutationPayload>(action.payload.clone()),
             Ok(RemoteMutationPayload::WorkflowMove { .. })
                 | Ok(RemoteMutationPayload::BlockedMove { .. })
@@ -388,6 +435,8 @@ async fn queued_action_needs_sync_permit(
                 // reconcile would be overwritten with the stale server flags.
                 | Ok(RemoteMutationPayload::Flags { .. })
                 | Ok(RemoteMutationPayload::Delete { .. })
+                | Ok(RemoteMutationPayload::DeleteFolder { .. })
+                | Ok(RemoteMutationPayload::RenameFolder { .. })
                 | Ok(RemoteMutationPayload::DeleteDraft {
                     discard_revision: Some(_),
                     ..
@@ -403,7 +452,13 @@ async fn queued_action_needs_sync_permit(
     .fetch_optional(pool)
     .await
     .map_err(|err| err.to_string())?;
-    Ok(provider.is_some_and(|provider| provider.eq_ignore_ascii_case("imap")))
+    Ok(provider.is_some_and(|provider| {
+        if marker {
+            satchel_core::sync::workflow_markers::provider_carries_markers(&provider)
+        } else {
+            provider.eq_ignore_ascii_case("imap")
+        }
+    }))
 }
 
 /// Autosave can queue another revision every few seconds. Keep persistent
@@ -572,6 +627,159 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(rows, 0);
+    }
+
+    struct MarkerExecutor(SqlitePool);
+
+    #[async_trait]
+    impl ActionExecutor for MarkerExecutor {
+        type Permit = Option<MailboxMutationPermit>;
+
+        async fn try_acquire(&self, action: &QueuedAction) -> Result<Option<Self::Permit>, String> {
+            try_acquire_for(&self.0, action).await
+        }
+
+        async fn execute(&self, action: &QueuedAction) -> SyncResult<()> {
+            use satchel_core::providers::traits::{WorkflowMarkerReport, WorkflowMarkerWrite};
+            let RemoteMutationPayload::WorkflowMarker {
+                threads, marker, ..
+            } = serde_json::from_value(action.payload.clone()).unwrap()
+            else {
+                panic!("expected marker");
+            };
+            satchel_core::sync::workflow_markers::apply_marker_report(
+                &self.0,
+                &action.account_id,
+                &threads,
+                &marker,
+                &WorkflowMarkerReport {
+                    targets: vec![WorkflowMarkerWrite::Applied],
+                    applied_in_inbox: true,
+                    refused_in_inbox: false,
+                },
+            )
+            .await?;
+            Ok(())
+        }
+
+        async fn observe(&self, _: &QueuedAction, _: Result<Outcome, String>) {}
+    }
+
+    #[tokio::test]
+    async fn a_snooze_acknowledgement_waits_for_an_older_mailbox_snapshot() {
+        use satchel_core::providers::traits::{RemoteMessageState, WorkflowMarker};
+        use satchel_core::sync::{
+            folder_reconcile::reconcile_imap_folder_snapshot,
+            workflow_markers::{
+                enqueue_workflow_marker_in_transaction, reconcile_remote_workflow_markers,
+            },
+        };
+        use satchel_core::workflow::remote_marker::Snooze;
+
+        const ACCOUNT: &str = "queue-marker-snapshot";
+        let (pool, _) = queued(ACCOUNT, serde_json::json!({}), "imap").await;
+        inbox_message(&pool, ACCOUNT).await;
+        let queue = Arc::new(SyncQueue::new());
+        let mut worker = QueueWorker::new(
+            pool.clone(),
+            queue.clone(),
+            Arc::new(MarkerExecutor(pool.clone())),
+            1,
+        );
+        let snapshot = [RemoteMessageState {
+            remote_id: "1".into(),
+            is_read: Some(true),
+            is_starred: Some(false),
+            workflow_marker: Some(WorkflowMarker::None),
+        }];
+        let wake = chrono::Utc::now() + chrono::Duration::hours(3);
+        {
+            let _sync = sync_run_lock(ACCOUNT).lock_owned().await;
+            // The snapshot already read None; the local snooze commits while
+            // the snapshot is still waiting to be reconciled.
+            let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            sqlx::query("UPDATE threads SET workflow_state = 'snoozed', snooze_until = ?")
+                .bind(wake.to_rfc3339())
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            enqueue_workflow_marker_in_transaction(
+                &mut tx,
+                &queue,
+                "thread",
+                &WorkflowMarker::Snoozed(Snooze {
+                    wake: Some(wake),
+                    generation: 1,
+                }),
+                None,
+            )
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+
+            assert_eq!(worker.dispatch_ready().await.unwrap(), 0);
+            let changes = reconcile_imap_folder_snapshot(
+                &pool,
+                ACCOUNT,
+                "folder",
+                "INBOX",
+                &snapshot,
+                Some(111),
+            )
+            .await
+            .unwrap();
+            assert!(
+                reconcile_remote_workflow_markers(&pool, &changes.marker_threads)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        assert_eq!(worker.dispatch_ready().await.unwrap(), 1);
+        worker.wait_for_completion().await;
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sync_queue")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 0);
+        let (state, recheck): (String, bool) = sqlx::query_as(
+            "SELECT t.workflow_state, m.workflow_marker_recheck
+             FROM threads t JOIN messages m ON m.thread_id = t.id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((state.as_str(), recheck), ("snoozed", true));
+
+        // After the write, another device clears the marker. The next
+        // observation is also None, but this time it is safe to apply.
+        let _sync = sync_run_lock(ACCOUNT).lock_owned().await;
+        let changes =
+            reconcile_imap_folder_snapshot(&pool, ACCOUNT, "folder", "INBOX", &snapshot, Some(111))
+                .await
+                .unwrap();
+        let changed = reconcile_remote_workflow_markers(&pool, &changes.marker_threads)
+            .await
+            .unwrap();
+        assert!(changed.contains("thread"));
+        let state: String = sqlx::query_scalar("SELECT workflow_state FROM threads")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(state, "inbox");
+    }
+
+    #[tokio::test]
+    async fn gmail_marker_writes_wait_for_the_account_sync_run() {
+        let (pool, action) = queued(
+            "queue-marker-gmail",
+            serde_json::json!({"kind": "workflow_marker", "threads": [], "marker": "done"}),
+            "gmail",
+        )
+        .await;
+        let _sync = sync_run_lock(&action.account_id).lock_owned().await;
+        assert!(try_acquire_for(&pool, &action).await.unwrap().is_none());
+        assert!(needs_cross_process_lease(&action));
     }
 
     /// Android: the other process takes the account's lease while this

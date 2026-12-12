@@ -611,26 +611,21 @@ pub async fn push_vacation(
     account_id: &str,
     wanted: bool,
 ) -> Result<(), CommandError> {
-    let state = ServerRulesRepository::new(pool)
-        .get(account_id)
-        .await
-        .map_err(db_error)?;
-    if !state.as_ref().is_some_and(|state| state.enabled) {
-        return Ok(());
-    }
+    // refresh_account rechecks enabled under the script lock. A second window
+    // may have turned off rules since the vacation form was opened.
     let state = service::refresh_account(pool, account_id, |_| true)
         .await
         .map_err(service_error)?;
-    // Turned off while this waited for its turn.
-    if !state.enabled {
-        return Ok(());
-    }
+    check_vacation_push(&state, wanted)
+}
+
+fn check_vacation_push(state: &ServerRulesState, wanted: bool) -> CommandResult<()> {
     if state.consent_script.is_some() {
         return Err(CommandError::new(
             "backend.errors.serverRules.consentNeeded",
         ));
     }
-    if wanted && !state.pushed_vacation {
+    if !state.enabled || !state.server_active || state.pushed_vacation != wanted {
         return Err(CommandError::new(
             "backend.errors.serverRules.vacationUnsupported",
         ));
@@ -883,7 +878,7 @@ async fn request_api_sync(
             "backend.errors.serverRules.gmailMatchingUnconfirmed",
         ));
     }
-    api_store::request_sync(pool, queue, account_id, enabled)
+    api_store::request_reviewed_sync(pool, queue, account_id, enabled)
         .await
         .map_err(|error| {
             tracing::warn!(%error, "server rules sync could not be queued");
@@ -1090,6 +1085,21 @@ mod tests {
         assert!(dto.include_available && dto.vacation_available);
         assert!(!dto.vacation_window_available, "relational missing");
         assert_eq!(dto.pushed_rule_count, 1);
+    }
+
+    #[test]
+    fn a_skipped_vacation_push_is_not_a_confirmed_save() {
+        let mut state = ServerRulesState::empty("acc");
+        for wanted in [true, false] {
+            assert!(check_vacation_push(&state, wanted).is_err());
+        }
+        state.enabled = true;
+        state.server_active = true;
+        assert!(check_vacation_push(&state, false).is_ok());
+        assert!(check_vacation_push(&state, true).is_err());
+        state.pushed_vacation = true;
+        assert!(check_vacation_push(&state, true).is_ok());
+        assert!(check_vacation_push(&state, false).is_err());
     }
 
     #[test]

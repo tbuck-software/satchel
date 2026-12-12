@@ -101,7 +101,9 @@ const rules = ref<BackendRule[]>([]);
 const mailboxes = ref<BackendMailbox[]>([]);
 /** Where each rule runs, once an account has server rules (Sieve) on. */
 const serverRules = ref<BackendServerRulesOverview | null>(null);
-const loading = ref(false);
+const loading = ref(true);
+const loadError = ref('');
+const listReady = computed(() => !loading.value && !loadError.value);
 const saving = ref(false);
 const error = ref('');
 const notice = ref('');
@@ -176,16 +178,24 @@ const canSave = computed(() =>
   && actions.value.filter((action) => action.kind === 'forward').length <= 1,
 );
 
+let loadSequence = 0;
 async function load() {
+  const sequence = ++loadSequence;
   loading.value = true;
-  error.value = '';
   try {
-    rules.value = await backendListRules();
-    mailboxes.value = (await backendListMailboxes()) ?? [];
+    const [loadedRules, loadedMailboxes] = await Promise.all([
+      backendListRules(),
+      backendListMailboxes(),
+    ]);
+    if (sequence !== loadSequence) return;
+    rules.value = loadedRules;
+    mailboxes.value = loadedMailboxes ?? [];
+    loadError.value = '';
   } catch (err) {
-    error.value = t('settings.rules.loadFailed', { error: backendErrorLabel(err) });
+    if (sequence === loadSequence) loadError.value = backendErrorLabel(err);
+    return;
   } finally {
-    loading.value = false;
+    if (sequence === loadSequence) loading.value = false;
   }
   await loadPlacements();
 }
@@ -623,7 +633,7 @@ async function save() {
     error.value = t('settings.rules.duplicateCondition');
     return;
   }
-  if (!canSave.value || saving.value) return;
+  if (!listReady.value || !canSave.value || saving.value) return;
   saving.value = true;
   error.value = '';
   const triggerConfig: Record<string, string> = { match: matchMode.value };
@@ -731,12 +741,16 @@ onMounted(() => {
         <h3 class="settings-page-title">{{ $t('settings.sections.rules.label') }}</h3>
         <p>{{ $t('settings.rules.description') }}</p>
       </div>
-      <AppButton variant="primary" @click="startCreate">{{ $t('settings.rules.newRule') }}</AppButton>
+      <AppButton variant="primary" :disabled="!listReady" @click="startCreate">{{ $t('settings.rules.newRule') }}</AppButton>
     </header>
 
     <p v-if="error" role="alert" class="message error">{{ error }}</p>
     <p v-if="notice" class="message notice">{{ notice }}</p>
-    <p v-if="loading" class="empty">{{ $t('settings.rules.loading') }}</p>
+    <p v-if="loading" class="empty" role="status">{{ $t('settings.rules.loading') }}</p>
+    <div v-else-if="loadError">
+      <p role="alert" class="message error">{{ $t('settings.rules.loadFailed', { error: loadError }) }}</p>
+      <AppButton size="sm" @click="load">{{ $t('common.retry') }}</AppButton>
+    </div>
     <!-- An empty list says what rules are for and how to start, in one place. -->
     <div v-else-if="rules.length === 0 && !editorOpen" class="rules-empty">
       <EmptyState :title="$t('settings.rules.emptyTitle')" :description="$t('settings.rules.emptyHint')">
@@ -749,7 +763,7 @@ onMounted(() => {
       </AppButton>
     </div>
 
-    <div class="rule-list">
+    <div v-else class="rule-list">
       <article v-for="rule in rules" :key="rule.id" class="rule-card">
         <div class="rule-copy">
           <div class="rule-title">
@@ -918,14 +932,14 @@ onMounted(() => {
       <p v-if="tooManyTargets" class="field-hint save-hint" data-testid="rule-one-target">{{ $t('settings.ruleActions.onePerRule') }}</p>
       <div class="editor-actions">
         <AppButton @click="editorOpen = false">{{ $t('common.cancel') }}</AppButton>
-        <AppButton variant="primary" type="submit" :disabled="!canSave || saving">
+        <AppButton variant="primary" type="submit" :disabled="!listReady || !canSave || saving">
           {{ saving ? $t('common.saving') : $t('common.save') }}
         </AppButton>
       </div>
     </form>
 
     <!-- Applying needs a rule to apply; the empty list offered both anyway. -->
-    <div v-if="rules.length > 0 && (threads.activeThreadId || hasActiveRule)" class="run-actions">
+    <div v-if="listReady && rules.length > 0 && (threads.activeThreadId || hasActiveRule)" class="run-actions">
       <AppButton v-if="threads.activeThreadId" size="sm" @click="startFromActiveThread">
         {{ $t('settings.rules.createFromOpenMail') }}
       </AppButton>

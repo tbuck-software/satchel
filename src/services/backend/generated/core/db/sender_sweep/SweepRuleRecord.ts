@@ -18,6 +18,10 @@ export type SweepRuleRecord = {
      */
     target_folder_id: string | null;
     target_folder_name: string | null;
+    /**
+     * A copied rule stays on hold until it is explicitly saved again.
+     */
+    held_after_restore?: boolean;
     last_run_at: string | null;
     last_swept_count: number;
     created_at: string;

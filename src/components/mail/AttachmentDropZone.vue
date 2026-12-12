@@ -3,6 +3,7 @@ import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import IconButton from '@/components/ui/IconButton.vue';
 import { computed, ref } from 'vue';
+import { useComposerPendingEdit } from '@/composables/composerPendingEdits';
 import { X } from 'lucide';
 import { useI18n } from 'vue-i18n';
 import type { BackendOutgoingAttachment } from '@/types/composer';
@@ -31,6 +32,7 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const trackEdit = useComposerPendingEdit();
 const isOver = ref(false);
 const fileInput = ref<HTMLInputElement | null>(null);
 const errorText = ref('');
@@ -95,7 +97,7 @@ let pendingBatch: Promise<void> = Promise.resolve();
 function addFiles(list: FileList | null): Promise<void> {
   if (!list || list.length === 0) return pendingBatch;
   const files = Array.from(list);
-  pendingBatch = pendingBatch.then(() => addBatch(files));
+  pendingBatch = trackEdit(pendingBatch.then(() => addBatch(files)));
   return pendingBatch;
 }
 

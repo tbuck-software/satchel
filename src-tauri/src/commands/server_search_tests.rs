@@ -193,6 +193,38 @@ async fn server_hit_fetch_short_circuits_when_already_local() {
 }
 
 #[tokio::test]
+async fn server_hit_waits_for_mailbox_ingest_and_reuses_its_result() {
+    use crate::commands::server_search::{fetch_server_search_hit_impl, FetchServerHitInput};
+    let pool = pool().await;
+    seed_account(&pool).await;
+    sqlx::query("UPDATE accounts SET provider = 'gmail'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let input = FetchServerHitInput {
+        account_id: "acc-1".into(),
+        remote_id: "gmail-hit".into(),
+    };
+    let lock = crate::sync::leases::sync_run_lock(&input.account_id)
+        .lock_owned()
+        .await;
+    let fetch = fetch_server_search_hit_impl(&pool, &input);
+    tokio::pin!(fetch);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), &mut fetch)
+            .await
+            .is_err()
+    );
+    seed_message(&pool, SeedMessage::default()).await;
+    sqlx::query("UPDATE messages SET remote_id = 'gmail-hit'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    drop(lock);
+    assert_eq!(fetch.await.unwrap().message_id, "m-1");
+}
+
+#[tokio::test]
 async fn server_hit_rejects_unverified_or_stale_cached_imap_content() {
     use crate::commands::server_search::{fetch_server_search_hit_impl, FetchServerHitInput};
 

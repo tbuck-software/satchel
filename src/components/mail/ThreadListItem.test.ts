@@ -404,7 +404,7 @@ describe('thread row layout', () => {
   it('marks a read thread unread with the default short right swipe', async () => {
     vi.useFakeTimers();
     const threads = useThreadsStore();
-    const setThreadsRead = vi.spyOn(threads, 'setThreadsRead').mockResolvedValue();
+    const setThreadsRead = vi.spyOn(threads, 'setThreadsRead').mockResolvedValue([]);
     const wrapper = mount(ThreadListItem, {
       props: {
         thread: {

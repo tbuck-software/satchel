@@ -213,6 +213,11 @@
       "imapDraftUidWithoutValidity": "Die Kennung des Entwurfs in „{folder}“ ist unbestätigt. Die Serverkopie bleibt erhalten.",
       "imapFlagStoreRefused": "Der Server hat es abgelehnt, den Gelesen- oder Stern-Status dieser Nachrichten zu ändern. Der Ordner ist eventuell schreibgeschützt. Prüfe ihn in Webmail.",
       "imapFolderAccessRefused": "Der Server lässt dieses Konto den Ordner nicht öffnen. Prüfe die Berechtigungen in Webmail.",
+      "imapFolderDeleteHasChildren": "Dieser Ordner hat auf dem Server noch Unterordner. Verschiebe oder entferne sie, bevor du das Löschen erneut anforderst.",
+      "imapFolderDeleteHasMessages": "Dieser Ordner enthält auf dem Server noch Nachrichten. Verschiebe oder entferne sie, bevor du das Löschen erneut anforderst.",
+      "imapFolderDeletePending": "Das Löschen dieses Ordners steht bereits aus.",
+      "imapFolderDeleteUnconfirmed": "Satchel konnte nicht bestätigen, dass der Server den Ordner gelöscht hat. Prüfe den Ordner, bevor du das Löschen erneut anforderst.",
+      "imapFolderDeleteUnverified": "Satchel konnte den Ordner zum Löschen nicht verifizieren. Prüfe den Ordner nach der Synchronisierung und bestätige das Löschen erneut.",
       "imapMixedUidValidity": "Die Nachrichten stammen aus verschiedenen Versionen von „{folder}“. Synchronisiere den Ordner vor dem nächsten Versuch.",
       "imapMoveCopyNeedsReview": "Der Server hat die Nachrichten eventuell kopiert. Prüfe vor dem nächsten Verschieben beide Ordner.",
       "imapMoveCopyRefused": "Der Server hat das Kopieren dieser Nachrichten abgelehnt. Prüfe den Zielordner in Webmail und versuche es erneut.",
@@ -233,6 +238,7 @@
       "mailPlaintextRefused": "Dieses Konto soll sein Passwort unverschlüsselt senden. Das tut Satchel nicht: stelle die Verbindungssicherheit auf SSL/TLS oder STARTTLS um.",
       "mailSecurityContradiction": "Die Verbindungseinstellungen dieses Kontos widersprechen sich (Verschlüsselung aus, aber eine Verbindungssicherheit gewählt). Öffne die Verbindungseinstellungen des Kontos und wähle eines von beiden.",
       "mailUndoUnavailable": "Diese Aktion kann nicht mehr rückgängig gemacht werden.",
+      "mailboxSyncBusy": "Dieses Postfach wird gerade im Hintergrund synchronisiert. Öffne die Nachricht gleich noch einmal.",
       "messageBodyProviderUnsupported": "Das Nachladen von Nachrichten wird für {provider}-Konten nicht unterstützt.",
       "messageDeliveryStatusUnknown": "Satchel wurde beim Senden unterbrochen. Prüfe den Gesendet-Ordner beim Anbieter, bevor du etwas weiter unternimmst.",
       "messageNotAvailableLocally": "Diese Nachricht ist auf diesem Gerät nicht mehr verfügbar.",
@@ -321,6 +327,7 @@
       "senderPreferenceEmailInvalid": "Gib eine gültige Absender-E-Mail-Adresse ein.",
       "senderPreferencePersistenceFailed": "Absenderpräferenzen sind momentan nicht verfügbar. Bitte versuche es erneut.",
       "senderSweepAccountInvalid": "Dieses Konto lässt sich nicht aufräumen.",
+      "senderSweepBatchTooLarge": "Wähle höchstens 200 Unterhaltungen auf einmal aus.",
       "senderSweepDaysInvalid": "Wähle zwischen 0 und 3650 Tagen.",
       "senderSweepOwnAddress": "Die eigene Adresse lässt sich nicht aufräumen.",
       "senderSweepPersistenceFailed": "Die Aufräum-Regel konnte nicht gespeichert werden.",
@@ -329,6 +336,9 @@
       "sentCopyUnverified": "Die Nachricht wurde gesendet, aber Satchel konnte nicht feststellen, ob ihre Kopie schon im Ordner Gesendet liegt. Satchel prüft mehrmals und hält den Eintrag dann im Postausgang zur Entscheidung an. Sende sie nicht erneut.",
       "sentMessagePersistenceFailed": "Die Nachricht wurde gesendet, aber der lokale Gesendet-Eintrag konnte nicht gespeichert werden. Sende sie nicht erneut.",
       "sentMessagePostProcessingFailed": "Die Nachricht wurde gesendet, aber die lokale Nachbereitung konnte nicht abgeschlossen werden. Sende sie nicht erneut.",
+      "serverRules": {
+        "restoreHeld": "Prüfe die wiederhergestellten Server-Regeln für dieses Konto in den Einstellungen und wende sie dort an."
+      },
       "signatureAccountMismatch": "Diese Signatur gehört zu einem anderen Konto.",
       "signatureFirstContactModeInvalid": "Wähle einen gültigen Signaturmodus für Erstkontakte.",
       "signatureNameRequired": "Gib einen Namen für die Signatur ein.",
@@ -740,6 +750,9 @@
       "reconnect": {
         "timeout": "Die Anmeldung hat zu lange gedauert. Bitte erneut versuchen."
       }
+    },
+    "notifications": {
+      "saved": "Gespeichert."
     },
     "plugins": {
       "noContent": "Kein Inhalt."

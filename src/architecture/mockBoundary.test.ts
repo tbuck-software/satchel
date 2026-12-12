@@ -96,17 +96,22 @@ function exportedNames(path: string): string[] {
 }
 
 /** Only shell facilities may gate on a native webview. */
-const NATIVE_FACILITIES = new Map([
-  ['src/stores/connection.ts', 'start'],
-  ['src/stores/outbox.ts', 'start'],
+const NATIVE_FACILITIES = new Map<string, Array<string | undefined>>([
+  ['src/stores/connection.ts', ['start']],
+  ['src/stores/outbox.ts', ['start']],
   // Subscribes to `contacts:changed`, a Rust event; the mock settles writes at once.
-  ['src/stores/contactCards.ts', 'start'],
-  ['src/composables/useComposeWindow.ts', 'supportsNative'],
-  ['src/composables/useMailEvents.ts', 'useMailEvents'],
+  ['src/stores/contactCards.ts', ['start']],
+  ['src/composables/useComposeWindow.ts', ['supportsNative']],
+  ['src/composables/useMailEvents.ts', ['useMailEvents']],
   // Subscribes to `tasks:changed`, a Rust event; the mock emits none.
-  ['src/composables/taskEvents.ts', 'followTaskSyncs'],
+  ['src/composables/taskEvents.ts', ['followTaskSyncs']],
   // Hides the native window. Snapshot and action commands use the transport.
-  ['src/tray/TrayPopover.vue', 'hidePopover'],
+  ['src/tray/TrayPopover.vue', ['hidePopover']],
+  // Top-level lifecycle callbacks and computed properties for native tray,
+  // contact photo import, and the import progress event listener.
+  ['src/components/settings/TrayPreferences.vue', [undefined]],
+  ['src/components/settings/ContactAvatarSettings.vue', [undefined]],
+  ['src/components/settings/BackupExport.vue', [undefined, 'exportNow', 'importNow', 'exportPlatformNow', 'importPlatformNow']],
 ]);
 
 function nativeCommandGates(path: string, source: string): string[] {
@@ -129,7 +134,7 @@ function nativeCommandGates(path: string, source: string): string[] {
       let parent: ts.Node | undefined = node.parent;
       while (parent && !ts.isFunctionDeclaration(parent)) parent = parent.parent;
       const functionName = parent && ts.isFunctionDeclaration(parent) ? parent.name?.text : undefined;
-      if (!NATIVE_FACILITIES.has(path) || NATIVE_FACILITIES.get(path) !== functionName) {
+      if (!NATIVE_FACILITIES.get(path)?.includes(functionName)) {
         violations.push(path);
       }
     }
@@ -148,10 +153,10 @@ describe('mock boundary', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('uses command availability for stores, composables, the tray and viewer', () => {
+  it('uses command availability for stores, composables, settings, the tray and viewer', () => {
     const offenders = sourceFiles()
       .filter((path) => !path.endsWith('.test.ts'))
-      .filter((path) => /src\/(stores|composables|tray|viewer)\//.test(path))
+      .filter((path) => /src\/(stores|composables|components\/settings|tray|viewer)\//.test(path))
       .flatMap((path) => nativeCommandGates(relative(REPOSITORY_ROOT, path), readFileSync(path, 'utf8')));
     expect(offenders).toEqual([]);
   });

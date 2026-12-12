@@ -332,6 +332,9 @@ function onKeydown(event: KeyboardEvent) {
         <section ref="ruleSection" class="sweep__section" :aria-label="$t('sweep.rule.heading')">
           <h3 class="sweep__heading">{{ $t('sweep.rule.heading') }}</h3>
           <p class="sweep__hint">{{ $t('sweep.rule.hint') }}</p>
+          <p v-if="existingRule?.held_after_restore" class="sweep__hint sweep__hint--warn">
+            {{ $t('sweep.rule.heldAfterRestore') }}
+          </p>
           <SegmentedControl
             :options="actionOptions"
             :model-value="ruleAction"
@@ -373,7 +376,8 @@ function onKeydown(event: KeyboardEvent) {
             </AppButton>
             <AppButton variant="ghost" :disabled="busy" @click="close">{{ $t('common.cancel') }}</AppButton>
             <AppButton variant="primary" :disabled="busy || !canSaveRule" @click="saveRule">
-              {{ existingRule ? $t('sweep.rule.update') : $t('sweep.rule.save') }}
+              <template v-if="existingRule?.held_after_restore">{{ $t('sweep.rule.saveAndResume') }}</template>
+              <template v-else>{{ existingRule ? $t('sweep.rule.update') : $t('sweep.rule.save') }}</template>
             </AppButton>
           </footer>
         </section>

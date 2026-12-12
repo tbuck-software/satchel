@@ -95,6 +95,10 @@ sign-ins cannot be opened by Daily, which offers to reset them so you can sign i
 again. To bring them along, use Settings → Backup & Export in Satchel (with a
 passphrase) and Restore in Satchel Daily instead. After a reset in Daily, the
 snapshot taken before the import no longer restores its own sign-ins.
+Use the import with the current Daily build, which honors the copied
+server-rule holds. The Stable copy's outstanding provider requests are held
+before Daily starts. Check the disposition of each kind of work in the
+[recovery guide](MAIL_ACTIONS_AND_RECOVERY.md#pending-work-in-a-copied-profile).
 
 ## Keychain prompts
 

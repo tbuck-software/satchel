@@ -47,6 +47,8 @@ pub enum ServiceError {
     TurnOffFirst,
     #[error("the filter server is not the IMAP host and was not confirmed")]
     HostUnconfirmed,
+    #[error("restored server rules require review before applying")]
+    RestoreHeld,
     #[error("account credentials: {0}")]
     Credentials(String),
     #[error(transparent)]
@@ -69,6 +71,7 @@ impl ServiceError {
             Self::NotConfigured => "backend.errors.serverRules.notConfigured",
             Self::TurnOffFirst => "backend.errors.serverRules.turnOffFirst",
             Self::HostUnconfirmed => HOST_UNCONFIRMED,
+            Self::RestoreHeld => "backend.errors.serverRules.restoreHeld",
             Self::Credentials(_) => "backend.errors.accountCredentialAccessFailed",
             Self::Push(error) => error.message_key(),
             Self::Db(_) => "backend.errors.serverRules.persistence",
@@ -402,7 +405,7 @@ async fn load_vacation(
     pool: &SqlitePool,
     account_id: &str,
     addresses: &[String],
-) -> Result<VacationSpec, ServiceError> {
+) -> Result<(VacationSpec, Option<String>), ServiceError> {
     let record = VacationRepository::new(pool)
         .get(account_id)
         .await
@@ -414,7 +417,7 @@ async fn load_vacation(
             .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
             .map(|value| value.with_timezone(&chrono::Utc))
     };
-    Ok(match record {
+    let spec = match &record {
         Some(record) => VacationSpec {
             enabled: record.enabled == 1,
             subject: record.subject.clone(),
@@ -424,7 +427,8 @@ async fn load_vacation(
             addresses: addresses.to_vec(),
         },
         None => VacationSpec::default(),
-    })
+    };
+    Ok((spec, record.map(|row| row.updated_at)))
 }
 
 /// The person turned server rules on (or asked to send again): compile and
@@ -443,7 +447,14 @@ pub async fn push_account(
     let state = ServerRulesRepository::new(pool)
         .get_or_empty(account_id)
         .await?;
-    push_locked(pool, state, choice, expected_active).await
+    let state = push_locked(pool, state, choice, expected_active).await?;
+    if state.server_active {
+        sqlx::query("DELETE FROM restored_rule_accounts WHERE account_id = ?")
+            .bind(account_id)
+            .execute(pool)
+            .await?;
+    }
+    Ok(state)
 }
 
 /// A push nobody asked for just now (rules changed, a retry, a stale script).
@@ -461,6 +472,15 @@ pub async fn refresh_account(
         .await?;
     if !state.enabled || !wanted(&state) {
         return Ok(state);
+    }
+    let held: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM restored_rule_accounts WHERE account_id = ?)",
+    )
+    .bind(account_id)
+    .fetch_one(pool)
+    .await?;
+    if held {
+        return Err(ServiceError::RestoreHeld);
     }
     push_locked(pool, state, ActivationChoice::Ask, None).await
 }
@@ -497,7 +517,7 @@ async fn push_locked(
 
     let rules = load_rules(pool).await?;
     let folders = load_folders(pool, account_id).await?;
-    let vacation = load_vacation(pool, account_id, &creds.addresses).await?;
+    let (vacation, revision) = load_vacation(pool, account_id, &creds.addresses).await?;
     let compiled = compile_script_for(
         &rules,
         &vacation,
@@ -551,6 +571,12 @@ async fn push_locked(
                 _ => None,
             };
             repo.save(&state).await?;
+            // This also covers a manual push after restore and automatic retries.
+            if let Some(revision) = revision.filter(|_| state.last_error.is_none()) {
+                VacationRepository::new(pool)
+                    .confirm_sieve_revision(account_id, &revision, state.pushed_vacation)
+                    .await?;
+            }
             list_after(&repo, client, &mut state).await;
             Ok(state)
         }
@@ -845,9 +871,11 @@ pub async fn verify(pool: &SqlitePool, account_id: &str) -> Result<Verified, Ser
         list_after(&repo, client, &mut state).await;
         outcome
     };
-    if outcome != Verified::NotActive {
-        if let Ok(true) = script_is_stale(pool, account_id).await {
-            refresh_account(pool, account_id, |state| state.consent_script.is_none()).await?;
+    if outcome != Verified::NotActive && matches!(script_is_stale(pool, account_id).await, Ok(true))
+    {
+        match refresh_account(pool, account_id, |state| state.consent_script.is_none()).await {
+            Ok(_) | Err(ServiceError::RestoreHeld) => {}
+            Err(error) => return Err(error),
         }
     }
     Ok(outcome)
@@ -924,7 +952,7 @@ async fn script_is_stale(pool: &SqlitePool, account_id: &str) -> Result<bool, Se
     .bind(account_id)
     .fetch_all(pool)
     .await?;
-    let vacation = load_vacation(pool, account_id, &addresses).await?;
+    let (vacation, _) = load_vacation(pool, account_id, &addresses).await?;
     let compiled = compile_script_for(
         &rules,
         &vacation,
@@ -978,8 +1006,11 @@ async fn push_where(pool: &SqlitePool, wanted: fn(&ServerRulesState) -> bool) {
         }
     };
     for state in states.into_iter().filter(wanted) {
-        if let Err(error) = refresh_account(pool, &state.account_id, wanted).await {
-            tracing::warn!(%error, account_id = %state.account_id, "server rules push failed");
+        match refresh_account(pool, &state.account_id, wanted).await {
+            Ok(_) | Err(ServiceError::RestoreHeld) => {}
+            Err(error) => {
+                tracing::warn!(%error, account_id = %state.account_id, "server rules push failed");
+            }
         }
     }
 }
@@ -1147,6 +1178,45 @@ mod tests {
             port: DEFAULT_PORT,
             tls: SieveTls::Starttls,
         }
+    }
+
+    #[tokio::test]
+    async fn sieve_activation_confirms_only_the_compiled_vacation_revision() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::init(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO accounts (id, display_name, email, provider, config, credentials_ref, created_at, updated_at)
+             VALUES ('acc', 'Me', 'me@example.com', 'imap', '{}', '', '', '')",
+        ).execute(&pool).await.unwrap();
+        let repo = VacationRepository::new(&pool);
+        let mut reply = crate::db::vacation::VacationSettingsUpdate {
+            account_id: "acc".into(),
+            enabled: true,
+            subject: None,
+            body: "First".into(),
+            starts_at: None,
+            ends_at: None,
+            only_contacts: false,
+        };
+        repo.save(reply.clone()).await.unwrap();
+        let (_, first) = load_vacation(&pool, "acc", &[]).await.unwrap();
+        reply.body = "Changed".into();
+        let changed = repo.save(reply).await.unwrap();
+        repo.confirm_sieve_revision("acc", &first.unwrap(), true)
+            .await
+            .unwrap();
+        repo.confirm_sieve_revision("acc", &changed.updated_at, false)
+            .await
+            .unwrap();
+        assert!(!repo.get("acc").await.unwrap().unwrap().remote_confirmed);
+        repo.confirm_sieve_revision("acc", &changed.updated_at, true)
+            .await
+            .unwrap();
+        assert!(repo.get("acc").await.unwrap().unwrap().remote_confirmed);
     }
 
     #[tokio::test]

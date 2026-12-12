@@ -217,7 +217,7 @@ async fn failed_action_subject(
         | RemoteMutationPayload::Delete { refs }
         | RemoteMutationPayload::Move { refs, .. } => refs.into_iter().next(),
         RemoteMutationPayload::CreateFolder { path }
-        | RemoteMutationPayload::DeleteFolder { path }
+        | RemoteMutationPayload::DeleteFolder { path, .. }
         | RemoteMutationPayload::RenameFolder { to_path: path, .. } => return Ok(Some(path)),
         _ => None,
     };

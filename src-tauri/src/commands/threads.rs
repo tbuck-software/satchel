@@ -506,18 +506,23 @@ pub async fn set_threads_read(
     pool: tauri::State<'_, SqlitePool>,
     state: tauri::State<'_, AppState>,
     input: UpdateThreadsReadInput,
-) -> CommandResult<()> {
-    set_threads_read_command_inner(pool.inner(), state.inner(), input)
+) -> CommandResult<Vec<satchel_core::mail_actions::ThreadReadResult>> {
+    set_threads_read_command_inner_with_queue_prefix(pool.inner(), state.inner(), input, None)
         .await
-        .map(|_| ())
+        .map(|outcome| outcome.threads)
 }
 
-pub(crate) async fn set_threads_read_command_inner(
-    pool: &SqlitePool,
-    state: &AppState,
-    input: UpdateThreadsReadInput,
-) -> CommandResult<Vec<String>> {
-    set_threads_read_command_inner_with_queue_prefix(pool, state, input, None).await
+#[tauri::command]
+pub async fn undo_threads_read(
+    pool: tauri::State<'_, SqlitePool>,
+    state: tauri::State<'_, AppState>,
+    receipts: Vec<satchel_core::mail_actions::ReadUndoReceipt>,
+) -> CommandResult<Vec<satchel_core::mail_actions::ThreadReadResult>> {
+    Ok(
+        satchel_core::mail_actions::undo_threads_read(pool.inner(), &state.queue, &receipts)
+            .await?
+            .threads,
+    )
 }
 
 #[cfg(target_os = "android")]
@@ -529,6 +534,7 @@ pub(crate) async fn set_threads_read_inner_with_queue_prefix(
 ) -> Result<Vec<String>, String> {
     set_threads_read_command_inner_with_queue_prefix(pool, state, input, queue_prefix)
         .await
+        .map(|outcome| outcome.queued)
         .map_err(|error| error.encoded())
 }
 
@@ -537,19 +543,14 @@ async fn set_threads_read_command_inner_with_queue_prefix(
     state: &AppState,
     input: UpdateThreadsReadInput,
     queue_prefix: Option<&str>,
-) -> CommandResult<Vec<String>> {
+) -> CommandResult<satchel_core::mail_actions::ReadOutcome> {
     let started_at = Instant::now();
     let thread_ids = normalize_thread_ids(input.thread_ids);
-    if thread_ids.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let queued_ids = satchel_core::mail_actions::set_flags(
+    let outcome = satchel_core::mail_actions::set_threads_read(
         pool,
         &state.queue,
         &thread_ids,
-        Some(input.is_read),
-        None,
+        input.is_read,
         queue_prefix,
     )
     .await?;
@@ -559,7 +560,7 @@ async fn set_threads_read_command_inner_with_queue_prefix(
         started_at,
         format!("thread_ids={} is_read={}", thread_ids.len(), input.is_read),
     );
-    Ok(queued_ids)
+    Ok(outcome)
 }
 
 /// One-shot repair of a Gmail unread-state drift, run by the startup

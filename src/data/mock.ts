@@ -654,7 +654,7 @@ const baseMessages: Message[] = [
     bodyText:
       'Users cannot sign in on staging since this morning. Steps: open staging login, enter valid credentials, click sign in, receive HTTP 500.',
     timestamp: new Date(Date.now() - 120 * 60_000).toISOString(),
-    isRead: true,
+    isRead: false,
     attachments: [{ id: 'a-1', filename: 'error-log.txt', contentType: 'text/plain', size: 12_338 }],
   },
   {

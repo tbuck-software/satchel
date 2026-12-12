@@ -19,7 +19,8 @@
 //!
 //! Pull: sync stores what the server reports per copy
 //! (`messages.remote_workflow_marker`, `NULL` = no marker) and calls
-//! [`reconcile_remote_workflow_markers`] for threads whose copies changed.
+//! [`reconcile_remote_workflow_markers`] for threads whose copies changed or
+//! were observed again after a confirmed write.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -96,7 +97,8 @@ pub fn provider_carries_markers(provider: &str) -> bool {
 
 /// Record a push or snapshot verdict. A refused STORE always moves
 /// `checked_at`, which is when its retry clock starts; anything else is
-/// written only when it changes.
+/// written only when it changes. A snapshot verdict cannot replace a STORE
+/// refusal whose retry window still holds.
 pub async fn record_workflow_sync_mode<'e, E>(
     executor: E,
     account_id: &str,
@@ -106,18 +108,23 @@ pub async fn record_workflow_sync_mode<'e, E>(
 where
     E: Executor<'e, Database = Sqlite>,
 {
-    sqlx::query(
-        "INSERT INTO account_workflow_sync (account_id, mode, reason, checked_at) VALUES (?, ?, ?, ?)
+    let started = process_started();
+    sqlx::query(&format!(
+        "INSERT INTO account_workflow_sync AS s (account_id, mode, reason, checked_at) VALUES (?, ?, ?, ?)
          ON CONFLICT(account_id) DO UPDATE SET
-             mode = excluded.mode, reason = excluded.reason, checked_at = excluded.checked_at
-         WHERE account_workflow_sync.mode IS NOT excluded.mode
-            OR account_workflow_sync.reason IS NOT excluded.reason
-            OR excluded.reason = 'store_refused'",
-    )
+             mode = excluded.mode, reason = excluded.reason, checked_at = excluded.checked_at,
+             inbox_restriction = NULL
+         WHERE (s.mode IS NOT excluded.mode OR s.reason IS NOT excluded.reason
+                OR excluded.reason = 'store_refused')
+           AND NOT (excluded.reason IS NOT 'store_refused' AND s.reason IS 'store_refused'
+                    AND ({FRESH_STORE_REFUSAL}))",
+    ))
     .bind(account_id)
     .bind(mode)
     .bind(reason)
     .bind(chrono::Utc::now().to_rfc3339())
+    .bind(started)
+    .bind(retry_cutoff())
     .execute(executor)
     .await
     .map_err(|err| err.to_string())?;
@@ -127,7 +134,9 @@ where
 /// SQL condition (on `account_workflow_sync s`) for a local-only verdict that
 /// still holds. Binds: process start, retry cutoff.
 const EFFECTIVE_LOCAL_ONLY: &str = "s.mode = 'local_only'
-     AND (s.reason IS NOT 'store_refused' OR (s.checked_at >= ? AND s.checked_at > ?))";
+     AND (s.reason IS NOT 'store_refused' OR s.inbox_restriction IS NOT NULL
+          OR (s.checked_at >= ? AND s.checked_at > ?))";
+const FRESH_STORE_REFUSAL: &str = "s.checked_at >= ? AND s.checked_at > ?";
 
 fn retry_cutoff() -> String {
     (chrono::Utc::now() - STORE_REFUSED_RETRY_AFTER).to_rfc3339()
@@ -140,37 +149,29 @@ pub async fn record_inbox_keyword_support(
     account_id: &str,
     support: KeywordSupport,
 ) -> Result<(), String> {
-    match support {
-        KeywordSupport::NotAllowed => {
-            record_workflow_sync_mode(
-                pool,
-                account_id,
-                MODE_LOCAL_ONLY,
-                Some(REASON_NO_CUSTOM_KEYWORDS),
-            )
-            .await
-        }
-        KeywordSupport::GmailHost => {
-            record_workflow_sync_mode(pool, account_id, MODE_LOCAL_ONLY, Some(REASON_GMAIL_IMAP))
-                .await
-        }
-        KeywordSupport::Allowed => {
-            let refused: bool = sqlx::query_scalar(&format!(
-                "SELECT EXISTS(SELECT 1 FROM account_workflow_sync s
-                 WHERE s.account_id = ? AND s.reason = 'store_refused' AND {EFFECTIVE_LOCAL_ONLY})"
-            ))
-            .bind(account_id)
-            .bind(process_started())
-            .bind(retry_cutoff())
-            .fetch_one(pool)
-            .await
-            .map_err(|err| err.to_string())?;
-            if refused {
-                return Ok(());
-            }
-            record_workflow_sync_mode(pool, account_id, MODE_SERVER, None).await
-        }
-    }
+    let (mode, restriction) = match support {
+        KeywordSupport::NotAllowed => (MODE_LOCAL_ONLY, Some(REASON_NO_CUSTOM_KEYWORDS)),
+        KeywordSupport::GmailHost => (MODE_LOCAL_ONLY, Some(REASON_GMAIL_IMAP)),
+        KeywordSupport::Allowed => (MODE_SERVER, None),
+    };
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|err| err.to_string())?;
+    record_workflow_sync_mode(&mut *tx, account_id, mode, restriction).await?;
+    // Only a live STORE refusal can have blocked the snapshot verdict.
+    // Keep the latest flags alongside it so a permanent restriction still
+    // applies after the retry window ends or the process restarts.
+    sqlx::query(
+        "UPDATE account_workflow_sync SET inbox_restriction = ?1
+         WHERE account_id = ?2 AND reason = 'store_refused' AND inbox_restriction IS NOT ?1",
+    )
+    .bind(restriction)
+    .bind(account_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|err| err.to_string())?;
+    tx.commit().await.map_err(|err| err.to_string())
 }
 
 /// An account that keeps Done and Snooze on this device, and why.
@@ -183,7 +184,7 @@ pub struct LocalOnlyAccount {
 /// Accounts whose verdict currently keeps Done and Snooze local.
 pub async fn list_local_only_accounts(pool: &SqlitePool) -> Result<Vec<LocalOnlyAccount>, String> {
     Ok(sqlx::query_as::<_, (String, Option<String>)>(&format!(
-        "SELECT s.account_id, s.reason FROM account_workflow_sync s
+        "SELECT s.account_id, COALESCE(s.inbox_restriction, s.reason) FROM account_workflow_sync s
          JOIN accounts a ON a.id = s.account_id
          WHERE {EFFECTIVE_LOCAL_ONLY} ORDER BY s.account_id"
     ))
@@ -200,7 +201,10 @@ pub async fn list_local_only_accounts(pool: &SqlitePool) -> Result<Vec<LocalOnly
     .collect())
 }
 
-async fn account_is_local_only<'e, E>(executor: E, account_id: &str) -> Result<bool, String>
+pub(super) async fn account_is_local_only<'e, E>(
+    executor: E,
+    account_id: &str,
+) -> Result<bool, String>
 where
     E: Executor<'e, Database = Sqlite>,
 {
@@ -343,13 +347,12 @@ async fn marker_rows_with_threads(
     tx: &mut Transaction<'_, Sqlite>,
     statuses: &str,
     thread_ids: &[String],
-) -> Result<Vec<(String, RemoteMutationPayload)>, String> {
+) -> Result<Vec<(String, String, bool, RemoteMutationPayload)>, String> {
     if thread_ids.is_empty() {
         return Ok(Vec::new());
     }
     // One thread, the common case: a byte search for its serialized key
-    // skips every other row before any JSON is read, so the lookup costs the
-    // same however many threads are already waiting.
+    // skips unrelated rows in the account before expanding their JSON.
     let needle = match thread_ids {
         [only] => Some(format!(
             "\"thread_id\":{}",
@@ -358,11 +361,14 @@ async fn marker_rows_with_threads(
         _ => None,
     };
     let wanted = serde_json::to_string(thread_ids).map_err(|err| err.to_string())?;
-    let rows = sqlx::query_as::<_, (String, String)>(&format!(
-        "SELECT id, payload FROM sync_queue
+    let rows = sqlx::query_as::<_, (String, String, bool, String)>(&format!(
+        "SELECT id, status, {MAY_HAVE_WRITTEN}, payload FROM sync_queue
          WHERE action_type = 'remote_mutation' AND +status IN ({statuses})
            AND (? IS NULL OR instr(payload, ?) > 0)
            AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.kind') END = 'workflow_marker'
+           AND account_id IN (
+               SELECT t.account_id FROM threads t WHERE t.id IN (SELECT value FROM json_each(?))
+           )
            AND EXISTS (
                SELECT 1 FROM json_each(CASE WHEN json_valid(payload) THEN payload ELSE '{{}}' END, '$.threads') queued
                WHERE json_extract(queued.value, '$.thread_id') IN (SELECT value FROM json_each(?))
@@ -371,14 +377,98 @@ async fn marker_rows_with_threads(
     ))
     .bind(needle.as_deref())
     .bind(needle.as_deref())
-    .bind(wanted)
+    .bind(&wanted)
+    .bind(&wanted)
     .fetch_all(&mut **tx)
     .await
     .map_err(|err| err.to_string())?;
     Ok(rows
         .into_iter()
-        .filter_map(|(id, payload)| serde_json::from_str(&payload).ok().map(|p| (id, p)))
+        .filter_map(|(id, status, may_have_written, payload)| {
+            serde_json::from_str(&payload)
+                .ok()
+                .map(|payload| (id, status, may_have_written, payload))
+        })
         .collect())
+}
+
+// Older rows cannot distinguish an interrupted or failed attempt from a
+// fresh one using the payload. A changed timestamp also covers their retries.
+const MAY_HAVE_WRITTEN: &str =
+    "COALESCE(json_extract(payload, '$.may_have_written'), status = 'failed' OR updated_at <> created_at)";
+
+/// Keep the stable Gmail IDs a discarded failed row may have written. The
+/// caller has already deleted the failed row in this same transaction. These
+/// refs are only read by explicit workflow actions and never hold back pull.
+pub(crate) async fn remember_discarded_workflow_marker(
+    tx: &mut Transaction<'_, Sqlite>,
+    account_id: &str,
+    payload: &str,
+) -> Result<(), String> {
+    let Ok(RemoteMutationPayload::WorkflowMarker {
+        threads,
+        may_have_written,
+        ..
+    }) = serde_json::from_str(payload)
+    else {
+        return Ok(());
+    };
+    if may_have_written == Some(false) {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT OR IGNORE INTO discarded_gmail_workflow_marker_refs (thread_id, account_id, remote_id)
+         SELECT t.id, t.account_id, json_extract(r.value, '$.remote_id')
+         FROM json_each(?) j
+         CROSS JOIN threads t ON t.id = json_extract(j.value, '$.thread_id')
+         JOIN accounts a ON a.id = t.account_id
+         CROSS JOIN json_each(j.value, '$.refs') r
+         WHERE t.account_id = ? AND a.kind = 'email' AND LOWER(TRIM(a.provider)) = 'gmail'
+           AND TRIM(json_extract(r.value, '$.remote_id')) <> ''",
+    )
+    .bind(serde_json::to_string(&threads).map_err(|err| err.to_string())?)
+    .bind(account_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+/// Take these threads' discarded refs as part of queueing the next intent.
+/// A message now known to belong to another thread follows that thread.
+async fn take_discarded_gmail_refs(
+    tx: &mut Transaction<'_, Sqlite>,
+    thread_ids: &[&str],
+) -> Result<HashMap<String, Vec<MessageRef>>, String> {
+    if thread_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows = sqlx::query_as::<_, (String, String, bool)>(
+        "DELETE FROM discarded_gmail_workflow_marker_refs AS d
+         WHERE thread_id IN (SELECT value FROM json_each(?))
+           AND account_id = (SELECT t.account_id FROM threads t WHERE t.id = d.thread_id)
+         RETURNING thread_id, remote_id, EXISTS (
+             SELECT 1 FROM messages m
+             WHERE m.account_id = discarded_gmail_workflow_marker_refs.account_id
+               AND m.remote_id = discarded_gmail_workflow_marker_refs.remote_id
+               AND m.thread_id <> discarded_gmail_workflow_marker_refs.thread_id
+         )",
+    )
+    .bind(serde_json::to_string(thread_ids).map_err(|err| err.to_string())?)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|err| err.to_string())?;
+    let mut refs = HashMap::<String, Vec<MessageRef>>::new();
+    for (thread_id, remote_id, moved) in rows {
+        if !moved {
+            refs.entry(thread_id).or_default().push(MessageRef {
+                remote_id,
+                source_folder: None,
+                source_uidvalidity: None,
+            });
+        }
+    }
+    Ok(refs)
 }
 
 async fn store_payload(
@@ -395,23 +485,58 @@ async fn store_payload(
     Ok(())
 }
 
-/// Take these threads out of every marker row not sent yet; each touched
-/// row is written once.
-async fn withdraw_unsent(
+#[derive(Default)]
+struct SupersededMarker {
+    sending: Option<WorkflowMarker>,
+    possibly_written: Vec<MessageRef>,
+}
+
+/// Supersede these threads' older marker work, writing each affected row once.
+/// A claimed row keeps the thread id so later decisions can still see what is
+/// in flight. Its claimed payload is already in memory, but a retry reads the
+/// updated payload and has no refs left for superseded threads.
+async fn supersede_marker_work(
     tx: &mut Transaction<'_, Sqlite>,
     thread_ids: &[String],
-) -> Result<(), String> {
+) -> Result<HashMap<String, SupersededMarker>, String> {
     let withdrawn = thread_ids
         .iter()
         .map(String::as_str)
         .collect::<HashSet<_>>();
-    for (id, mut payload) in
-        marker_rows_with_threads(tx, "'pending', 'scheduled'", thread_ids).await?
+    let mut superseded = HashMap::<String, SupersededMarker>::new();
+    for (id, status, may_have_written, mut payload) in marker_rows_with_threads(
+        tx,
+        "'pending', 'scheduled', 'failed', 'sending'",
+        thread_ids,
+    )
+    .await?
     {
-        let RemoteMutationPayload::WorkflowMarker { threads, .. } = &mut payload else {
+        let RemoteMutationPayload::WorkflowMarker {
+            threads, marker, ..
+        } = &mut payload
+        else {
             continue;
         };
-        threads.retain(|thread| !withdrawn.contains(thread.thread_id.as_str()));
+        let sending = status == "sending";
+        for thread in threads.iter_mut() {
+            if !withdrawn.contains(thread.thread_id.as_str()) {
+                continue;
+            }
+            if sending || may_have_written {
+                let entry = superseded.entry(thread.thread_id.clone()).or_default();
+                if sending {
+                    entry.sending = Some(*marker);
+                }
+                entry.possibly_written.append(&mut thread.refs);
+            }
+        }
+        if sending {
+            store_payload(tx, &id, &payload).await?;
+            continue;
+        }
+        threads.retain(|thread| {
+            !thread.refs.is_empty() && !withdrawn.contains(thread.thread_id.as_str())
+        });
         if threads.is_empty() {
             sqlx::query("DELETE FROM sync_queue WHERE id = ?")
                 .bind(&id)
@@ -422,23 +547,7 @@ async fn withdraw_unsent(
             store_payload(tx, &id, &payload).await?;
         }
     }
-    Ok(())
-}
-
-/// The marker of a row on its way to the server right now, per thread.
-async fn markers_in_flight(
-    tx: &mut Transaction<'_, Sqlite>,
-    thread_ids: &[String],
-) -> Result<HashMap<String, WorkflowMarker>, String> {
-    let mut in_flight = HashMap::new();
-    for (_, payload) in marker_rows_with_threads(tx, "'sending'", thread_ids).await? {
-        if let RemoteMutationPayload::WorkflowMarker { threads, marker } = payload {
-            for thread in threads {
-                in_flight.insert(thread.thread_id, marker);
-            }
-        }
-    }
-    Ok(in_flight)
+    Ok(superseded)
 }
 
 /// A fresh `pending` row with this marker that still has room. A row waiting
@@ -449,15 +558,16 @@ async fn joinable_row(
     account_id: &str,
     marker: &WorkflowMarker,
 ) -> Result<Option<(String, RemoteMutationPayload)>, String> {
-    let row = sqlx::query_as::<_, (String, String)>(
+    let row = sqlx::query_as::<_, (String, String)>(&format!(
         "SELECT id, payload FROM sync_queue
          WHERE account_id = ? AND action_type = 'remote_mutation' AND +status = 'pending'
            AND retry_count = 0 AND next_retry_at IS NULL AND id NOT LIKE 'notification:%'
            AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.kind') END = 'workflow_marker'
+           AND NOT ({MAY_HAVE_WRITTEN})
            AND json_extract(payload, '$.marker') = ?
            AND json_array_length(payload, '$.threads') < ?
          ORDER BY rowid DESC LIMIT 1",
-    )
+    ))
     .bind(account_id)
     .bind(marker.as_db_value())
     .bind(THREADS_PER_ROW as i64)
@@ -505,6 +615,8 @@ struct Planned {
     thread_id: String,
     marker: WorkflowMarker,
     expected: Option<WorkflowMarker>,
+    possibly_written: Vec<MessageRef>,
+    include_current_refs: bool,
 }
 
 /// Write planned entries, filling a waiting row of the same marker first,
@@ -516,34 +628,53 @@ async fn write_planned(
     queue_prefix: Option<&str>,
 ) -> Result<Vec<String>, String> {
     // Grouped in first-seen order, so rows keep the callers' order.
-    let mut groups = BTreeMap::<(usize, String, String), Vec<MarkedThread>>::new();
-    let mut order = HashMap::<(String, String), usize>::new();
+    let mut groups = BTreeMap::<(usize, String, String), (bool, Vec<MarkedThread>)>::new();
+    let mut order = HashMap::<(String, String, bool), usize>::new();
     let mut markers = HashMap::<String, WorkflowMarker>::new();
-    let mut thread_ids: Vec<&str> = planned.iter().map(|plan| plan.thread_id.as_str()).collect();
+    let mut thread_ids: Vec<&str> = planned
+        .iter()
+        .filter(|plan| plan.include_current_refs)
+        .map(|plan| plan.thread_id.as_str())
+        .collect();
     thread_ids.sort_unstable();
     thread_ids.dedup();
     let refs = threads_refs(tx, &thread_ids).await?;
     for plan in planned {
-        let refs = refs.get(&plan.thread_id).cloned().unwrap_or_default();
+        let may_have_written = !plan.possibly_written.is_empty();
+        let mut refs = refs.get(&plan.thread_id).cloned().unwrap_or_default();
+        if may_have_written {
+            refs.extend(plan.possibly_written);
+            let mut seen = HashSet::new();
+            refs.retain(|copy| {
+                seen.insert((
+                    copy.remote_id.clone(),
+                    copy.source_folder.clone(),
+                    copy.source_uidvalidity,
+                ))
+            });
+        }
         if refs.is_empty() {
             continue;
         }
-        let key = (plan.account_id.clone(), plan.marker.as_db_value());
+        let key = (
+            plan.account_id,
+            plan.marker.as_db_value(),
+            queue_prefix.is_none() && may_have_written,
+        );
         let next = order.len();
         let position = *order.entry(key.clone()).or_insert(next);
         markers.insert(key.1.clone(), plan.marker);
-        groups
-            .entry((position, key.0, key.1))
-            .or_default()
-            .push(MarkedThread {
-                thread_id: plan.thread_id,
-                refs,
-                expected: plan.expected,
-            });
+        let (group_may_have_written, entries) = groups.entry((position, key.0, key.1)).or_default();
+        *group_may_have_written |= may_have_written;
+        entries.push(MarkedThread {
+            thread_id: plan.thread_id,
+            refs,
+            expected: plan.expected,
+        });
     }
 
     let mut ids = Vec::new();
-    for ((_, account_id, marker_key), mut entries) in groups {
+    for ((_, account_id, marker_key), (may_have_written, mut entries)) in groups {
         let marker = markers[&marker_key];
         if let Some(prefix) = queue_prefix {
             // Notification rows keep a stable id and never share.
@@ -553,6 +684,7 @@ async fn write_planned(
                 serde_json::to_value(RemoteMutationPayload::WorkflowMarker {
                     threads: entries,
                     marker,
+                    may_have_written: Some(may_have_written),
                 })
                 .map_err(|err| err.to_string())?,
             );
@@ -561,7 +693,11 @@ async fn write_planned(
             ids.push(action.id);
             continue;
         }
-        if let Some((id, mut payload)) = joinable_row(tx, &account_id, &marker).await? {
+        if let Some((id, mut payload)) = if may_have_written {
+            None
+        } else {
+            joinable_row(tx, &account_id, &marker).await?
+        } {
             if let RemoteMutationPayload::WorkflowMarker { threads, .. } = &mut payload {
                 let room = THREADS_PER_ROW
                     .saturating_sub(threads.len())
@@ -579,6 +715,7 @@ async fn write_planned(
                 serde_json::to_value(RemoteMutationPayload::WorkflowMarker {
                     threads: entries.drain(..take).collect(),
                     marker,
+                    may_have_written: Some(may_have_written),
                 })
                 .map_err(|err| err.to_string())?,
             );
@@ -609,6 +746,37 @@ pub async fn enqueue_workflow_marker_in_transaction(
     .await
 }
 
+/// Also compensate for discarded Gmail writes when the user explicitly
+/// changes the thread's workflow state.
+pub(crate) async fn enqueue_explicit_workflow_marker_in_transaction(
+    tx: &mut Transaction<'_, Sqlite>,
+    queue: &SyncQueue,
+    thread_id: &str,
+    marker: &WorkflowMarker,
+    queue_prefix: Option<&str>,
+) -> Result<Vec<String>, String> {
+    // An interrupted pull can have stored a newer server marker than the
+    // thread remembers. Use that observation as the baseline for this action
+    // without applying the older workflow state over the user's selection.
+    if take_marker_observations(tx, thread_id).await? {
+        if let Some(row) = marker_thread(tx, thread_id, &mut HashMap::new()).await? {
+            let server = server_marker(&mut **tx, thread_id).await?;
+            if !same_on_server(&row.recorded, &server) {
+                remember_server_marker(tx, thread_id, &server).await?;
+            }
+        }
+    }
+    enqueue_markers(
+        tx,
+        queue,
+        std::slice::from_ref(&thread_id.to_string()),
+        marker,
+        queue_prefix,
+        true,
+    )
+    .await
+}
+
 /// Queue the same marker for many threads in one pass: each account verdict
 /// is read once and each row written once. Archiving from a rule or sweep
 /// uses this ahead of the moves, inside the same transaction.
@@ -619,16 +787,35 @@ pub async fn enqueue_workflow_markers_in_transaction(
     marker: &WorkflowMarker,
     queue_prefix: Option<&str>,
 ) -> Result<Vec<String>, String> {
+    enqueue_markers(tx, queue, thread_ids, marker, queue_prefix, false).await
+}
+
+async fn enqueue_markers(
+    tx: &mut Transaction<'_, Sqlite>,
+    queue: &SyncQueue,
+    thread_ids: &[String],
+    marker: &WorkflowMarker,
+    queue_prefix: Option<&str>,
+    include_discarded_refs: bool,
+) -> Result<Vec<String>, String> {
     let mut seen = HashSet::new();
     let thread_ids = thread_ids
         .iter()
         .filter(|id| seen.insert(id.as_str()))
         .cloned()
         .collect::<Vec<_>>();
+    let mut superseded = supersede_marker_work(tx, &thread_ids).await?;
     let threads = marker_threads(tx, &thread_ids, &mut HashMap::new()).await?;
-    let ids = threads.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
-    withdraw_unsent(tx, &ids).await?;
-    let in_flight = markers_in_flight(tx, &ids).await?;
+    let mut discarded = if include_discarded_refs {
+        let gmail_thread_ids = threads
+            .iter()
+            .filter(|(_, row)| row.provider.trim().eq_ignore_ascii_case("gmail"))
+            .map(|(thread_id, _)| thread_id.as_str())
+            .collect::<Vec<_>>();
+        take_discarded_gmail_refs(tx, &gmail_thread_ids).await?
+    } else {
+        HashMap::new()
+    };
     let planned = threads
         .into_iter()
         .filter_map(|(thread_id, row)| {
@@ -637,13 +824,24 @@ pub async fn enqueue_workflow_markers_in_transaction(
             } else {
                 *marker
             };
-            // The server holds what was recorded, unless a row is on its way
-            // there right now; then the new marker has to follow it.
-            (row.recorded != marker || in_flight.contains_key(&thread_id)).then_some(Planned {
+            let mut previous = superseded.remove(&thread_id).unwrap_or_default();
+            // A failed or interrupted write can have reached some copies.
+            // Send the new intent to those refs even if the cached marker
+            // already matches it or the old copy is missing locally. When
+            // only a discarded write needs correction, target its own IDs.
+            let include_current_refs = row.recorded != marker
+                || previous.sending.is_some()
+                || !previous.possibly_written.is_empty();
+            if let Some(refs) = discarded.remove(&thread_id) {
+                previous.possibly_written.extend(refs);
+            }
+            (include_current_refs || !previous.possibly_written.is_empty()).then_some(Planned {
                 account_id: row.account_id,
                 thread_id,
                 marker,
                 expected: None,
+                possibly_written: previous.possibly_written,
+                include_current_refs,
             })
         })
         .collect();
@@ -664,11 +862,11 @@ pub async fn enqueue_wake_clear_in_transaction(
     queue: &SyncQueue,
     thread_id: &str,
 ) -> Result<Vec<String>, String> {
+    let ids = [thread_id.to_string()];
+    let mut superseded = supersede_marker_work(tx, &ids).await?;
     let Some(row) = marker_thread(tx, thread_id, &mut HashMap::new()).await? else {
         return Ok(Vec::new());
     };
-    let ids = vec![thread_id.to_string()];
-    withdraw_unsent(tx, &ids).await?;
     if !row.provider.eq_ignore_ascii_case("imap") {
         return Ok(Vec::new());
     }
@@ -678,7 +876,8 @@ pub async fn enqueue_wake_clear_in_transaction(
             WorkflowMarker::Snoozed(Snooze { wake: Some(_), .. })
         )
     };
-    let expected = match markers_in_flight(tx, &ids).await?.remove(thread_id) {
+    let previous = superseded.remove(thread_id).unwrap_or_default();
+    let expected = match previous.sending {
         Some(sending) if own(&sending) => sending,
         _ if own(&row.recorded) => row.recorded,
         _ => return Ok(Vec::new()),
@@ -691,20 +890,25 @@ pub async fn enqueue_wake_clear_in_transaction(
             thread_id: thread_id.to_string(),
             marker: WorkflowMarker::None,
             expected: Some(expected),
+            possibly_written: previous.possibly_written,
+            include_current_refs: true,
         }],
         None,
     )
     .await
 }
 
-/// Drop compare-and-clear entries whose thread moved on after they were
-/// queued: its recorded marker is no longer the one the clear expects.
+/// Drop entries superseded while a previous attempt was in flight, and
+/// compare-and-clear entries whose thread no longer has the expected marker.
 pub async fn retain_current_entries(
     pool: &SqlitePool,
     threads: Vec<MarkedThread>,
 ) -> Result<Vec<MarkedThread>, String> {
     let mut current = Vec::with_capacity(threads.len());
     for thread in threads {
+        if thread.refs.is_empty() {
+            continue;
+        }
         if let Some(expected) = thread.expected {
             let recorded: Option<Option<String>> =
                 sqlx::query_scalar("SELECT remote_workflow_marker FROM threads WHERE id = ?")
@@ -724,6 +928,52 @@ pub async fn retain_current_entries(
     Ok(current)
 }
 
+/// Record the uncertainty before the provider call. A crash or retry keeps
+/// it in the payload even if the queue resets its attempt counters. Read
+/// back the row here so a supersession after claim can still drop old refs.
+pub async fn execute_claimed_marker_write(
+    pool: &SqlitePool,
+    account_id: &str,
+    action_id: &str,
+    provider: &dyn crate::providers::traits::MailProvider,
+) -> crate::sync::errors::SyncResult<()> {
+    if account_is_local_only(pool, account_id).await? {
+        return Ok(());
+    }
+    let Some(payload) = record_marker_attempt(pool, account_id, action_id).await? else {
+        return Ok(());
+    };
+    let RemoteMutationPayload::WorkflowMarker {
+        threads, marker, ..
+    } = serde_json::from_str(&payload).map_err(|error| error.to_string())?
+    else {
+        return Err("invalid claimed workflow marker".into());
+    };
+    let threads = retain_current_entries(pool, threads).await?;
+    if threads.is_empty() {
+        return Ok(());
+    }
+    execute_marker_write(pool, account_id, provider, &threads, &marker).await
+}
+
+async fn record_marker_attempt(
+    pool: &SqlitePool,
+    account_id: &str,
+    action_id: &str,
+) -> Result<Option<String>, String> {
+    sqlx::query_scalar(
+        "UPDATE sync_queue SET payload = json_set(payload, '$.may_have_written', json('true'))
+         WHERE id = ? AND account_id = ? AND action_type = 'remote_mutation' AND status = 'sending'
+           AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.kind') END = 'workflow_marker'
+         RETURNING payload",
+    )
+    .bind(action_id)
+    .bind(account_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| error.to_string())
+}
+
 /// The provider call of a `workflow_marker` row, and its bookkeeping.
 pub async fn execute_marker_write(
     pool: &SqlitePool,
@@ -733,6 +983,9 @@ pub async fn execute_marker_write(
     marker: &WorkflowMarker,
 ) -> crate::sync::errors::SyncResult<()> {
     let targets = threads.iter().map(MarkedThread::target).collect::<Vec<_>>();
+    if account_is_local_only(pool, account_id).await? {
+        return Ok(());
+    }
     let report = provider.set_workflow_marker(&targets, marker).await?;
     apply_marker_report(pool, account_id, threads, marker, &report).await?;
     Ok(())
@@ -740,8 +993,11 @@ pub async fn execute_marker_write(
 
 /// Record what the server accepted. A refused or skipped thread keeps its
 /// last recorded marker, so the server's silence later reads as no change.
-/// Only a definite refusal in INBOX turns the account local-only, and an
-/// accepted INBOX store turns it back.
+/// Acknowledged targets need another comparison on their next observation,
+/// even if the server has already returned to the copy's cached marker.
+/// A definite refusal in INBOX turns the account local-only. A later
+/// accepted INBOX store confirms server mode once the local-only verdict
+/// no longer applies.
 pub async fn apply_marker_report(
     pool: &SqlitePool,
     account_id: &str,
@@ -749,41 +1005,90 @@ pub async fn apply_marker_report(
     marker: &WorkflowMarker,
     report: &WorkflowMarkerReport,
 ) -> Result<(), String> {
-    for (thread, outcome) in threads.iter().zip(&report.targets) {
-        if *outcome != WorkflowMarkerWrite::Applied {
-            continue;
-        }
-        sqlx::query("UPDATE threads SET remote_workflow_marker = ? WHERE id = ?")
-            .bind(marker.as_column())
-            .bind(&thread.thread_id)
-            .execute(pool)
+    let applied = threads
+        .iter()
+        .zip(&report.targets)
+        .filter_map(|(thread, outcome)| {
+            (*outcome == WorkflowMarkerWrite::Applied).then_some(thread)
+        })
+        .collect::<Vec<_>>();
+    let mut tx = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .map_err(|err| err.to_string())?;
+    if !applied.is_empty() {
+        let applied = serde_json::to_string(&applied).map_err(|err| err.to_string())?;
+        sqlx::query(
+            "UPDATE threads SET remote_workflow_marker = ? WHERE account_id = ?
+             AND id IN (SELECT json_extract(value, '$.thread_id') FROM json_each(?))",
+        )
+        .bind(marker.as_column())
+        .bind(account_id)
+        .bind(&applied)
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| err.to_string())?;
+        sqlx::query(MARK_APPLIED_COPIES_FOR_RECHECK)
+            .bind(&applied)
+            .bind(account_id)
+            .execute(&mut *tx)
             .await
             .map_err(|err| err.to_string())?;
     }
     if report.refused_in_inbox {
         record_workflow_sync_mode(
-            pool,
+            &mut *tx,
             account_id,
             MODE_LOCAL_ONLY,
             Some(REASON_STORE_REFUSED),
         )
         .await?;
-    } else if report.applied_in_inbox {
-        record_workflow_sync_mode(pool, account_id, MODE_SERVER, None).await?;
+    } else if report.applied_in_inbox && !account_is_local_only(&mut *tx, account_id).await? {
+        record_workflow_sync_mode(&mut *tx, account_id, MODE_SERVER, None).await?;
     }
-    Ok(())
+    tx.commit().await.map_err(|err| err.to_string())
 }
 
+// Expand the small input first. Without the CROSS JOIN SQLite can drive the
+// lookup from every message in the account and expand the JSON for each row.
+const MARK_APPLIED_COPIES_FOR_RECHECK: &str =
+    "UPDATE messages SET workflow_marker_recheck = 1 WHERE id IN (
+         SELECT m.id
+         FROM json_each(?) t
+         CROSS JOIN json_each(t.value, '$.refs') r
+         CROSS JOIN messages m INDEXED BY idx_messages_account_remote
+             ON m.account_id = ? AND m.remote_id = json_extract(r.value, '$.remote_id')
+         JOIN folders f ON f.id = m.folder_id
+         JOIN accounts a ON a.id = m.account_id
+         WHERE m.thread_id = json_extract(t.value, '$.thread_id') AND f.folder_type != 'local'
+           AND (LOWER(TRIM(a.provider)) = 'gmail'
+             OR (COALESCE(f.remote_id, f.full_path) = json_extract(r.value, '$.source_folder')
+               AND f.uidvalidity IS json_extract(r.value, '$.source_uidvalidity')))
+     )";
+
 /// Whether a workflow change of this thread is still on its way to the
-/// server: a marker or a move not yet confirmed.
+/// server: a marker or a move not yet confirmed. Keep the local intent for
+/// a failed clear too, while the user can still retry or discard it.
 async fn local_change_pending(
     tx: &mut Transaction<'_, Sqlite>,
     thread_id: &str,
 ) -> Result<bool, String> {
     let ids = vec![thread_id.to_string()];
-    if !marker_rows_with_threads(tx, "'pending', 'scheduled', 'sending'", &ids)
+    if marker_rows_with_threads(tx, "'pending', 'scheduled', 'sending', 'failed'", &ids)
         .await?
-        .is_empty()
+        .iter()
+        .any(|(_, status, may_have_written, payload)| {
+            status != "failed"
+                || (*may_have_written
+                    && matches!(
+                        payload,
+                        RemoteMutationPayload::WorkflowMarker {
+                            threads,
+                            marker: WorkflowMarker::None,
+                            ..
+                        } if threads.iter().any(|entry| entry.thread_id == thread_id && !entry.refs.is_empty())
+                    ))
+        })
     {
         return Ok(true);
     }
@@ -803,17 +1108,91 @@ async fn local_change_pending(
         .any(|payload| remote_move_thread_id_from_json(payload).as_deref() == Some(thread_id)))
 }
 
-/// Apply what the server says about these threads' workflow. Returns the
-/// threads whose local state changed.
+/// Record a changed or rechecked marker in the transaction that stored it.
+pub async fn record_workflow_marker_observation(
+    tx: &mut Transaction<'_, Sqlite>,
+    account_id: &str,
+    message_id: &str,
+) -> Result<(), String> {
+    // A restart can lift a temporary refusal before it replays the journal.
+    // Only observations made while the account carried markers are eligible.
+    if account_is_local_only(&mut **tx, account_id).await? {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO workflow_marker_observations (message_id, account_id) VALUES (?, ?)
+         ON CONFLICT(message_id) DO NOTHING",
+    )
+    .bind(message_id)
+    .bind(account_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+/// Replay observations committed before an interruption, even if the next
+/// fetch reports no changes.
+pub async fn replay_workflow_marker_observations(
+    pool: &SqlitePool,
+    account_id: &str,
+) -> Result<HashSet<String>, String> {
+    let thread_ids = sqlx::query_scalar(
+        "SELECT DISTINCT m.thread_id FROM workflow_marker_observations o
+         JOIN messages m ON m.id = o.message_id
+         WHERE o.account_id = ? AND m.thread_id IS NOT NULL",
+    )
+    .bind(account_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|err| err.to_string())?
+    .into_iter()
+    .collect();
+    reconcile_remote_workflow_markers(pool, &thread_ids).await
+}
+
+/// Consume only this thread's journal in the same transaction as the
+/// decision that supersedes it, whether local or remote.
+async fn take_marker_observations(
+    tx: &mut Transaction<'_, Sqlite>,
+    thread_id: &str,
+) -> Result<bool, String> {
+    // A later confirmed write can supersede an observation that survived
+    // an interruption. Only a still-current remote copy can vote.
+    let observations = sqlx::query_scalar::<_, bool>(
+        "DELETE FROM workflow_marker_observations
+             WHERE message_id IN (SELECT id FROM messages WHERE thread_id = ?)
+             RETURNING EXISTS (
+                 SELECT 1 FROM messages m JOIN folders f ON f.id = m.folder_id
+                 WHERE m.id = workflow_marker_observations.message_id
+                   AND m.remote_id IS NOT NULL AND m.workflow_marker_recheck = 0
+                   AND f.folder_type != 'local'
+             )",
+    )
+    .bind(thread_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|err| err.to_string())?;
+    Ok(observations.into_iter().any(|current| current))
+}
+
+/// Consume the observed changes and return threads whose local state changed.
 pub async fn reconcile_remote_workflow_markers(
     pool: &SqlitePool,
     thread_ids: &HashSet<String>,
 ) -> Result<HashSet<String>, String> {
     let mut changed = HashSet::new();
     for thread_id in thread_ids {
-        if reconcile_thread(pool, thread_id).await? {
+        let mut tx = pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|err| err.to_string())?;
+        if take_marker_observations(&mut tx, thread_id).await?
+            && reconcile_thread(&mut tx, thread_id).await?
+        {
             changed.insert(thread_id.clone());
         }
+        tx.commit().await.map_err(|err| err.to_string())?;
     }
     Ok(changed)
 }
@@ -823,8 +1202,14 @@ where
     E: Executor<'e, Database = Sqlite>,
 {
     let copies = sqlx::query_as::<_, (i64, Option<String>)>(
-        "SELECT LOWER(TRIM(f.folder_type)) = 'inbox', m.remote_workflow_marker
+        // Until an acknowledged target is observed again, its cached copy
+        // predates the write. Use the thread's recorded marker for that copy
+        // so a partial fetch cannot mistake stale cache entries for a clear.
+        "SELECT LOWER(TRIM(f.folder_type)) = 'inbox',
+                CASE WHEN m.workflow_marker_recheck THEN t.remote_workflow_marker
+                     ELSE m.remote_workflow_marker END
          FROM messages m JOIN folders f ON f.id = m.folder_id
+         JOIN threads t ON t.id = m.thread_id
          WHERE m.thread_id = ? AND f.folder_type != 'local'",
     )
     .bind(thread_id)
@@ -849,51 +1234,38 @@ struct ThreadRow {
     remote_workflow_marker: Option<String>,
 }
 
-async fn reconcile_thread(pool: &SqlitePool, thread_id: &str) -> Result<bool, String> {
-    // Read first without the write lock: almost every call finds nothing new.
-    let server = server_marker(pool, thread_id).await?;
-    let recorded: Option<Option<String>> =
-        sqlx::query_scalar("SELECT remote_workflow_marker FROM threads WHERE id = ?")
-            .bind(thread_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|err| err.to_string())?;
-    let Some(recorded) = recorded else {
-        return Ok(false);
-    };
-    if same_on_server(&WorkflowMarker::from_column(recorded.as_deref()), &server) {
-        return Ok(false);
-    }
-
-    let mut tx = pool
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|err| err.to_string())?;
-    let server = server_marker(&mut *tx, thread_id).await?;
+async fn reconcile_thread(
+    tx: &mut Transaction<'_, Sqlite>,
+    thread_id: &str,
+) -> Result<bool, String> {
+    let server = server_marker(&mut **tx, thread_id).await?;
     let Some(row) = sqlx::query_as::<_, ThreadRow>(
         "SELECT t.account_id, a.provider, t.workflow_state, t.snooze_until, t.remote_workflow_marker
          FROM threads t JOIN accounts a ON a.id = t.account_id WHERE t.id = ?",
     )
     .bind(thread_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|err| err.to_string())?
     else {
         return Ok(false);
     };
+    let seen = WorkflowMarker::from_column(row.remote_workflow_marker.as_deref());
+    if same_on_server(&seen, &server) {
+        return Ok(false);
+    }
     // A server that cannot store keywords says nothing on purpose; its
     // silence must not wake a local snooze.
     if !provider_carries_markers(&row.provider)
-        || account_is_local_only(&mut *tx, &row.account_id).await?
+        || account_is_local_only(&mut **tx, &row.account_id).await?
     {
         return Ok(false);
     }
     // Never fight the person: a change of theirs that has not reached the
     // server yet wins over what the server still shows.
-    if local_change_pending(&mut tx, thread_id).await? {
+    if local_change_pending(tx, thread_id).await? {
         return Ok(false);
     }
-    let seen = WorkflowMarker::from_column(row.remote_workflow_marker.as_deref());
     let local_state = row
         .workflow_state
         .as_deref()
@@ -902,7 +1274,7 @@ async fn reconcile_thread(pool: &SqlitePool, thread_id: &str) -> Result<bool, St
     let now = chrono::Utc::now();
     let foreign_imap_snooze = matches!(server, WorkflowMarker::Snoozed(Snooze { wake: None, .. }));
     let decision =
-        if foreign_imap_snooze && !has_snapshot_baseline(&mut *tx, &row.account_id).await? {
+        if foreign_imap_snooze && !has_snapshot_baseline(&mut **tx, &row.account_id).await? {
             // First look at this mailbox from this device: an IMAP snooze it
             // finds may be years old. Seen, not adopted.
             PullDecision::Keep
@@ -934,7 +1306,7 @@ async fn reconcile_thread(pool: &SqlitePool, thread_id: &str) -> Result<bool, St
         .bind(&now)
         .bind(&now)
         .bind(thread_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|err| err.to_string())?;
         sqlx::query(
@@ -946,19 +1318,27 @@ async fn reconcile_thread(pool: &SqlitePool, thread_id: &str) -> Result<bool, St
         .bind(local_state.as_db_value())
         .bind(state.as_db_value())
         .bind(&now)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|err| err.to_string())?;
         applied = true;
     }
+    remember_server_marker(tx, thread_id, &server).await?;
+    Ok(applied)
+}
+
+async fn remember_server_marker(
+    tx: &mut Transaction<'_, Sqlite>,
+    thread_id: &str,
+    server: &WorkflowMarker,
+) -> Result<(), String> {
     sqlx::query("UPDATE threads SET remote_workflow_marker = ? WHERE id = ?")
         .bind(server.as_column())
         .bind(thread_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|err| err.to_string())?;
-    tx.commit().await.map_err(|err| err.to_string())?;
-    Ok(applied)
+    Ok(())
 }
 
 #[cfg(test)]

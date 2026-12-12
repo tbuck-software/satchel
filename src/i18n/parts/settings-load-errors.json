@@ -1,0 +1,22 @@
+{
+  "en": {
+    "settings": {
+      "blocked": {
+        "loadFailed": "Could not load blocked senders: {error}"
+      },
+      "notifications": {
+        "loadFailed": "Could not load preferences: {error}"
+      }
+    }
+  },
+  "de": {
+    "settings": {
+      "blocked": {
+        "loadFailed": "Blockierte Absender konnten nicht geladen werden: {error}"
+      },
+      "notifications": {
+        "loadFailed": "Einstellungen konnten nicht geladen werden: {error}"
+      }
+    }
+  }
+}

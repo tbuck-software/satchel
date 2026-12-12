@@ -1,7 +1,9 @@
 import { t } from '@/i18n/runtime';
 import { normalizeVipAddress } from '@/utils/vipAddress';
 import { emitLocalBackendEvent } from '@/services/appEvents';
-import type { BackendTraySnapshot } from './system';
+import type { BackendBlockedSender, BackendTraySnapshot, BackendVacationSettings } from './system';
+import type { VacationInput } from './generated/app/commands/vacation/VacationInput';
+import type { BackendReadUndoReceipt, BackendThreadReadResult } from './threads';
 import { MOCK_PDF_BASE64 } from './mockPdf';
 import {
   formatBoundary,
@@ -84,6 +86,9 @@ type Handler = (payload: Payload) => unknown;
 /* -------------------------------------------------------------------------- */
 
 const accounts: Account[] = mockAccounts.map((account) => ({ ...account }));
+const vacations = new Map<string, BackendVacationSettings>();
+const blockedSenders = new Map<string, BackendBlockedSender>();
+let nextBlockedSender = 0;
 /** What the connection-security editor last saved, per account. */
 const connectionSecurity: Record<string, { incoming: string | null; smtp: string | null }> = {};
 const threads: Thread[] = mockThreads.map((thread) => ({ ...thread }));
@@ -1045,10 +1050,10 @@ if (typeof window !== 'undefined' && new URLSearchParams(window.location.search)
   accounts.push({ ...accounts[0]!, id: 'acc-server-other', email: 'other@example.com', provider: 'outlook' });
   for (const accountId of [accounts[0]!.id, 'acc-server-other']) {
     for (const retained of [true, false]) {
-      const thread = { ...baseThread, id: `th-server-${accountId}-${retained}`, accountId };
+      const thread = { ...baseThread, id: `th-server-${accountId}-${retained}`, accountId, messageCount: 1, unreadCount: 0 };
       const message = {
         ...baseMessage, id: `m-server-${accountId}-${retained}`, threadId: thread.id,
-        subject: 'Provider fixture', bodyText: 'Server search needle', bodyHtml: undefined,
+        subject: 'Provider fixture', bodyText: 'Server search needle', bodyHtml: undefined, isRead: true,
       };
       serverMessages.push({ accountId, remoteId: retained ? 'shared-remote' : 'server-only', message, thread });
       if (retained) {
@@ -1161,6 +1166,31 @@ function ids(payload: Payload, key = 'thread_ids'): string[] {
 
 function findThread(threadId: string): Thread | undefined {
   return threads.find((thread) => thread.id === threadId);
+}
+
+// Only the latest explicit intent can own Undo, even when it reasserts a flag.
+const readTokens = new WeakMap<Message, string>();
+let nextReadToken = 0;
+
+function changeRead(thread: Thread, isRead: boolean, receipt?: BackendReadUndoReceipt): BackendThreadReadResult {
+  const rows = messages[thread.id] ?? [];
+  let undo: BackendReadUndoReceipt | null = null;
+  for (const message of rows) {
+    if (message.isRead === isRead) {
+      if (!receipt) readTokens.delete(message);
+      continue;
+    }
+    if (receipt) {
+      if (receipt.account_id !== thread.accountId || readTokens.get(message) !== receipt.token) continue;
+      readTokens.delete(message);
+    } else {
+      undo ??= { thread_id: thread.id, account_id: thread.accountId, token: `read-${++nextReadToken}`, is_read: isRead };
+      readTokens.set(message, undo.token);
+    }
+    message.isRead = isRead;
+  }
+  thread.unreadCount = rows.filter((message) => !message.isRead).length;
+  return { thread_id: thread.id, unread_count: thread.unreadCount, undo };
 }
 
 /**
@@ -1391,6 +1421,15 @@ function sweepTargets(accountId: string, senderEmail: string, keepLatest: boolea
   return sweepPlan(accountId, senderEmail, keepLatest, olderThanDays).targets;
 }
 
+function selectedSweepTargets(payload: Payload) {
+  const scope = input(payload);
+  const threadIds = payload.threadIds as string[];
+  if (threadIds.length > 200) throw new Error('backend.errors.senderSweepBatchTooLarge');
+  const selected = new Set(threadIds);
+  return sweepTargets(String(scope.account_id), String(scope.sender_email), Boolean(scope.keep_latest),
+    (scope.older_than_days as number | undefined) ?? null).filter((row) => selected.has(row.thread_id));
+}
+
 function mockFolderName(folderId: string): string | null {
   const [, name] = folderId.split(/:(.*)/s);
   return name || null;
@@ -1409,7 +1448,7 @@ function runMockSweepRule(rule: MockSweepRule): string[] {
       thread.mailboxNames = ['Trash'];
     } else {
       thread.workflowState = 'done';
-      thread.unreadCount = 0;
+      changeRead(thread, true);
     }
   }
   rule.last_run_at = new Date().toISOString();
@@ -2150,8 +2189,8 @@ const handlers: Record<string, Handler> = {
   stop_inline_image_backfill: () => null,
   get_notification_preferences: () => ({ ...notificationPreferences }),
   set_notification_preferences: ({ preferences }) => {
-    notificationPreferences = { ...(preferences as typeof notificationPreferences) };
-    return { ...notificationPreferences };
+    notificationPreferences = { ...notificationPreferences, ...preferences as Partial<typeof notificationPreferences> };
+    return null;
   },
   get_notification_overrides: () => [...notificationOverrides.values()],
   set_notification_override: ({ value }) => {
@@ -2512,6 +2551,8 @@ const handlers: Record<string, Handler> = {
   },
   transition_threads: (payload) => {
     const scope = input(payload);
+    const receipts = new Map(((payload.readUndo as BackendReadUndoReceipt[] | null) ?? []).map((r) => [r.thread_id, r]));
+    const read: BackendThreadReadResult[] = [];
     const rows = (scope.threads as Array<{ thread_id: string; from: WorkflowState }>) ?? [];
     const applied: string[] = [];
     const failed: Array<{ thread_id: string; code: string; found: WorkflowState | null; error: string }> = [];
@@ -2548,24 +2589,26 @@ const handlers: Record<string, Handler> = {
       thread.workflowChangedAt = new Date().toISOString();
       thread.snoozeUntil = (scope.snooze_until as string | null) ?? undefined;
       // Done includes Read, committed with the transition like the backend does.
-      if (scope.to === 'done') {
-        thread.unreadCount = 0;
-        for (const message of messages[thread.id] ?? []) message.isRead = true;
-      }
+      const receipt = receipts.get(thread.id);
+      if (scope.to === 'done') read.push(changeRead(thread, true));
+      else if (receipt) read.push(changeRead(thread, !receipt.is_read, receipt));
       // A transition changes the stamp, which ends the Undo of a folder move.
       supersedeFolderReceipts([thread.id]);
       applied.push(thread.id);
     }
-    return { applied, failed };
+    return { applied, failed, ...(read.length ? { read } : {}) };
   },
   set_threads_read: (payload) => {
     const isRead = input(payload).is_read as boolean;
-    for (const id of ids(payload)) {
+    return ids(payload).flatMap((id) => {
       const thread = findThread(id);
-      if (thread) thread.unreadCount = isRead ? 0 : Math.max(1, thread.unreadCount);
-      for (const message of messages[id] ?? []) message.isRead = isRead;
-    }
+      return thread ? [changeRead(thread, isRead)] : [];
+    });
   },
+  undo_threads_read: ({ receipts }) => (receipts as BackendReadUndoReceipt[]).flatMap((receipt) => {
+    const thread = findThread(receipt.thread_id);
+    return thread?.accountId === receipt.account_id ? [changeRead(thread, !receipt.is_read, receipt)] : [];
+  }),
   set_threads_starred: (payload) => {
     const starred = input(payload).starred as boolean;
     for (const id of ids(payload)) {
@@ -2584,10 +2627,7 @@ const handlers: Record<string, Handler> = {
       if (!thread) continue;
       thread.isMuted = muted;
       // Muting reads the thread, like the backend's single transaction.
-      if (muted) {
-        thread.unreadCount = 0;
-        for (const message of messages[id] ?? []) message.isRead = true;
-      }
+      if (muted) changeRead(thread, true);
     }
   },
   set_thread_priority: (payload) => {
@@ -2610,6 +2650,7 @@ const handlers: Record<string, Handler> = {
       const index = threads.findIndex((thread) => thread.id === id);
       if (index >= 0) removed.push(...threads.splice(index, 1));
     }
+    if (!removed.length) return { undo_token: null, undo_thread_ids: [], permanently_deleted: [] };
     const token = `trash-${++nextTrashReceipt}`;
     trashReceipts.set(token, removed);
     return { undo_token: token, undo_thread_ids: removed.map((thread) => thread.id), permanently_deleted: [] };
@@ -3225,6 +3266,7 @@ const handlers: Record<string, Handler> = {
   list_signatures: (payload) => signatures.filter((signature) => !payload.accountId || signature.account_id === payload.accountId),
   list_signature_assignments: () => [],
   list_signature_suggestions: () => [],
+  discover_signature_suggestions: () => [],
   list_templates: () => [],
   list_aliases: () => [],
   list_smime_certificates: () => [],
@@ -3805,6 +3847,14 @@ const handlers: Record<string, Handler> = {
       (scope.older_than_days as number | null | undefined) ?? null,
     );
   },
+  archive_sender_sweep_batch: (payload) => {
+    const threads = selectedSweepTargets(payload).map(({ thread_id }) => ({ thread_id, from: 'inbox' }));
+    return handlers.transition_threads!({ input: { threads, to: 'done' } });
+  },
+  trash_sender_sweep_batch: (payload) => {
+    const thread_ids = selectedSweepTargets(payload).map((row) => row.thread_id);
+    return handlers.trash_threads!({ input: { thread_ids } });
+  },
   sender_sweep_summary: (payload) => {
     const scope = input(payload);
     const plan = sweepPlan(
@@ -3996,7 +4046,45 @@ const handlers: Record<string, Handler> = {
     if (!url) throw new Error('backend.errors.unsubscribeNoTarget');
     return { method: 'browser', target: url, confirm_mail: null };
   },
-  list_blocked_senders: () => [],
+  get_vacation: ({ accountId }) => {
+    const saved = vacations.get(String(accountId));
+    return saved ? { ...saved } : null;
+  },
+  set_vacation: ({ input }) => {
+    const value = input as VacationInput;
+    const saved = {
+      ...value, enabled: Number(value.enabled), only_contacts: Number(value.only_contacts),
+      updated_at: new Date().toISOString(), remote_confirmed: true,
+    };
+    vacations.set(saved.account_id, saved);
+    return { ...saved };
+  },
+  list_blocked_senders: () => [...blockedSenders.values()]
+    .sort((a, b) => a.pattern.localeCompare(b.pattern) || (a.account_id ?? '').localeCompare(b.account_id ?? ''))
+    .map((row) => ({ ...row })),
+  block_sender: (payload) => {
+    const { pattern: raw, account_id: accountId = null } = input(payload) as { pattern: string; account_id?: string | null };
+    const pattern = raw.trim().toLowerCase();
+    if (!pattern) throw new Error('backend.errors.blockedSenderPatternEmpty');
+    const domain = /^[*@]/.test(pattern) || (!pattern.includes('@') && pattern.includes('.'));
+    const bare = pattern.replace(/^\**@*/, '');
+    if (accounts.some(({ email }) => domain
+      ? email.toLowerCase().split('@')[1] === bare
+      : email.toLowerCase() === pattern)) throw new Error('backend.errors.blockedSenderOwnAddress');
+    for (const row of blockedSenders.values()) {
+      if (row.pattern === pattern && row.account_id === accountId) return { ...row };
+    }
+    const row = {
+      id: `blk-${++nextBlockedSender}`, pattern, account_id: accountId,
+      pattern_type: domain ? 'domain' : 'address', created_at: new Date().toISOString(),
+    };
+    blockedSenders.set(row.id, row);
+    return { ...row };
+  },
+  unblock_sender: ({ id }) => {
+    blockedSenders.delete(String(id));
+    return null;
+  },
   list_rules: () => mockRules.map(mockRuleDto),
   upsert_rule: ({ input: raw }) => {
     const rule = mockUpsertRule(raw as MockRuleInput);

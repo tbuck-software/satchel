@@ -35,7 +35,9 @@ use crate::sync::leases::acquire_mobile_mailbox_work_permit;
 use crate::sync::leases::begin_sync_write;
 #[cfg(target_os = "android")]
 use crate::sync::leases::CrossProcessSyncLease;
-use crate::sync::message_ingest::{replay_ingest_effects, upsert_provider_messages};
+use crate::sync::message_ingest::{
+    replay_ingest_effects, replay_ingested_workflow_markers, upsert_provider_messages,
+};
 use crate::sync::outlook_migration::migrate_outlook_remote_ids;
 use crate::sync::queue::{QueuedAction, SyncQueue};
 use crate::sync::remote_mutations::{RemoteMutationPayload, ACTION_REMOTE_MUTATION};
@@ -604,9 +606,8 @@ async fn reconcile_folder_snapshot(
             };
             flags_deferred = changes.flags_deferred;
             let markers_applied =
-                satchel_core::sync::workflow_markers::reconcile_remote_workflow_markers(
-                    pool,
-                    &changes.marker_threads,
+                satchel_core::sync::workflow_markers::replay_workflow_marker_observations(
+                    pool, account_id,
                 )
                 .await?;
             // From this snapshot on, IMAP snoozes set on other devices are
@@ -1583,7 +1584,7 @@ pub(crate) async fn stored_account_config(
 /// Serialize one complete account snapshot, then release the lock so due
 /// outbox work gets a turn before the next account. The deadline starts only
 /// once the local lock and the mobile permit are held.
-async fn account_run_exclusive<T>(
+pub(crate) async fn account_run_exclusive<T>(
     account_id: &str,
     run: impl std::future::Future<Output = T>,
 ) -> T {
@@ -1813,6 +1814,7 @@ async fn sync_one_account(
         // and lease wrappers.
         let account_sync_result: Result<(usize, usize, bool, usize, usize), String> = Box::pin(async {
             replay_ingest_effects(pool, &account.id).await?;
+            replay_ingested_workflow_markers(pool, &account.id, events).await?;
             let config = crate::utils::oauth::refresh_account_config(pool, &account.id, &account.provider, &account.config).await.map_err(|err| err.encoded())?;
 
             // Built once for a run of up to ten minutes; it renews an expiring

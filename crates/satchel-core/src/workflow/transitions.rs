@@ -1,8 +1,10 @@
 use serde::{Deserialize, Serialize};
 use sqlx::{Sqlite, SqlitePool, Transaction};
 
+use crate::db::sender_sweep::SweepScope;
+use crate::mail_actions::{ReadUndoReceipt, ThreadReadResult};
 use crate::sync::queue::SyncQueue;
-use crate::sync::workflow_markers::enqueue_workflow_marker_in_transaction;
+use crate::sync::workflow_markers::enqueue_explicit_workflow_marker_in_transaction;
 use crate::sync::{
     queue::QueuedAction,
     remote_mutations::{
@@ -45,6 +47,9 @@ pub struct TransitionDto {
     #[serde(skip)]
     #[cfg_attr(feature = "ipc-types", ts(skip))]
     pub wake_at: Option<String>,
+    #[serde(skip)]
+    #[cfg_attr(feature = "ipc-types", ts(skip))]
+    read: Option<ThreadReadResult>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -113,6 +118,7 @@ pub enum TransitionError {
     MovePending,
     Finalizing,
     InvalidTransition,
+    SweepIneligible,
     Other(String),
 }
 
@@ -135,6 +141,9 @@ impl std::fmt::Display for TransitionError {
             Self::MovePending => f.write_str("backend.errors.mailMovePending"),
             Self::Finalizing => f.write_str("backend.errors.mailMoveFinalizing"),
             Self::InvalidTransition => f.write_str(INVALID_TRANSITION_KEY),
+            Self::SweepIneligible => {
+                f.write_str("thread is no longer eligible for this sender sweep")
+            }
             Self::Other(error) => f.write_str(error),
         }
     }
@@ -148,7 +157,7 @@ impl TransitionError {
             Self::MovePending => (TransitionFailureCode::MovePending, None),
             Self::Finalizing => (TransitionFailureCode::Finalizing, None),
             Self::InvalidTransition => (TransitionFailureCode::InvalidTransition, None),
-            Self::Other(_) => (TransitionFailureCode::Other, None),
+            Self::SweepIneligible | Self::Other(_) => (TransitionFailureCode::Other, None),
         };
         // Keys, with the states as structured params; `Other` keeps its raw detail.
         let error = match &self {
@@ -178,6 +187,9 @@ impl TransitionError {
 pub struct BatchTransitionDto {
     pub applied: Vec<String>,
     pub failed: Vec<FailedTransitionDto>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ipc-types", ts(optional = nullable))]
+    pub read: Vec<ThreadReadResult>,
     /// State committed per applied thread. For the event bus only.
     #[serde(skip)]
     #[cfg_attr(feature = "ipc-types", ts(skip))]
@@ -333,21 +345,56 @@ pub async fn transition_threads_inner(
     queue: &SyncQueue,
     input: BatchTransitionInput,
 ) -> BatchTransitionDto {
+    transition_threads_with_read_undo(pool, queue, input, Vec::new()).await
+}
+
+pub async fn transition_threads_with_read_undo(
+    pool: &SqlitePool,
+    queue: &SyncQueue,
+    input: BatchTransitionInput,
+    read_undo: Vec<ReadUndoReceipt>,
+) -> BatchTransitionDto {
+    transition_batch(pool, queue, input, read_undo, None).await
+}
+
+pub(crate) async fn transition_batch(
+    pool: &SqlitePool,
+    queue: &SyncQueue,
+    input: BatchTransitionInput,
+    read_undo: Vec<ReadUndoReceipt>,
+    sweep: Option<&SweepScope<'_>>,
+) -> BatchTransitionDto {
+    let mut read_undo: std::collections::HashMap<_, _> = read_undo
+        .into_iter()
+        .filter(|receipt| receipt.is_read)
+        .map(|receipt| (receipt.thread_id.clone(), receipt))
+        .collect();
     let mut result = BatchTransitionDto::default();
     for entry in input.threads {
+        let receipt = read_undo.remove(&entry.thread_id);
         let single = TransitionInput {
             thread_id: entry.thread_id.clone(),
             from: entry.from,
             to: input.to,
             snooze_until: input.snooze_until.clone(),
         };
-        match transition_thread_configured(pool, queue, single, None, WORKFLOW_UNDO_DELAY_SECONDS)
-            .await
+        match transition_thread_configured(
+            pool,
+            queue,
+            single,
+            None,
+            WORKFLOW_UNDO_DELAY_SECONDS,
+            receipt.as_ref(),
+            sweep,
+        )
+        .await
         {
-            Ok((transition, _)) => {
+            Ok((mut transition, _)) => {
                 result.applied.push(entry.thread_id);
+                result.read.extend(transition.read.take());
                 result.committed.push(transition);
             }
+            Err(TransitionError::SweepIneligible) => {}
             Err(error) => result.failed.push(error.into_failure(entry.thread_id)),
         }
     }
@@ -359,10 +406,18 @@ pub async fn transition_thread_inner(
     queue: &SyncQueue,
     input: TransitionInput,
 ) -> Result<TransitionDto, String> {
-    transition_thread_configured(pool, queue, input, None, WORKFLOW_UNDO_DELAY_SECONDS)
-        .await
-        .map(|(transition, _)| transition)
-        .map_err(|error| error.to_string())
+    transition_thread_configured(
+        pool,
+        queue,
+        input,
+        None,
+        WORKFLOW_UNDO_DELAY_SECONDS,
+        None,
+        None,
+    )
+    .await
+    .map(|(transition, _)| transition)
+    .map_err(|error| error.to_string())
 }
 
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -372,7 +427,7 @@ pub async fn transition_thread_for_notification(
     input: TransitionInput,
     queue_prefix: &str,
 ) -> Result<Vec<String>, String> {
-    transition_thread_configured(pool, queue, input, Some(queue_prefix), 0)
+    transition_thread_configured(pool, queue, input, Some(queue_prefix), 0, None, None)
         .await
         .map(|(_, queued_ids)| queued_ids)
         .map_err(|error| error.to_string())
@@ -384,6 +439,8 @@ async fn transition_thread_configured(
     input: TransitionInput,
     queue_prefix: Option<&str>,
     undo_delay_seconds: i64,
+    read_undo: Option<&ReadUndoReceipt>,
+    sweep: Option<&SweepScope<'_>>,
 ) -> Result<(TransitionDto, Vec<String>), TransitionError> {
     let engine = WorkflowEngine;
     engine
@@ -425,6 +482,15 @@ async fn transition_thread_configured(
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|err| err.to_string())?;
+    if let Some(scope) = sweep {
+        let eligible = scope
+            .eligible_targets(&mut tx, std::slice::from_ref(&input.thread_id))
+            .await
+            .map_err(|error| error.to_string())?;
+        if eligible.is_empty() {
+            return Err(TransitionError::SweepIneligible);
+        }
+    }
     let undo_requested: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mail_action_threads t JOIN mail_action_receipts r ON r.id = t.receipt_id WHERE t.thread_id = ? AND r.state = 'requested')")
         .bind(&input.thread_id).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
     if undo_requested {
@@ -524,24 +590,33 @@ async fn transition_thread_configured(
     // afterwards would find the move scheduled and be rejected. It runs after
     // the cancellations above: a still-scheduled move into Aside would
     // otherwise count as pending too.
-    let mut queued_ids = if input.to == WorkflowState::Done {
-        crate::mail_actions::set_flags_in_transaction(
+    let read = if input.to == WorkflowState::Done {
+        crate::mail_actions::set_threads_read_in_transaction(
             &mut tx,
             queue,
             std::slice::from_ref(&input.thread_id),
-            Some(true),
-            None,
+            true,
             queue_prefix,
         )
         .await?
+    } else if let Some(receipt) = read_undo.filter(|_| input.from == WorkflowState::Done) {
+        // Once the forward move is canceled, restore still-current flags
+        // before any reverse move can change their provider identities.
+        crate::mail_actions::undo_threads_read_in_transaction(
+            &mut tx,
+            queue,
+            std::slice::from_ref(receipt),
+        )
+        .await?
     } else {
-        Vec::new()
+        Default::default()
     };
+    let mut queued_ids = read.queued;
     // Done and Snooze go to the server as a keyword or label (ADR 0009),
     // queued ahead of the moves: MOVE carries a keyword along, while the
     // source UID it is set on stops existing once the move ran.
     queued_ids.extend(
-        enqueue_workflow_marker_in_transaction(
+        enqueue_explicit_workflow_marker_in_transaction(
             &mut tx,
             queue,
             &input.thread_id,
@@ -589,6 +664,7 @@ async fn transition_thread_configured(
             to: input.to,
             at: now,
             wake_at: snooze_until.map(str::to_owned),
+            read: read.threads.into_iter().next(),
         },
         queued_ids,
     ))

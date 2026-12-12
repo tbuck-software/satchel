@@ -7,6 +7,8 @@ import type { ListCleanupSendersInput } from './generated/app/commands/sender_sw
 import type { SenderSweepTargetsInput } from './generated/app/commands/sender_sweep/SenderSweepTargetsInput';
 import type { UpsertSweepRuleInput } from './generated/app/commands/sender_sweep/UpsertSweepRuleInput';
 import { invoke } from './core';
+import type { BatchTransitionResult } from './misc';
+import type { BackendTrashReceipt } from './threads';
 
 /** A sender in the cleanup view: recent Inbox volume and what can be done about it. */
 export type BackendCleanupSender = WireCleanupSender;
@@ -33,6 +35,20 @@ export async function backendListSenderSweepTargets(
   input: SenderSweepTargetsInput,
 ): Promise<BackendSweepTarget[]> {
   return invoke<BackendSweepTarget[]>('list_sender_sweep_targets', { input });
+}
+
+export async function backendArchiveSenderSweepBatch(
+  input: SenderSweepTargetsInput,
+  threadIds: string[],
+): Promise<BatchTransitionResult> {
+  return invoke<BatchTransitionResult>('archive_sender_sweep_batch', { input, threadIds });
+}
+
+export async function backendTrashSenderSweepBatch(
+  input: SenderSweepTargetsInput,
+  threadIds: string[],
+): Promise<BackendTrashReceipt> {
+  return invoke<BackendTrashReceipt>('trash_sender_sweep_batch', { input, threadIds });
 }
 
 /** The counts of `backendListSenderSweepTargets`, without shipping the ids. */

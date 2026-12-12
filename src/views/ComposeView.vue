@@ -48,11 +48,12 @@ import {
 } from '@/composables/useComposerDraftPersistence';
 import { useComposerCrypto } from '@/composables/useComposerCrypto';
 import { useComposerInlineAttachments, type ComposerInlineAttachmentEditor } from '@/composables/useComposerInlineAttachments';
-import { useThreadEmlDrop } from '@/composables/useThreadEmlDrop';
+import { useThreadEmlDrop, type EmlSource } from '@/composables/useThreadEmlDrop';
 import { useRecipientDrop } from '@/composables/useRecipientDrop';
 import { openDraftTarget, type OpenDraftTarget } from '@/composables/openDraftTarget';
 import type { RecipientField } from '@/utils/appDrag';
 import { useComposerLocalBackup } from '@/composables/useComposerLocalBackup';
+import { provideComposerPendingEdits } from '@/composables/composerPendingEdits';
 import { useDraftEditorClaim } from '@/composables/useDraftEditorClaim';
 import { useComposerSignature } from '@/composables/useComposerSignature';
 import { useComposerTransport } from '@/composables/useComposerTransport';
@@ -80,7 +81,7 @@ import {
   normalizeOwnedAddresses,
   replyThreadPrefill,
 } from '@/utils/composerThreadPrefill';
-import { composerDraftInput, composerDraftSnapshot, composerRecoveryContent, hasMeaningfulComposerContent, type ComposerDraftState } from '@/utils/composerDraftState';
+import { composerDraftInput, composerDraftInputSnapshot, composerDraftSnapshot, composerRecoveryContent, hasMeaningfulComposerContent, type ComposerDraftState } from '@/utils/composerDraftState';
 import type { ComposerBackup, ComposerBackupContent } from '@/persistence/composerBackup';
 import { defineAsyncSurface } from '@/composables/useFocusReturn';
 
@@ -189,6 +190,10 @@ function reportStored() {
 }
 const sending = ref(false);
 const discarding = ref(false);
+const restoringBackup = ref(false);
+const missingBackupFiles = ref<string[]>([]);
+let leavingComposer = false;
+onBeforeUnmount(() => { leavingComposer = true; });
 const status = ref<ComposerStatus | null>(null);
 // Without a network a send only reaches the Outbox; say so before and after.
 const connection = useConnectionStore();
@@ -356,6 +361,7 @@ function measureOptionsSpace() {
 // Notices move the footer. The outer window and phone keyboard also change
 // how much vertical space is available to the menu.
 useResizeObserver([composeRef, footerRef], measureOptionsSpace);
+const pendingEdits = provideComposerPendingEdits();
 const composerInlineAttachments = useComposerInlineAttachments(
   attachments,
   (): ComposerInlineAttachmentEditor => ({
@@ -366,6 +372,9 @@ const composerInlineAttachments = useComposerInlineAttachments(
     },
   }),
 );
+function addPastedFiles(files: File[]) {
+  return pendingEdits.track(composerInlineAttachments.addPastedFiles(files));
+}
 // Threads dragged from the list arrive as their original `.eml`.
 let emlDropStatus: ComposerStatus | null = null;
 const threadEmlDrop = useThreadEmlDrop(
@@ -386,6 +395,10 @@ const threadEmlDrop = useThreadEmlDrop(
   },
   () => sending.value,
 );
+
+function attachMail(source: EmlSource) {
+  return pendingEdits.track(threadEmlDrop.attach(source));
+}
 
 // Contacts and chips dragged onto the composer. The id tells this
 // composer's chips (a move between its fields) from anyone else's.
@@ -444,14 +457,15 @@ function onComposerDragLeave(event: DragEvent) {
   recipientDrop.onDragLeave(event);
 }
 function onComposerDrop(event: DragEvent) {
-  threadEmlDrop.onDrop(event);
+  const mailAttachment = threadEmlDrop.onDrop(event);
+  if (mailAttachment) void pendingEdits.track(mailAttachment);
   recipientDrop.onDrop(event);
 }
 
 // What a drop does, offered to the keyboard: the palette's "Attach to draft",
 // a contact's "Add to draft".
 const draftTarget: OpenDraftTarget = {
-  attach: (source) => threadEmlDrop.attach(source),
+  attach: attachMail,
   canAddRecipients: () => true,
   addRecipients: (addresses) => addRecipients('to', addresses),
 };
@@ -592,6 +606,9 @@ function hasDraftContent() {
 const {
   draftId,
   serverRevision: draftRevision,
+  activeSave,
+  hasUnsavedChanges,
+  replaceDraftIdentity,
   saveError,
   recordDraftConflict,
   saveAsNewDraft,
@@ -642,10 +659,14 @@ const {
   persistDraft: persistLatestDraft,
   finishDraftPersistence: () => {
     // A window of its own closes without unmounting.
+    leavingComposer = true;
     localBackup.clear();
     finishDraftPersistence();
   },
-  closeDraftWithoutSaving,
+  closeDraftWithoutSaving: () => {
+    leavingComposer = true;
+    return closeDraftWithoutSaving();
+  },
   draftConflict,
   confirmLeaveAfterConflict,
 });
@@ -659,10 +680,10 @@ const localBackup = useComposerLocalBackup({
   hasMeaningfulContent: () => draftRevision.value !== null || hasDraftContent(),
 });
 const editorClaim = useDraftEditorClaim(draftId, {
-  // Another window has this draft and was brought forward; this one steps aside.
+  // Another window has this draft and was brought forward. Only a clean editor steps aside.
   onRefused: () => {
     toast.info(t('compose.draft.openElsewhere'));
-    void leaveComposer();
+    if (!restoringBackup.value && !hasUnsavedChanges() && !shouldConfirmClose()) void leaveComposer();
   },
 });
 
@@ -726,7 +747,7 @@ const sendBlocker = computed(() => composerSendBlocker({
   scheduledFor: scheduledFor.value,
 }, scheduleClock.now.value));
 // A restored signing choice stays, but nothing goes out before it can be vouched for.
-const canSend = computed(() => sendBlocker.value === null && !draftConflict() && !signingBlocked.value);
+const canSend = computed(() => !restoringBackup.value && !missingBackupFiles.value.length && sendBlocker.value === null && !draftConflict() && !signingBlocked.value);
 const missingBackupSenderNotice = computed(() => {
   const address = missingBackupSender.value;
   if (address === null) return null;
@@ -1056,7 +1077,18 @@ function sameBackupText(a: ComposerBackupContent, b: ComposerBackupContent) {
 }
 
 /** A local copy a closed composer left behind, waiting for the user's call. */
-const backupOffer = ref<ComposerBackup | null>(null);
+interface BackupOffer {
+  copy: ComposerBackup;
+  draftId: string | null;
+  revision: number | null;
+  editor: string;
+}
+const backupOffer = ref<BackupOffer | null>(null);
+const BACKUP_RESTORE_TIMEOUT_MS = 10_000;
+
+function editorSnapshot() {
+  return composerDraftInputSnapshot(composerDraftInput(currentDraftState()));
+}
 
 function offerLocalBackup() {
   // A share's files belong to this composer, not to whichever orphan is lying around.
@@ -1069,30 +1101,101 @@ function offerLocalBackup() {
     localBackup.discardOrphan(orphan);
     return;
   }
-  backupOffer.value = orphan;
+  backupOffer.value = {
+    copy: orphan,
+    draftId: draftId.value,
+    revision: draftRevision.value,
+    editor: editorSnapshot(),
+  };
 }
 
 async function restoreBackup() {
-  const offer = backupOffer.value;
-  if (!offer) return;
-  backupOffer.value = null;
-  // A blank composer takes over the draft the copy belongs to, if it still exists.
-  // Unless the draft is known to be the one the copy built on, it is left alone
-  // and the copy becomes a draft of its own.
-  let asNewDraft = false;
-  if (offer.draftId) {
-    const loaded = offer.draftId === draftId.value;
-    const draft = loaded ? null : await draftsStore.fetchOne(offer.draftId).catch(() => null);
-    const revision = loaded ? draftRevision.value : draft?.revision ?? 0;
-    asNewDraft = (loaded || Boolean(draft)) && (offer.conflict === true
-      || offer.baseRevision == null || offer.baseRevision !== revision);
-    if (draft && !asNewDraft) await applyDraft(draft);
+  const offered = backupOffer.value;
+  if (!offered || restoringBackup.value || sending.value || discarding.value || retryingSave.value || leavingComposer) return;
+  const attempt = new AbortController();
+  restoringBackup.value = true;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<void>((resolve) => {
+    timer = setTimeout(() => {
+      attempt.abort();
+      resolve();
+    }, BACKUP_RESTORE_TIMEOUT_MS);
+  });
+  try {
+    await Promise.race([recoverOfferedBackup(offered, attempt.signal), deadline]);
+  } finally {
+    clearTimeout(timer);
+    if (offered.copy.draftId) editorClaim.releaseUnusedRecoveryClaim(offered.copy.draftId);
+    restoringBackup.value = false;
   }
-  // After the draft, which may already hold some of the files.
-  const files = offer.attachments ? await localBackup.readAttachments(offer) : null;
-  // No autosave may write the copy's content under the old draft.
-  if (asNewDraft) await pauseDraftPersistence();
-  const { content } = offer;
+}
+
+async function recoverOfferedBackup(offered: BackupOffer, signal: AbortSignal) {
+  const stopped = () => leavingComposer || signal.aborted;
+  const editorChanged = () => draftId.value !== offered.draftId || draftRevision.value !== offered.revision
+    || editorSnapshot() !== offered.editor;
+  const { copy } = offered;
+  // Read the source and its files without changing the open editor.
+  const source = copy.draftId
+    ? await draftsStore.snapshotForDiscard(copy.draftId).catch(() => null)
+    : null;
+  if (stopped()) return;
+  const files = copy.attachments ? await localBackup.readAttachments(copy, source?.attachments) : null;
+  if (stopped()) return;
+  const base = source && !source.content_error && !copy.conflict
+    && copy.draftId === source.id && copy.baseRevision != null && copy.baseRevision === source.revision ? source : null;
+  const claimed = base && !files?.missing.length && !editorChanged()
+    && await editorClaim.claimForRecovery(base.id, signal);
+
+  // Give concurrent edits a chance to settle before switching the editor.
+  let editorReady = false;
+  for (let attempt = 0; attempt < 5 && !stopped(); attempt += 1) {
+    const active = pendingEdits.settle() ?? activeSave();
+    if (active) {
+      await active;
+      continue;
+    }
+    const needsSave = (draftRevision.value !== null || hasDraftContent())
+      && (hasUnsavedChanges() || shouldConfirmClose() || draftRevision.value === null);
+    if (draftConflict() || (needsSave && !await persistDraft({ silent: true }))) break;
+    if (!needsSave) {
+      editorReady = true;
+      break;
+    }
+  }
+  if (stopped()) return;
+  if (!editorReady) {
+    status.value = { tone: 'warning', text: t('compose.backup.currentDraftNotSaved') };
+    return;
+  }
+
+  const changed = editorChanged();
+  const reuse = claimed && !changed ? base : null;
+  const asNewDraft = !reuse && (changed || draftId.value !== null || copy.draftId !== null);
+  // A matching base supplies the attachments absent from a legacy copy.
+  const restoredAttachments = files?.restored ?? base?.attachments ?? [];
+  replaceDraftIdentity(reuse?.id ?? null, reuse?.revision ?? null);
+  backupOffer.value = null;
+  // Once the editor changes, the deadline may release Send at any await.
+  // Keep this warning independent of the status line a late save can replace.
+  missingBackupFiles.value = files?.missing ?? [];
+  status.value = null;
+  await applyBackupContent(copy.content, restoredAttachments);
+  if (stopped()) return;
+
+  const savedAsNew = asNewDraft ? await persistDraft() : null;
+  if (stopped()) return;
+  if (asNewDraft && !files?.missing.length) {
+    status.value = savedAsNew
+      ? { tone: 'info', text: t('compose.backup.restoredAsNew') }
+      : { tone: 'warning', text: t('compose.backup.restoreNotSaved') };
+  }
+  // Release the original only once another complete copy is durable.
+  const stored = savedAsNew !== null || await localBackup.keep();
+  if (stored && !stopped() && !files?.missing.length) localBackup.discardOrphan(copy);
+}
+
+async function applyBackupContent(content: ComposerBackupContent, restoredAttachments: BackendOutgoingAttachment[]) {
   const originalAccount = accounts.value.find((account) => account.id === content.accountId);
   missingBackupSender.value = originalAccount ? null : content.fromAddress;
   accountId.value = content.accountId;
@@ -1107,7 +1210,7 @@ async function restoreBackup() {
   subject.value = content.subject;
   plainTextCompose.value = content.plainText;
   body.value = content.body;
-  if (files) attachments.value = files.restored;
+  attachments.value = restoredAttachments;
   bodyHtml.value = composerInlineAttachments.hydrateInlineImages(content.bodyHtml, attachments.value);
   contextThreadId.value = content.threadId;
   draftReplyTo.value = content.replyTo;
@@ -1126,42 +1229,22 @@ async function restoreBackup() {
   signatureVariant.value = content.signatureVariant;
   signatureOverrideText.value = content.signatureOverrideText;
   signatureOverrideHtml.value = content.signatureOverrideHtml;
-  let savedAsNew: string | null = null;
-  if (asNewDraft) {
-    resumeDraftPersistence();
-    savedAsNew = await saveAsNewDraft();
-    status.value = savedAsNew
-      ? { tone: 'info', text: t('compose.backup.restoredAsNew') }
-      : { tone: 'warning', text: t('compose.backup.restoreNotSaved') };
-  }
-  if (files?.missing.length) {
-    status.value = {
-      tone: 'warning',
-      text: t('compose.backup.attachmentsMissing', { names: files.missing.join(', ') }),
-    };
-  }
-  // The account existing does not make the recovered text durable. Retain the
-  // old record unless a complete replacement was actually stored.
-  // An unsaved new draft has no draft id, so this editor's own copy can replace the offer.
-  const replaced = savedAsNew !== null || await localBackup.keep();
-  if (replaced && !files?.missing.length) {
-    localBackup.discardOrphan(offer);
-  }
 }
 
 function dismissBackup() {
-  if (backupOffer.value) localBackup.discardOrphan(backupOffer.value);
+  if (restoringBackup.value) return;
+  if (backupOffer.value) localBackup.discardOrphan(backupOffer.value.copy);
   backupOffer.value = null;
 }
 
 const backupOfferTitle = computed(() =>
   backupOffer.value
-    ? t('compose.backup.title', { time: formatTimestamp(backupOffer.value.savedAt) })
+    ? t('compose.backup.title', { time: formatTimestamp(backupOffer.value.copy.savedAt) })
     : '',
 );
 
 const backupOfferDetail = computed(() => {
-  const files = backupOffer.value?.attachments;
+  const files = backupOffer.value?.copy.attachments;
   // Only copies of earlier versions leave attachments out.
   if (!files) return t('compose.backup.detail');
   return files.length ? t('compose.backup.attachments', { count: files.length }, files.length) : '';
@@ -1179,6 +1262,7 @@ async function retrySave() {
 }
 
 async function saveConflictAsNewDraft() {
+  if (restoringBackup.value) return;
   retryingSave.value = true;
   try {
     await saveAsNewDraft();
@@ -1330,6 +1414,7 @@ function sendPayload(account: { id: string; displayName: string; senderName?: st
 }
 
 async function send() {
+  if (restoringBackup.value) return;
   scheduleClock.refresh();
   if (!canSend.value || !activeAccount.value) {
     // The shortcut has no greyed-out button to look at; say why nothing happened.
@@ -1432,7 +1517,7 @@ function formatScheduled(value: string | null): string {
 }
 
 async function discardDraft(options: { close?: boolean } = {}) {
-  if (discarding.value) return;
+  if (discarding.value || restoringBackup.value) return;
   discarding.value = true;
   try {
     await discardPersistedDraft({ resumeAutosave: options.close === false });
@@ -1631,7 +1716,9 @@ defineExpose({
 
     <template v-else>
     <ComposerNotices
-      v-if="saveError || failedSetupParts.length > 0 || backupOffer || missingBackupSenderNotice"
+      v-if="saveError || failedSetupParts.length > 0 || backupOffer || missingBackupSenderNotice || missingBackupFiles.length"
+      :missing-files="missingBackupFiles"
+      @acknowledge-missing-files="missingBackupFiles = []"
       :missing-sender-notice="missingBackupSenderNotice"
       :save-error="saveError"
       :retrying-save="retryingSave"
@@ -1639,6 +1726,7 @@ defineExpose({
       :setup-error-detail="setupErrorDetail"
       :retrying-setup="retryingSetup"
       :backup-offer="Boolean(backupOffer)"
+      :restoring-backup="restoringBackup"
       :backup-offer-title="backupOfferTitle"
       :backup-offer-detail="backupOfferDetail"
       @save-as-new="saveConflictAsNewDraft"
@@ -1720,7 +1808,7 @@ defineExpose({
         @update:html="(v) => (writingHtml = v)"
         @inline-image-added="composerInlineAttachments.onInlineImageAdded"
         @image-to-attachment="composerInlineAttachments.onImageToAttachment"
-        @paste-files="composerInlineAttachments.addPastedFiles"
+        @paste-files="addPastedFiles"
         @submit="send"
       />
       <ComposerSignature
@@ -1792,7 +1880,7 @@ defineExpose({
           @update:html="(v) => (historyHtml = v)"
           @inline-image-added="composerInlineAttachments.onInlineImageAdded"
           @image-to-attachment="composerInlineAttachments.onImageToAttachment"
-          @paste-files="composerInlineAttachments.addPastedFiles"
+          @paste-files="addPastedFiles"
           @submit="send"
         />
         </div>

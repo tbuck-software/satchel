@@ -100,7 +100,7 @@ function resetBackend() {
   transitionThreads.mockReset();
   transitionThreads.mockImplementation(async (input) => applyAll(input) as never);
   setThreadsRead.mockReset();
-  setThreadsRead.mockResolvedValue(undefined);
+  setThreadsRead.mockResolvedValue([]);
 }
 
 describe('useWorkflow refresh with a fully paged list', () => {

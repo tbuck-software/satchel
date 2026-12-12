@@ -180,9 +180,9 @@ export async function backendGetNotificationPreferences(): Promise<BackendNotifi
 
 
 export async function backendSetNotificationPreferences(
-  preferences: BackendNotificationPreferences,
-): Promise<BackendNotificationPreferences> {
-  return invoke<BackendNotificationPreferences>('set_notification_preferences', { preferences });
+  preferences: Partial<BackendNotificationPreferences>,
+): Promise<void> {
+  return invoke<void>('set_notification_preferences', { preferences });
 }
 
 

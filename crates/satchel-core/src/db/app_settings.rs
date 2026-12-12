@@ -1,7 +1,9 @@
 //! Single-key access to `app_settings`, for callers that keep a claim or a
 //! marker there rather than a typed preference.
 
-use sqlx::{Executor, Sqlite};
+use std::collections::HashMap;
+
+use sqlx::{Executor, QueryBuilder, Sqlite, SqlitePool};
 
 pub async fn get<'e, E>(executor: E, key: &str) -> Result<Option<String>, sqlx::Error>
 where
@@ -11,6 +13,27 @@ where
         .bind(key)
         .fetch_optional(executor)
         .await
+}
+
+/// Read related settings in one snapshot.
+pub async fn get_many(
+    pool: &SqlitePool,
+    keys: &[&str],
+) -> Result<HashMap<String, String>, sqlx::Error> {
+    if keys.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut query = QueryBuilder::new("SELECT key, value FROM app_settings WHERE key IN (");
+    let mut values = query.separated(", ");
+    for key in keys {
+        values.push_bind(*key);
+    }
+    values.push_unseparated(")");
+    let rows = query
+        .build_query_as::<(String, String)>()
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.into_iter().collect())
 }
 
 pub async fn delete<'e, E>(executor: E, key: &str) -> Result<(), sqlx::Error>

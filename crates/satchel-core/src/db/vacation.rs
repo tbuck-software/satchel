@@ -26,6 +26,7 @@ pub struct VacationSettingsRecord {
     pub ends_at: Option<String>,
     pub only_contacts: i64,
     pub updated_at: String,
+    pub remote_confirmed: bool,
 }
 
 #[derive(Debug, Error)]
@@ -50,6 +51,7 @@ struct StoredVacationSettings {
     ends_at: Option<String>,
     only_contacts: i64,
     updated_at: String,
+    remote_confirmed: bool,
 }
 
 impl From<StoredVacationSettings> for VacationSettingsRecord {
@@ -63,12 +65,14 @@ impl From<StoredVacationSettings> for VacationSettingsRecord {
             ends_at: row.ends_at,
             only_contacts: row.only_contacts,
             updated_at: row.updated_at,
+            remote_confirmed: row.remote_confirmed,
         }
     }
 }
 
 const VACATION_SELECT: &str =
-    "SELECT account_id, enabled, subject, body, starts_at, ends_at, only_contacts, updated_at
+    "SELECT account_id, enabled, subject, body, starts_at, ends_at, only_contacts, updated_at,
+            remote_confirmed
      FROM vacation_settings";
 
 /// Owns the durable vacation-settings record while leaving provider APIs and
@@ -100,11 +104,61 @@ impl<'a> VacationRepository<'a> {
         &self,
         update: VacationSettingsUpdate,
     ) -> Result<VacationSettingsRecord, VacationError> {
+        self.save_with_confirmation(update, false).await
+    }
+
+    /// Keep the last saved settings even if an interrupted or rejected provider
+    /// request leaves their remote status uncertain.
+    pub async fn mark_remote_unconfirmed(&self, account_id: &str) -> Result<(), VacationError> {
+        sqlx::query(
+            "INSERT INTO vacation_settings (account_id, updated_at) VALUES (?, ?)
+             ON CONFLICT(account_id) DO UPDATE SET remote_confirmed = 0",
+        )
+        .bind(account_id)
+        .bind(chrono::Utc::now().to_rfc3339())
+        .execute(self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// A retry can finish after a different vacation was saved. Confirm only
+    /// the exact revision used to compile the activated Sieve script.
+    pub(crate) async fn confirm_sieve_revision(
+        &self,
+        account_id: &str,
+        updated_at: &str,
+        pushed_vacation: bool,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE vacation_settings SET remote_confirmed = 1
+             WHERE account_id = ? AND updated_at = ? AND enabled = ? AND remote_confirmed = 0",
+        )
+        .bind(account_id)
+        .bind(updated_at)
+        .bind(pushed_vacation)
+        .execute(self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn save_remote_confirmed(
+        &self,
+        update: VacationSettingsUpdate,
+    ) -> Result<VacationSettingsRecord, VacationError> {
+        self.save_with_confirmation(update, true).await
+    }
+
+    async fn save_with_confirmation(
+        &self,
+        update: VacationSettingsUpdate,
+        remote_confirmed: bool,
+    ) -> Result<VacationSettingsRecord, VacationError> {
         let now = chrono::Utc::now().to_rfc3339();
         sqlx::query_as::<_, StoredVacationSettings>(
             "INSERT INTO vacation_settings
-                (account_id, enabled, subject, body, starts_at, ends_at, only_contacts, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                (account_id, enabled, subject, body, starts_at, ends_at, only_contacts, updated_at,
+                 remote_confirmed)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(account_id) DO UPDATE SET
                 enabled = excluded.enabled,
                 subject = excluded.subject,
@@ -112,8 +166,10 @@ impl<'a> VacationRepository<'a> {
                 starts_at = excluded.starts_at,
                 ends_at = excluded.ends_at,
                 only_contacts = excluded.only_contacts,
-                updated_at = excluded.updated_at
-             RETURNING account_id, enabled, subject, body, starts_at, ends_at, only_contacts, updated_at",
+                updated_at = excluded.updated_at,
+                remote_confirmed = excluded.remote_confirmed
+             RETURNING account_id, enabled, subject, body, starts_at, ends_at, only_contacts,
+                       updated_at, remote_confirmed",
         )
         .bind(&update.account_id)
         .bind(if update.enabled { 1 } else { 0 })
@@ -123,6 +179,7 @@ impl<'a> VacationRepository<'a> {
         .bind(update.ends_at.as_deref())
         .bind(if update.only_contacts { 1 } else { 0 })
         .bind(&now)
+        .bind(remote_confirmed)
         .fetch_one(self.pool)
         .await
         .map(Into::into)

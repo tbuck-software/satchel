@@ -112,7 +112,7 @@ async function removeFolder(folderId: string, label: string) {
   busy.value = true;
   try {
     await mailboxes.deleteFolder(folderId);
-    toast.success(t('nav.folderBrowser.deleted', { name: label }));
+    toast.success(t('nav.folderBrowser.deleteQueued', { name: label }));
   } catch (err) {
     toast.error(backendErrorLabel(err));
   } finally {
