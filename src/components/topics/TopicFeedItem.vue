@@ -160,6 +160,7 @@ function formatDate(value: string): string {
         :pgp-state="message.pgp?.state"
         :sender-email="message.from.email"
         :attachments="message.attachments"
+        :inline-images-loading="message.inlineImagesPending === undefined"
         :normalize-quotes="true"
         :show-view-mode-toggle="false"
       />

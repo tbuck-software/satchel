@@ -103,6 +103,28 @@ describe('IsolatedEmailDocument', () => {
     desktop.unmount();
   });
 
+  // What WebKit leaves behind when it drops the last of several navigations.
+  it('navigates again when the frame loaded a document that was already replaced', async () => {
+    const wrapper = mountDocument();
+    const frame = wrapper.get('iframe').element;
+    const shown = /data-satchel-document="(\d+)"/;
+    const first = shown.exec(frame.srcdoc)![1]!;
+    await wrapper.setProps({ html: '<div class="satchel-email-body"><p>Neu</p></div>' });
+    const current = shown.exec(frame.srcdoc)![1]!;
+    expect(current).not.toBe(first);
+
+    const root = frameDocument(wrapper).documentElement;
+    const navigations = vi.spyOn(frame, 'srcdoc', 'set');
+    root.dataset.satchelDocument = first;
+    await wrapper.get('iframe').trigger('load');
+    expect(navigations).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('<p>Neu</p>'));
+
+    root.dataset.satchelDocument = current;
+    await wrapper.get('iframe').trigger('load');
+    expect(navigations).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
+
   it('builds a new document for new content or a new image policy', async () => {
     const wrapper = mountDocument();
     const first = wrapper.get('iframe').attributes('srcdoc');

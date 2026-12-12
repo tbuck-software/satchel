@@ -57,6 +57,8 @@ const emit = defineEmits<{
  * bounded so a document that never settles cannot keep the loop alive.
  */
 const SETTLE_MAX_FRAMES = 600;
+/** Frames a superseded document may stay before its navigation counts as dropped; doubles per attempt. */
+const DROPPED_NAVIGATION_FRAMES = 30;
 /** Consecutive frames of unchanged height that count as settled. */
 const SETTLE_STABLE_FRAMES = 3;
 
@@ -90,6 +92,10 @@ let settleFramesLeft = 0;
 let stableHeightFrames = 0;
 let lastSettledHeight = '';
 let observedFrameWidth = 0;
+/** Number of the current `sourceDocument`, written on its root element. */
+let documentNumber = 0;
+let supersededFrames = 0;
+let supersededLimit = DROPPED_NAVIGATION_FRAMES;
 
 // Hex on purpose: this CSS is injected into the iframe srcdoc, a separate
 // document that never sees the app's custom properties.
@@ -165,6 +171,15 @@ const shellCss = `
     overflow: hidden;
     font: 12px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     color: color-mix(in srgb, currentColor 62%, transparent);
+  }
+
+  /* Fades in late: most images are there before anyone misses them. */
+  img[data-satchel-image="loading"] {
+    animation: satchel-image-wait 200ms ease-out 400ms both;
+  }
+
+  @keyframes satchel-image-wait {
+    from { opacity: 0; }
   }
 
   .satchel-email-body[data-satchel-auto-dark="on"] {
@@ -256,7 +271,7 @@ function buildSourceDocument(): string {
     ...(canvasRule ? [canvasRule] : []),
   ].join('; ');
   return `<!doctype html>
-<html style="${escapeAttribute(rootStyle)}">
+<html data-satchel-document="${documentNumber}" style="${escapeAttribute(rootStyle)}">
   <head>
     <meta http-equiv="Content-Security-Policy" content="${buildEmailCsp(props.allowRemoteImages)}">
     <meta charset="utf-8">
@@ -312,6 +327,9 @@ watch(
     () => Boolean(props.canvasColor),
   ],
   () => {
+    documentNumber += 1;
+    supersededFrames = 0;
+    supersededLimit = DROPPED_NAVIGATION_FRAMES;
     sourceDocument.value = buildSourceDocument();
   },
   { immediate: true },
@@ -670,6 +688,31 @@ function carriesMailContent(doc: Document | null | undefined): doc is Document {
   return Boolean(doc?.body?.firstElementChild);
 }
 
+/** The frame still shows a document that a later `srcdoc` has replaced. */
+function isSuperseded(doc: Document | null | undefined): boolean {
+  const shown = doc?.documentElement?.dataset.satchelDocument;
+  return shown !== undefined && shown !== String(documentNumber);
+}
+
+/**
+ * Navigate to the current document once more.
+ *
+ * WebKit drops a `srcdoc` navigation now and then when three follow each other
+ * within a few frames: the attribute holds the new document, the frame keeps
+ * the one before. Opening a mail at startup does exactly that (first build,
+ * link table, inline images) and left the images out until a remount.
+ */
+function renavigate() {
+  supersededFrames = 0;
+  supersededLimit *= 2;
+  if (frameRef.value) frameRef.value.srcdoc = sourceDocument.value;
+}
+
+function onFrameLoad() {
+  if (isSuperseded(frameRef.value?.contentDocument)) renavigate();
+  startSettleLoop();
+}
+
 /**
  * Take over the freshly navigated document and measure it until the height
  * holds still.
@@ -693,8 +736,15 @@ function settleFrame() {
   }
   resizeFrame();
 
+  // The `load` event covers a dropped navigation unless a subresource stalls it.
+  const superseded = isSuperseded(doc);
+  if (superseded) {
+    supersededFrames += 1;
+    if (supersededFrames >= supersededLimit) renavigate();
+  }
+
   const height = frame?.style.height ?? '';
-  const parsed = frameDocument !== null && frameDocument.readyState !== 'loading';
+  const parsed = !superseded && frameDocument !== null && frameDocument.readyState !== 'loading';
   if (parsed && height && height === lastSettledHeight) {
     stableHeightFrames += 1;
   } else {
@@ -753,7 +803,7 @@ onBeforeUnmount(() => {
       tabindex="-1"
       referrerpolicy="no-referrer"
       :srcdoc="sourceDocument"
-      @load="startSettleLoop"
+      @load="onFrameLoad"
     />
     <div class="satchel-email-hotspots">
       <AppButton

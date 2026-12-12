@@ -15,18 +15,79 @@ import type { Attachment } from '@/types/mail';
  * instead, so every plausible spelling is tried before giving up.
  */
 
+// Lucide `image-off`, drawn at the tile's centre.
+const IMAGE_OFF_GLYPH = '<line x1="2" x2="22" y1="2" y2="22"/><path d="M10.41 10.41a2 2 0 1 1-2.83-2.83"/>'
+  + '<line x1="13.5" x2="6" y1="13.5" y2="21"/><line x1="18" x2="21" y1="12" y2="15"/>'
+  + '<path d="M3.59 3.59A1.99 1.99 0 0 0 3 5v14a2 2 0 0 0 2 2h14c.55 0 1.052-.22 1.41-.59"/>'
+  + '<path d="M21 15V5a2 2 0 0 0-2-2H9"/>';
+const DEFAULT_TILE = { width: 160, height: 64 };
+const MAX_GLYPH_SIZE = 20;
+
 /**
- * Shown where an inline image was referenced but not delivered — a partially
- * downloaded message, or a sender who forgot the attachment. A visible
- * placeholder beats an invisible broken image, and being a data URL it costs
- * no request.
+ * A quiet tile in place of an inline image, as a data URL so it costs no
+ * request. Its grey reads on the white sheet and on the dark canvas alike.
  */
-export function missingInlineImageSource(label = 'Image unavailable'): string {
-  const text = label.replace(/[<>&"']/g, '');
-  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="80" viewBox="0 0 240 80">'
-    + '<rect x="1" y="1" width="238" height="78" rx="8" fill="none" stroke="#7c828c" stroke-dasharray="4 4"/>'
-    + `<text x="120" y="44" font-family="Arial, sans-serif" font-size="13" fill="#7c828c" text-anchor="middle">${text}</text></svg>`;
+function inlineImageTile(size: { width: number; height: number }, content: string): string {
+  const { width, height } = size;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`
+    + `${content}<rect width="${width}" height="${height}" rx="${Math.min(6, width / 4, height / 4)}" fill="#7c828c" fill-opacity=".12"/></svg>`;
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
+/** Holds the place of an image whose bytes are still on their way. */
+export function loadingInlineImageSource(size = DEFAULT_TILE): string {
+  return inlineImageTile(size, '');
+}
+
+/**
+ * Shown where an inline image was referenced but not delivered: a sender who
+ * forgot the attachment, or a download that failed. The label is the SVG's
+ * title; a tile too small for the glyph stays plain.
+ */
+export function missingInlineImageSource(label = 'Image unavailable', size = DEFAULT_TILE): string {
+  const text = label.replace(/[<>&"']/g, '');
+  const glyph = Math.min(MAX_GLYPH_SIZE, size.width / 2, size.height / 2);
+  const mark = glyph < 8 ? '' : `<g transform="translate(${(size.width - glyph) / 2} ${(size.height - glyph) / 2}) scale(${glyph / 24})"`
+    + ` fill="none" stroke="#7c828c" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${IMAGE_OFF_GLYPH}</g>`;
+  return inlineImageTile(size, `<title>${text}</title>${mark}`);
+}
+
+/** A length the sender gave in pixels, as an attribute or inline style. */
+function declaredPixels(image: HTMLImageElement, side: 'width' | 'height'): number | null {
+  for (const value of [image.getAttribute(side), image.style[side]]) {
+    const pixels = /^\s*(\d+(?:\.\d+)?)(?:px)?\s*$/.exec(value ?? '')?.[1];
+    if (pixels && Number(pixels) > 0) return Number(pixels);
+  }
+  return null;
+}
+
+/**
+ * Put the tile for an unresolved image into the mail, at the size the sender
+ * declared, so nothing moves when the image arrives.
+ */
+export function showInlineImageTile(
+  image: HTMLImageElement,
+  state: 'loading' | 'missing',
+  label: string,
+): void {
+  const width = declaredPixels(image, 'width');
+  const height = declaredPixels(image, 'height');
+  const ratio = DEFAULT_TILE.width / DEFAULT_TILE.height;
+  const size = {
+    width: width ?? (height ? Math.round(height * ratio) : DEFAULT_TILE.width),
+    height: height ?? (width ? Math.max(1, Math.round(width / ratio)) : DEFAULT_TILE.height),
+  };
+  // A percentage would blow the tile up to the width of the mail.
+  if (!width) image.style.setProperty('width', 'auto', 'important');
+  image.setAttribute('data-satchel-image', state);
+  if (state === 'missing') {
+    image.setAttribute('src', missingInlineImageSource(label, size));
+    // Senders put file names and generator ids in here.
+    image.setAttribute('alt', label);
+    image.setAttribute('title', label);
+  } else {
+    image.setAttribute('src', loadingInlineImageSource(size));
+  }
 }
 
 export function cleanCid(value: string): string {
@@ -75,6 +136,8 @@ export interface InlineRewriteOptions {
   attachmentsResolved: boolean;
   missingSource: string;
   keepPendingAttachments?: boolean;
+  /** Draws an image that has no source, in place of `missingSource` and the kept reference. */
+  showUnresolved?: (image: HTMLImageElement, state: 'loading' | 'missing') => void;
   /** Where an attachment's image loads from; its validated data URL by default. */
   sourceFor?: (attachment: Attachment) => string | null;
 }
@@ -109,9 +172,15 @@ export function resolveInlineImageReferences(
       if (!/^cid:/i.test(reference)) continue;
       const attachment = known.get(cleanCid(reference).toLowerCase());
       const source = attachment ? sourceFor(attachment) : null;
-      if (source) image.setAttribute('src', source);
-      else if (!options.attachmentsResolved || (attachment && options.keepPendingAttachments !== false)) pending += 1;
-      else image.setAttribute('src', options.missingSource);
+      if (source) {
+        image.setAttribute('src', source);
+        continue;
+      }
+      const waiting = !options.attachmentsResolved
+        || Boolean(attachment && options.keepPendingAttachments !== false);
+      if (waiting) pending += 1;
+      if (options.showUnresolved) options.showUnresolved(image, waiting ? 'loading' : 'missing');
+      else if (!waiting) image.setAttribute('src', options.missingSource);
     }
   }
 

@@ -569,6 +569,39 @@ test('loads inline images from object URLs inside the sandboxed frame', async ({
   await expect.poll(() => image.evaluate((element) => (element as HTMLImageElement).naturalWidth)).toBe(1);
 });
 
+/*
+ * WebKit drops the last of three `srcdoc` navigations when they follow the
+ * insertion of the frame within a few frames, as they do while a mail opens.
+ * Without the check in IsolatedEmailDocument most rounds here stay on the
+ * second document.
+ */
+test('shows the last document after rapid updates of a new frame', async ({ page }) => {
+  await page.goto('/render-fidelity.html');
+  await page.waitForFunction(() => typeof window.__setSatchelRenderFidelityPayload === 'function');
+  const stale = await page.evaluate(async (payload: MailPayload) => {
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const frame = () => document.querySelector<HTMLIFrameElement>('iframe.satchel-email-document');
+    const marker = () => frame()?.contentDocument?.getElementById('marker')?.textContent;
+    const filler = '<p>Text</p>'.repeat(4000);
+    const missed: string[] = [];
+    for (let round = 0; round < 20; round += 1) {
+      // A body without HTML takes the frame away, so every round starts on a new one.
+      void window.__setSatchelRenderFidelityPayload!({ ...payload, bodyHtml: '' });
+      while (frame()) await wait(5);
+      for (const step of [1, 2, 3]) {
+        void window.__setSatchelRenderFidelityPayload!({
+          ...payload, bodyHtml: `<p id="marker" style="color: red">${round}.${step}</p>${filler}`,
+        });
+        if (step < 3) await wait(round % 5);
+      }
+      for (let tries = 0; tries < 60 && marker() !== `${round}.3`; tries += 1) await wait(25);
+      if (marker() !== `${round}.3`) missed.push(`${round}: ${marker()}`);
+    }
+    return missed;
+  }, mailPayload(''));
+  expect(stale).toEqual([]);
+});
+
 test('an allow-listed sender domain needs a trusted DMARC pass before fetching pixels', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('satchel:images-allowed-domains', '["example.test"]'));
   const requests: string[] = [];

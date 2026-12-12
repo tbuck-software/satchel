@@ -6,6 +6,7 @@ import {
   cidCandidates,
   cleanCid,
   missingInlineImageSource,
+  showInlineImageTile,
   pendingInlineImageCount,
 } from './emailInlineImages';
 
@@ -159,7 +160,7 @@ describe('applyInlineAttachmentSources', () => {
       [],
       missingInlineImageSource('Bild <b>nicht</b> verfügbar'),
     );
-    expect(decodeURIComponent(output)).toContain('>Bild bnicht/b verfügbar</text>');
+    expect(decodeURIComponent(output)).toContain('<title>Bild bnicht/b verfügbar</title>');
   });
 
   /** The whole point is that nothing is fetched from the network. */
@@ -172,6 +173,34 @@ describe('applyInlineAttachmentSources', () => {
   it('is case-insensitive about the scheme', () => {
     const output = applyInlineAttachmentSources('<img src="CID:abc123@satchel">', [attachment()]);
     expect(output).toContain('data:image/png;base64,AAAA');
+  });
+});
+
+describe('showInlineImageTile', () => {
+  function tile(markup: string) {
+    document.body.innerHTML = markup;
+    const image = document.querySelector('img')!;
+    showInlineImageTile(image, 'missing', 'Image unavailable');
+    const svg = new DOMParser()
+      .parseFromString(decodeURIComponent(image.src.split(',')[1]!), 'image/svg+xml').documentElement;
+    return { image, size: `${svg.getAttribute('width')}x${svg.getAttribute('height')}`, glyph: svg.querySelector('g') !== null };
+  }
+
+  it('takes the size the sender declared', () => {
+    expect(tile('<img width="187" height="65">').size).toBe('187x65');
+    expect(tile('<img style="width: 120px; height: 40px">').size).toBe('120x40');
+    expect(tile('<img width="100">').size).toBe('100x40');
+  });
+
+  it('does not stretch an image without a pixel width across the mail', () => {
+    const { image, size } = tile('<img width="100%" style="width: 100%">');
+    expect(size).toBe('160x64');
+    expect(image.style.width).toBe('auto');
+  });
+
+  it('keeps icon-sized tiles plain', () => {
+    expect(tile('<img width="187" height="65">').glyph).toBe(true);
+    expect(tile('<img width="12" height="12">').glyph).toBe(false);
   });
 });
 

@@ -18,7 +18,6 @@ import {
 } from '@/utils/externalLinks';
 import { countRemoteMarkdownImages, hasMeaningfulMarkdown } from '@/utils/safeMarkdown';
 import type { QuotePart } from '@/utils/emailQuotes';
-import { missingInlineImageSource } from '@/utils/emailInlineImages';
 import { prepareEmailBody } from '@/utils/preparedEmailBody';
 import { isPersonalMailboxDomain, senderDomain } from '@/utils/senderDomains';
 import { matchingBodyProvenance, splitRenderSegments, type RenderSegment } from '@/utils/emailSegments';
@@ -57,6 +56,8 @@ const props = withDefaults(defineProps<{
   senderEmail?: string | null;
   trustedDmarcPass?: boolean;
   attachments?: Attachment[];
+  /** The host is still fetching inline images; one without bytes is not missing yet. */
+  inlineImagesLoading?: boolean;
   normalizeQuotes?: boolean;
   showViewModeToggle?: boolean;
   /** Shares the parsed body across remounts; the message id where there is one. */
@@ -203,8 +204,6 @@ function onQuotesToggle(event: Event) {
   );
 }
 
-const missingImageSource = computed(() => missingInlineImageSource(t('errors.inlineImageUnavailable')));
-
 const trustedSegments = computed(() => matchingBodyProvenance(
   props.text ?? '', props.html, props.bodySegments, props.bodyProvenance, props.attachments,
 ));
@@ -222,7 +221,8 @@ const prepared = computed(() => prepareEmailBody(props.cacheKey, {
   text: props.text,
   attachments: props.attachments,
   normalizeQuotes: trustedSegments.value ? false : props.normalizeQuotes,
-  missingImageSource: missingImageSource.value,
+  missingImageLabel: t('errors.inlineImageUnavailable'),
+  inlineImagesLoading: props.inlineImagesLoading,
 }));
 // Keeps the body's inline image URLs valid while this renderer shows it.
 watch(prepared, (body, _previous, onCleanup) => onCleanup(body.retain()), { immediate: true });

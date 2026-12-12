@@ -126,6 +126,8 @@ const inviteBodySuppressed = computed(
     matchingInvite.value !== null && isKnownInviteBoilerplate(props.message.bodyText ?? ''),
 );
 
+// The store sets the count once the images were asked for and answered.
+const inlineImagesLoading = computed(() => props.message.inlineImagesPending === undefined);
 const inlineImagesBusy = ref(false);
 /**
  * Inline images that stayed unresolved. Almost always transient — a provider
@@ -831,6 +833,7 @@ function openSenderDetails() {
           :sender-email="props.message.from?.email"
           :trusted-dmarc-pass="props.message.authDmarc === 'pass'"
           :attachments="props.message.attachments"
+          :inline-images-loading="inlineImagesLoading"
           :normalize-quotes="settings.collapseQuotedHistory"
           :cache-key="bodyCacheKey"
         />
@@ -848,6 +851,7 @@ function openSenderDetails() {
         :sender-email="props.message.from?.email"
         :trusted-dmarc-pass="props.message.authDmarc === 'pass'"
         :attachments="props.message.attachments"
+        :inline-images-loading="inlineImagesLoading"
         :normalize-quotes="settings.collapseQuotedHistory"
         :cache-key="bodyCacheKey"
         @request-unlock="handleUnlock"
