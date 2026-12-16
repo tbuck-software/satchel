@@ -36,6 +36,7 @@ const harness = vi.hoisted(() => ({
     togglePinned: vi.fn(),
   },
   composer: { isOpen: false, openNew: vi.fn(), openReply: vi.fn(), openForward: vi.fn() },
+  reply: vi.fn(),
 }));
 
 vi.mock('vue-router', () => ({
@@ -51,7 +52,11 @@ vi.mock('@/stores/settings', () => ({ useSettingsStore: () => harness.settings }
 vi.mock('@/stores/threads', () => ({ useThreadsStore: () => harness.threads }));
 vi.mock('@/stores/topics', () => ({ useTopicsStore: () => ({ openPicker: vi.fn() }) }));
 vi.mock('@/stores/composer', () => ({ useComposerStore: () => harness.composer }));
+vi.mock('@/stores/shellSignals', () => ({
+  useShellSignalsStore: () => ({ get composerOpen() { return harness.composer.isOpen; } }),
+}));
 vi.mock('./useThreadActions', () => ({ useThreadActions: () => harness.actions }));
+vi.mock('./useThreadReply', () => ({ useThreadReply: () => ({ reply: harness.reply }) }));
 vi.mock('./useListKeyboardNavigation', () => ({
   moveListKeyboardFocus: () => false,
   openListKeyboardFocus: () => false,
@@ -253,6 +258,36 @@ describe('shortcuts while the composer is open', () => {
     press('Backspace');
 
     expect(harness.actions.trash).toHaveBeenCalledWith(['thread-1']);
+  });
+
+  it('blocks destructive keys immediately after pressing compose before the composer chunk resolves', () => {
+    mountKeyboard();
+
+    press('n');
+    press('Backspace');
+
+    expect(harness.actions.trash).not.toHaveBeenCalled();
+  });
+
+  it('keeps blocking destructive keys while reply() awaits a deferred draft lookup', async () => {
+    let finishReply!: () => void;
+    harness.reply.mockImplementationOnce(() => new Promise<void>((resolve) => {
+      finishReply = resolve;
+    }));
+    mountKeyboard();
+
+    press('r');
+    // Wait until the dynamic import resolves and reply() is actively awaiting.
+    await vi.waitFor(() => expect(harness.reply).toHaveBeenCalledWith('thread-1'));
+    press('Backspace');
+
+    expect(harness.actions.trash).not.toHaveBeenCalled();
+
+    finishReply();
+    await vi.waitFor(() => {
+      press('Backspace');
+      expect(harness.actions.trash).toHaveBeenCalledWith(['thread-1']);
+    });
   });
 
   it('leaves focus inside the composer after a toolbar click', () => {

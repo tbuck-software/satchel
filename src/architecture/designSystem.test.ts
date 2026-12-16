@@ -222,7 +222,7 @@ const KNOWN_SCALE_LITERAL_GROUPS: KnownGroup[] = [
   {
     reason: 'View-level layout sizing its own chrome; UI-11 puts it on the scale.',
     files: {
-      'src/views/InboxView.vue': 1,
+      'src/components/topics/TopicsListPane.vue': 1,
     },
   },
 ];
@@ -1132,7 +1132,7 @@ const ERROR_TEXT_ROOTS = [
   join(SOURCE_ROOT, 'stores'),
   join(SOURCE_ROOT, 'composables'),
   join(SOURCE_ROOT, 'utils'),
-  join(SOURCE_ROOT, 'bootstrap.ts'),
+  join(SOURCE_ROOT, 'bootstrap'),
 ];
 
 function sourcesUnder(roots: string[]): string[] {

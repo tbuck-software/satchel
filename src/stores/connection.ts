@@ -7,7 +7,7 @@ import {
   type BackendConnectionState,
 } from '@/services/backend';
 import { t } from '@/i18n/runtime';
-import { backendErrorKey, backendErrorStringParam } from '@/utils/backendErrors';
+import { backendErrorKey, backendErrorStringParam, ensureBackendErrorMessages } from '@/utils/backendErrors';
 
 /** Offline is a state, not a failure — only `error` belongs to the banner. */
 export type SyncStatus = 'error' | 'offline' | 'syncing' | 'idle';
@@ -79,6 +79,7 @@ export const useConnectionStore = defineStore('connection', () => {
 
   function reportBackendError(source: string, error: unknown) {
     if (!backendCommandsAvailable()) return;
+    if (backendErrorKey(error)) void ensureBackendErrorMessages();
     if (source === 'sync') syncFailures.value = [];
     const detail = error instanceof Error ? error.message : String(error);
     backendErrors.value = {
@@ -96,6 +97,7 @@ export const useConnectionStore = defineStore('connection', () => {
       clearBackendError('sync');
       return;
     }
+    void ensureBackendErrorMessages();
     reportBackendError('sync', failures.join('\n'));
     syncFailures.value = [...failures];
   }

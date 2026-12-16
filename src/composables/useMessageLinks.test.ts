@@ -56,4 +56,14 @@ describe('useMessageLinks', () => {
     ]);
     expect(toast.success).toHaveBeenCalledTimes(2);
   });
+
+  it('navigates using an explicit router override outside component setup', async () => {
+    const explicitPush = vi.fn();
+    backend.backendResolveMessageLink.mockResolvedValue('thr-native');
+
+    await useMessageLinks({ push: explicitPush } as never).open({ kind: 'message', messageId: 'native@host' });
+
+    expect(explicitPush).toHaveBeenCalledWith({ name: 'thread', params: { id: 'thr-native' } });
+    expect(push).not.toHaveBeenCalled();
+  });
 });

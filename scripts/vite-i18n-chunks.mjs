@@ -8,11 +8,11 @@
  *   neither the module's top level nor its first render can meet a key it
  *   cannot resolve.
  * - The chunks are not files. `src/i18n/chunks/<id>.<locale>.json` is
- *   answered from the full catalogue on request, so they cannot go stale; the
- *   build precompiles them like any catalogue (`@intlify/unplugin-vue-i18n`
- *   includes that path). `chunks/table.js` maps each id to its two loaders and
- *   loads on first use; `chunks/with-messages.js` binds `withMessages` from
- *   `src/i18n/messageChunks.ts` to it. A call site in the entry names only the id.
+ *   answered from the full catalogue on request, so they cannot go stale, and
+ *   imported directly as JSON by `src/i18n/engine.ts` (ADR 0034). `chunks/table.js`
+ *   maps each id to its two loaders and loads on first use; `chunks/with-messages.js`
+ *   binds `withMessages` from `src/i18n/messageChunks.ts` to it. A call site in the
+ *   entry names only the id.
  * - The build fails when the committed startup catalogue is stale, and when a
  *   module Rollup put into the startup graph is one the split thought lazy.
  */

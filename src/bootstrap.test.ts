@@ -26,6 +26,7 @@ import {
   backendListSmartFolders,
   backendListThreads,
   backendListTopics,
+  backendListOutbox,
   backendRunImapSync,
   backendSetUiStrings,
   backendUndoOutboxSend,
@@ -47,6 +48,7 @@ import * as threadActionModule from '@/composables/useThreadActions';
 import { useComposerStore, type ComposerReplaceOutcome } from '@/stores/composer';
 import { nativeReceipts } from '@/mobile/nativeReceipts';
 import { useConnectionStore } from '@/stores/connection';
+import { useOutboxStore } from '@/stores/outbox';
 import { useConfirm } from '@/composables/useConfirm';
 import { answerConfirms } from '@/test/dialogs';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
@@ -1932,5 +1934,38 @@ describe('bootstrap entries', () => {
     const popout = boot(useComposeWindowBootstrap);
     await vi.waitFor(() => expect(backendSetUiStrings).toHaveBeenCalled());
     popout.unmount();
+  });
+
+  it('toasts a mobile outbox failure that clears and later fails again with the same id', async () => {
+    const failedItem = {
+      id: 'ob-repeat',
+      account_id: 'acc-1',
+      action_type: 'send_message',
+      status: 'failed',
+      subject: 'Quarter review',
+      to: ['alice@example.com'],
+      last_error: 'smtp refused',
+      updated_at: '2026-12-16T09:00:00Z',
+    };
+    vi.mocked(backendListOutbox).mockResolvedValueOnce([failedItem as never]);
+    const pinia = createPinia();
+    const ui = useUiStore(pinia);
+    ui.isMobile = true;
+    const wrapper = boot(useAppBootstrap, pinia);
+    const outbox = useOutboxStore(pinia);
+
+    // 1. Standing failure at cold start is suppressed on mobile.
+    await vi.waitFor(() => expect(outbox.loadedOnce).toBe(true));
+    await flushPromises();
+    expect(useToast().state.toasts).toHaveLength(0);
+
+    // 2. Item clears (retried/healthy), pruning it from the standing seed.
+    outbox.items = [];
+    await flushPromises();
+
+    // 3. The same item fails again: must surface a toast now.
+    outbox.items = [failedItem as never];
+    await vi.waitFor(() => expect(useToast().state.toasts.length).toBeGreaterThan(0));
+    wrapper.unmount();
   });
 });

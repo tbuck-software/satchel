@@ -16,7 +16,7 @@ import {
   type LocalePreference,
 } from './locale';
 
-type AnyComposer = Composer<Record<string, unknown>, Record<string, unknown>, Record<string, unknown>, string, string, string>;
+type AnyComposer = Composer;
 
 let active: AnyComposer | null = null;
 let loadActiveCatalogue: ((locale: AppLocale) => Promise<void>) | undefined;

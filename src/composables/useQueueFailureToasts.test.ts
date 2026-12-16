@@ -88,3 +88,20 @@ it('leaves failures that stood before the first load to the phone banner', async
   expect(toast.state.toasts).toHaveLength(1);
   wrapper.unmount();
 });
+
+it('toasts the very first mobile failure when mounted lazily after a healthy initial load', async () => {
+  useUiStore().isMobile = true;
+  const outbox = useOutboxStore();
+  outbox.items = [failed('first-after-healthy', 'send_message')];
+  outbox.loadedOnce = true;
+  const LazyHost = defineComponent({
+    setup: () => {
+      useQueueFailureToasts(undefined, { standingSeeded: true, initialSeenIds: new Set() });
+      return () => null;
+    },
+  });
+  const wrapper = mount(LazyHost);
+  await nextTick();
+  expect(toast.state.toasts).toHaveLength(1);
+  wrapper.unmount();
+});

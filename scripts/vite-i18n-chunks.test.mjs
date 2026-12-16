@@ -60,15 +60,16 @@ describe('i18n chunk plugin', () => {
     expect(JSON.stringify(messages)).not.toContain('"backend"');
   });
 
-  it('loads the requeue error with the Outbox route', () => {
-    const source = readFileSync(router, 'utf8');
-    const result = hook(wrap, 'transform').call(context, source, router);
-    expect(result.code).toContain('__satchelWithMessages("views.OutboxView"');
+  it('loads backend errors on demand via utils.backendErrorMessages instead of startup', () => {
+    const backendErrors = path.join(repoRoot, 'src', 'utils', 'backendErrors.ts');
+    const source = readFileSync(backendErrors, 'utf8');
+    const result = hook(wrap, 'transform').call(context, source, backendErrors);
+    expect(result.code).toContain('__satchelWithMessages("utils.backendErrorMessages"');
 
     for (const locale of ['en', 'de']) {
       const startup = JSON.parse(readFileSync(path.join(repoRoot, `src/i18n/startup.${locale}.json`), 'utf8'));
       const full = JSON.parse(readFileSync(path.join(repoRoot, `src/i18n/${locale}.json`), 'utf8'));
-      const id = hook(serve, 'resolveId').call(context, `/src/i18n/chunks/views.OutboxView.${locale}.json`);
+      const id = hook(serve, 'resolveId').call(context, `/src/i18n/chunks/utils.backendErrorMessages.${locale}.json`);
       const messages = JSON.parse(hook(serve, 'load').call(context, id));
       expect(startup.backend.errors.outboxMailCannotBeRequeued).toBeUndefined();
       expect(messages.backend.errors.outboxMailCannotBeRequeued)

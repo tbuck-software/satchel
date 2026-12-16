@@ -1,15 +1,15 @@
 import { defineConfig, loadEnv } from 'vite';
 import tailwindcss from '@tailwindcss/vite';
 import vue from '@vitejs/plugin-vue';
-import VueI18nPlugin from '@intlify/unplugin-vue-i18n/vite';
 import { fileURLToPath, URL } from 'node:url';
 import { i18nChunks } from './scripts/vite-i18n-chunks.mjs';
+import { splitBackendBarrel } from './scripts/vite-backend-barrel.mjs';
 import { lucideInline } from './scripts/vite-lucide-inline.mjs';
 import { storeModules } from './scripts/vite-store-modules.mjs';
 
 const tauriDevHost = process.env.TAURI_DEV_HOST;
 
-export default defineConfig(({ mode, command }) => {
+export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   /*
    * `dev:mock` swaps the command transport, not the stores. Everything above
@@ -20,17 +20,20 @@ export default defineConfig(({ mode, command }) => {
   const mockBackend = env.VITE_SATCHEL_MOCK === '1' || env.VITE_SATCHEL_MOCK === 'true';
 
   return {
-    plugins: [tailwindcss(), vue(), lucideInline(), storeModules(), ...(process.env.VITEST ? [] : i18nChunks({ mock: mockBackend })), ...(command === 'build' ? [VueI18nPlugin({
-      // `chunks/` is not on disk: `i18nChunks` answers those paths with the
-      // keys lazy code needs (ADR 0017).
-      include: [
-        fileURLToPath(new URL('./src/i18n/*.json', import.meta.url)),
-        fileURLToPath(new URL('./src/i18n/chunks/*.json', import.meta.url)),
-      ],
-      runtimeOnly: true,
-      strictMessage: false,
-      dropMessageCompiler: true,
-    })] : [])],
+    define: process.env.VITEST
+      ? {}
+      : {
+          __VUE_OPTIONS_API__: false,
+          __VUE_PROD_DEVTOOLS__: false,
+        },
+    plugins: [
+      tailwindcss(),
+      vue(),
+      ...(process.env.VITEST ? [] : [splitBackendBarrel()]),
+      lucideInline(),
+      storeModules(),
+      ...(process.env.VITEST ? [] : i18nChunks({ mock: mockBackend })),
+    ],
     build: {
       // Preserve Vite 6's targets: Satchel still supports iOS 15 WKWebView.
       target: ['es2020', 'edge88', 'firefox78', 'chrome87', 'safari14'],
@@ -93,6 +96,7 @@ export default defineConfig(({ mode, command }) => {
             replacement: fileURLToPath(new URL('./src/services/backend/mock.ts', import.meta.url)),
           }]
           : []),
+        { find: /^vue-i18n$/, replacement: fileURLToPath(new URL('./src/i18n/engine.ts', import.meta.url)) },
         { find: '@', replacement: fileURLToPath(new URL('./src', import.meta.url)) },
       ],
     },

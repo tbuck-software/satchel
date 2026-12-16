@@ -1,14 +1,14 @@
 import { ref, watch } from 'vue';
 import { defineStore } from 'pinia';
 import { normalizeDomain } from '@/utils/senderDomains';
-import { linkRegistrableDomain } from '@/utils/externalLinks';
+import { linkRegistrableDomain } from '@/utils/linkDomain';
 import {
   DEFAULT_SWIPE_PREFERENCES,
   type SwipeActionId,
   type SwipePreferences,
   type SwipeSlot,
 } from '@/utils/swipeActions';
-import { DEFAULT_KEYBINDINGS } from '@/config/keybindings';
+import { DEFAULT_KEYBINDINGS } from '@/config/keybindingMap';
 import {
   isLocalePreference,
   readStoredLocalePreference,

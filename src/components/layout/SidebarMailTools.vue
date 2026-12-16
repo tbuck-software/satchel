@@ -6,7 +6,6 @@
  */
 import { computed } from 'vue';
 import { useUiStore } from '@/stores/ui';
-import { ariaKeyshortcuts, bindingKeycaps } from '@/config/keybindings';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import { Command, SquarePen } from 'lucide';
@@ -19,8 +18,9 @@ const ui = useUiStore();
 // The chord, not the rebindable `:` — the palette's own key is the one
 // people know from other apps.
 const paletteHint = computed(() => {
-  const keys = bindingKeycaps('mod+k');
-  return { label: keys.join(' '), keys, aria: ariaKeyshortcuts('mod+k') };
+  const apple = typeof navigator !== 'undefined' && /mac|iphone|ipad|ipod/i.test(navigator.platform ?? '');
+  const key = apple ? '⌘K' : 'Ctrl+K';
+  return { label: key, keys: [key], aria: apple ? 'Meta+K' : 'Control+K' };
 });
 </script>
 

@@ -1,7 +1,7 @@
 import { useSettingsStore } from '@/stores/settings';
-import { shortcutHint, type ShortcutHint } from '@/config/keybindings';
+import { shortcutHint, type ShortcutHint } from '@/config/keybindingRuntime';
 
-export type { ShortcutHint } from '@/config/keybindings';
+export type { ShortcutHint } from '@/config/keybindingRuntime';
 
 /** Shortcut hints for the current bindings and single-key switch. */
 export function useShortcutHints() {

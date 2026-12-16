@@ -1,6 +1,6 @@
-import { DEFAULT_KEYBINDINGS } from '@/config/keybindingDefaults';
+import { DEFAULT_KEYBINDINGS } from '@/config/keybindingMap';
 import type { AttachmentOpenBehavior, InboxGroupingMode, InboxSenderBucket } from '@/types/settings';
-import { linkRegistrableDomain } from '@/utils/externalLinks';
+import { linkRegistrableDomain } from '@/utils/linkDomain';
 import { normalizeDomain } from '@/utils/senderDomains';
 import {
   DEFAULT_SWIPE_PREFERENCES,

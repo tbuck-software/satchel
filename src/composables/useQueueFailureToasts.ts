@@ -1,23 +1,29 @@
 import { watch } from 'vue';
-import { useRouter } from 'vue-router';
-import { useI18n } from 'vue-i18n';
+import { useRouter, type Router } from 'vue-router';
+import { t, tc } from '@/i18n/runtime';
 import { useOutboxStore } from '@/stores/outbox';
 import { useUiStore } from '@/stores/ui';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { useToast } from '@/composables/useToast';
 
+export interface QueueFailureToastSeed {
+  /** Failure keys already standing on mobile before this watcher mounted. */
+  initialSeenIds?: ReadonlySet<string>;
+  /** True when the initial mobile standing snapshot has already been observed. */
+  standingSeeded?: boolean;
+}
+
 /** Announce each failure transition once. The queue remains its durable home. */
-export function useQueueFailureToasts() {
+export function useQueueFailureToasts(routerOverride?: Router, seed?: QueueFailureToastSeed) {
   const outbox = useOutboxStore();
   const toast = useToast();
-  const router = useRouter();
-  const { t } = useI18n();
+  const router = routerOverride ?? useRouter();
   const ui = useUiStore();
-  let previous = new Set<string>();
+  let previous = new Set<string>(seed?.initialSeenIds ?? []);
   // The phone keeps standing failures in a banner above the list. What was
   // already failed when the queue first came back is that banner's to show; a
   // toast on top only repeated it and covered the list.
-  let standingSeeded = false;
+  let standingSeeded = Boolean(seed?.standingSeeded);
   watch(
     () => [
       outbox.loadedOnce,
@@ -38,7 +44,7 @@ export function useQueueFailureToasts() {
       for (const send of [true, false]) {
         const count = fresh.filter((item) => item.send === send).length;
         if (count === 0) continue;
-        toast.error(t(send ? 'app.outbox.needsAttention' : 'app.sync.mutationsFailed', { count }, count), {
+        toast.error(tc(send ? 'app.outbox.needsAttention' : 'app.sync.mutationsFailed', count), {
           timeout: 7000,
           groupKey: send ? 'outbox-failures' : 'sync-action-failures',
           action: send ? {
@@ -49,7 +55,7 @@ export function useQueueFailureToasts() {
             handler: async () => {
               try {
                 const retried = await outbox.retryFailedSyncActions();
-                toast.info(t('app.sync.retryQueued', { count: retried }, retried));
+                toast.info(tc('app.sync.retryQueued', retried));
               } catch (error) {
                 toast.error(t('app.sync.retryFailed', { error: backendErrorLabel(error) }));
               }

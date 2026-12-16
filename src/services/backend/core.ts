@@ -1,7 +1,7 @@
 import type { RuntimeCapabilitiesDto as WireRuntimeCapabilitiesDto } from './generated/app/commands/runtime/RuntimeCapabilitiesDto';
 // Auto-split from services/backend.ts — IPC plumbing.
 import { perfEnabled } from '@/utils/perf';
-import { BackendError, translateBackendError } from '@/utils/backendErrors';
+import { BackendError, backendErrorKey, ensureBackendErrorMessages, translateBackendError } from '@/utils/backendErrors';
 import { backendCommandsAvailable, sendCommand } from '@/services/backend/transport';
 
 export { backendSupportsNativeCommands } from './native';
@@ -77,6 +77,9 @@ export async function invoke<T>(command: string, payload?: Record<string, unknow
   } catch (error) {
     if (startedAt > 0) {
       console.info(`[perf] invoke:${command}:error ${(performance.now() - startedAt).toFixed(1)}ms`);
+    }
+    if (backendErrorKey(error)) {
+      await ensureBackendErrorMessages();
     }
     const normalized = normalizeInvokeError(error);
     commandFailureListener?.(command, normalized);

@@ -23,9 +23,7 @@ export type {
 } from '@/types/topics';
 
 
-export async function backendListTopics(): Promise<BackendTopic[]> {
-  return invoke<BackendTopic[]>('list_topics');
-}
+export { backendListTopics } from './startupReads';
 
 
 export async function backendUpsertTopic(input: {

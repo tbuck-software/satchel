@@ -1,39 +1,12 @@
 import { computed, ref } from 'vue';
-import { defineStore } from 'pinia';
+import { defineStore, storeToRefs } from 'pinia';
 import { t } from '@/i18n/runtime';
 import { backendCommandsAvailable, backendFocusDraftEditor } from '@/services/backend';
 import { setMailtoOpener } from '@/utils/mailtoOpener';
-import type { BackendOutgoingAttachment } from '@/types/composer';
+import type { ComposerMode, ComposerRequest } from '@/types/composer';
+import { useShellSignalsStore } from './shellSignals';
 
-export type ComposerMode = 'new' | 'reply' | 'reply-all' | 'forward' | 'resend';
-
-export interface ComposerRequest {
-  mode: ComposerMode;
-  threadId?: string | null;
-  draftId?: string | null;
-  to?: string[];
-  cc?: string[];
-  bcc?: string[];
-  subject?: string;
-  body?: string;
-  bodyHtml?: string | null;
-  /** Files that arrive with the request, such as a share from another app. */
-  attachments?: BackendOutgoingAttachment[];
-  /**
-   * Content from the platform (native share, notification reply) that may exist
-   * nowhere else until a draft is saved.
-   * Every close path asks `holdsOnlyCopy`, even while the form reports it untouched.
-   */
-  unsavedContent?: boolean;
-  /**
-   * The native item behind the request (share token, notification response id).
-   * It is acknowledged only once stored (`@/mobile/nativeReceipts`); delivered
-   * again, it changes nothing.
-   */
-  sourceId?: string;
-  /** Reply to this message of the thread, not to the latest external sender. */
-  replyToMessageId?: string | null;
-}
+export type { ComposerMode, ComposerRequest };
 
 /** Whether dropping `request` would lose content that nothing else holds. */
 export function holdsOnlyCopy(request: ComposerRequest | null): boolean {
@@ -83,8 +56,11 @@ export interface SourceReceipts {
 export const REPLACE_GUARD_WAIT_MS = 10_000;
 
 export const useComposerStore = defineStore('composer', () => {
-  const request = ref<ComposerRequest | null>(null);
-  const instance = ref(0);
+  const {
+    composerRequest: request,
+    composerInstance: instance,
+    composerHostAsked: hostAsked,
+  } = storeToRefs(useShellSignalsStore());
   /**
    * Derived from the mode until the composer reports its subject. Translating
    * on read keeps the derived title following a language change instead of
@@ -96,8 +72,6 @@ export const useComposerStore = defineStore('composer', () => {
   const isOpen = computed(() => request.value !== null);
 
   let replaceGuard: ComposerReplaceGuard | null = null;
-  /** Counts requests that found no host; App.vue passes it on, so a failed load is tried again. */
-  const hostAsked = ref(0);
   /** Requests waiting for a host to register its guard, or for the composer to close. */
   const hostWaiters = new Set<() => void>();
   /** Settles once every request so far is decided; `null` while idle. */

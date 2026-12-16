@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import AppIcon from '@/components/ui/AppIcon.vue';
 import { Check, ChevronRight, Zap } from 'lucide';
-import EmptyState from '@/components/ui/EmptyState.vue';
 import CardButton from '@/components/ui/CardButton.vue';
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
@@ -18,8 +17,9 @@ import ThreadGroupCard from '@/components/mail/ThreadGroupCard.vue';
 import ThreadListBucketRow from '@/components/mail/ThreadListBucketRow.vue';
 import ThreadListFolderSection from '@/components/mail/ThreadListFolderSection.vue';
 import ThreadListItem from '@/components/mail/ThreadListItem.vue';
-import ErrorState from '@/components/ui/ErrorState.vue';
 import SkeletonRow from '@/components/ui/SkeletonRow.vue';
+import EmptyState from '@/components/ui/EmptyState.vue';
+import ErrorState from '@/components/ui/ErrorState.vue';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { newSenderFooter, visibleNewSenders } from '@/utils/newSenderStack';
 // Lazy with its spoofing check (confusables table); the wrapper below keeps the row height meanwhile.

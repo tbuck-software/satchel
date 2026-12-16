@@ -1,5 +1,6 @@
 import type { BackendFreeSlotsReport } from '@/services/backend/availability';
 import { datetimeFormats } from '@/i18n/formats';
+import { escapeHtml } from '@/utils/html';
 
 type Translate = (key: string, named?: Record<string, unknown>, plural?: number) => string;
 
@@ -88,14 +89,6 @@ export function availabilityLines(
 /** For a plain-text body: the intro, then one "- " line per day. */
 export function availabilityPlainText(lines: AvailabilityLines): string {
   return [lines.intro, ...lines.days.map((day) => `- ${day}`)].join('\n');
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
 }
 
 /** For the rich editor: a paragraph and a plain bullet list. */

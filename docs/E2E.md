@@ -46,7 +46,7 @@ Frontend-Mocks; ein optionaler Datenbank-Demo-Seed muss separat mit
 **Was die Browser-Suite nicht kann:** die IPC-Grenze überqueren. Im Browser gibt
 es kein Tauri, `backendSupportsNativeCommands()` ist dort immer `false`. Was
 Tauri-Events auslösen — der Undo-Fenster-Toast beim Senden (`outbox:undo-window`,
-`src/bootstrap.ts`), Tray, Fenster, Benachrichtigungen — ist deshalb nur in der
+`src/bootstrap/`), Tray, Fenster, Benachrichtigungen — ist deshalb nur in der
 gebauten App prüfbar. Die Suite deckt den Command ab, den das Undo aufruft
 (`cancel_outbox_action`), nicht das Event, das das Fenster öffnet.
 

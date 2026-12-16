@@ -94,6 +94,18 @@ vi.mock('@/stores/topics', () => ({
   useTopicsStore: () => harness.topics,
 }));
 
+vi.mock('@/stores/shellSignals', () => ({
+  useShellSignalsStore: () => ({
+    get composerOpen() { return false; },
+    get activeTopics() { return harness.topics?.activeTopics ?? []; },
+    get finishedTopics() { return harness.topics?.finishedTopics ?? []; },
+    get activeTopicId() { return harness.topics?.activeTopicId ?? null; },
+    get topicItems() { return harness.topics?.items ?? []; },
+    openTopicDetail: (id: string) => (harness.topics?.openTopicDetail as ((id: string) => void) | undefined)?.(id),
+    closeTopicDetail: () => harness.closeTopicDetail(),
+  }),
+}));
+
 vi.mock('@/stores/followUps', () => ({
   useFollowUpsStore: () => ({ load: harness.followUpsLoad }),
 }));
@@ -428,10 +440,11 @@ describe('InboxView', () => {
     expect(harness.push).toHaveBeenCalledWith({ name: 'thread', params: { id: 'thread-2' } });
   });
 
-  it('loads follow-ups immediately when Later is open', () => {
+  it('loads follow-ups immediately when Later is open', async () => {
     setup({ workflowFilter: 'later' });
 
     render();
+    await flushPromises();
 
     expect(harness.followUpsLoad).toHaveBeenCalledOnce();
   });

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { scrollBehavior } from '@/utils/scrollBehavior';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
+import { escapeHtmlAttr as escapeHtml } from '@/utils/html';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import CardButton from '@/components/ui/CardButton.vue';
@@ -321,14 +322,6 @@ function removeAsset(contentId: string) {
   shortEditorRef.value?.removeAttachmentImage(image);
 }
 
-function escapeHtml(value: string) {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
 </script>
 
 <template>

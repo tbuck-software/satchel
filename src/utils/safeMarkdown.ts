@@ -1,5 +1,6 @@
 import { marked, type Token, type Tokens } from 'marked';
 import { assessExternalLink, parseMailtoLink } from './externalLinks';
+import { escapeHtmlAttr as escapeHtml } from './html';
 
 export type SafeMarkdownInline =
   | { kind: 'text'; text: string }
@@ -341,15 +342,6 @@ function containsMarkdownToken(tokens: Token[]): boolean {
 export function hasMeaningfulMarkdown(input: string): boolean {
   if (input.length > MAX_MARKDOWN_INPUT_LENGTH) return false;
   return containsMarkdownToken(marked.lexer(input, MARKED_OPTIONS));
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
 }
 
 function inlineToHtml(nodes: SafeMarkdownInline[]): string {

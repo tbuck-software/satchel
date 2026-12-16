@@ -7,10 +7,9 @@ import { useI18n } from 'vue-i18n';
 import { useAccountsStore } from '@/stores/accounts';
 import { offersToHint } from '@/utils/permissionOffers';
 import { useSettingsStore } from '@/stores/settings';
-import { useAppUpdateStore } from '@/stores/appUpdate';
+import { useShellSignalsStore } from '@/stores/shellSignals';
 import { useListSearchStore } from '@/stores/listSearch';
 import { useThreadsStore, type ContactThreadSummary } from '@/stores/threads';
-import { useComposerStore } from '@/stores/composer';
 import { useComposeWindow } from '@/composables/useComposeWindow';
 import { startWindowDrag as dragWindow } from '@/services/appWindow';
 import Avatar from '@/components/common/Avatar.vue';
@@ -55,8 +54,7 @@ const reauthNeeded = computed(() =>
 const hasPermissionHint = computed(() => accounts.accounts.some((account) => offersToHint(account).length > 0));
 const threads = useThreadsStore();
 const settings = useSettingsStore();
-const composer = useComposerStore();
-const appUpdate = useAppUpdateStore();
+const signals = useShellSignalsStore();
 const listSearch = useListSearchStore();
 const composeWindow = useComposeWindow(router);
 const foldersPanelOpen = ref(false);
@@ -102,7 +100,8 @@ async function onComposeClick(event: MouseEvent) {
       // Fallback to in-window compose
     }
   }
-  composer.openNew();
+  const { useComposerStore } = await import('@/stores/composer');
+  void useComposerStore().openNew();
 }
 
 function goTo(name: string) {
@@ -122,13 +121,18 @@ function startWindowDrag(event: MouseEvent) {
 }
 
 const updateLabel = computed(() => {
-  switch (appUpdate.status) {
-    case 'downloading': return t('app.update.downloading', { progress: appUpdate.progress });
+  switch (signals.appUpdateStatus) {
+    case 'downloading': return t('app.update.downloading', { progress: signals.appUpdateProgress });
     case 'ready': return t('app.update.restart');
     case 'failed': return t('app.update.failedRetry');
     default: return t('app.update.available');
   }
 });
+
+async function activateUpdate() {
+  const { useAppUpdateStore } = await import('@/stores/appUpdate');
+  await useAppUpdateStore().activate();
+}
 
 const calendarModuleActive = computed(() => route.name === 'calendar');
 const contactsModuleActive = computed(() => route.name === 'contacts');
@@ -310,12 +314,12 @@ function isHighlightedContact(contact: ContactThreadSummary): boolean {
           </IconButton>
         </nav>
         <IconButton
-          v-if="appUpdate.visible"
+          v-if="signals.appUpdateVisible"
           class="sidebar-footer__update"
           tone="accent"
           :title="updateLabel"
-          :disabled="appUpdate.status === 'downloading'"
-          @click="void appUpdate.activate()"
+          :disabled="signals.appUpdateStatus === 'downloading'"
+          @click="void activateUpdate()"
         >
           <AppIcon :icon="Download" />
         </IconButton>

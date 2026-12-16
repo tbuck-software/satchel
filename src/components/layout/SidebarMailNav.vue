@@ -1,17 +1,17 @@
 <script setup lang="ts">
 import CollectionLoadState from '@/components/ui/CollectionLoadState.vue';
 import NavItem from '@/components/ui/NavItem.vue';
-import PluginSlotHost from '@/components/plugins/PluginSlotHost.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import { Rss } from 'lucide';
-import { computed, defineAsyncComponent, onBeforeUnmount, watch } from 'vue';
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { selectMailListView } from '@/router/mailViews';
 import { useAccountsStore } from '@/stores/accounts';
 import { useFeedsStore } from '@/stores/feeds';
-import { useSmartFoldersStore } from '@/stores/smartFolders';
+import { useShellSignalsStore } from '@/stores/shellSignals';
 import { useListSearchStore } from '@/stores/listSearch';
 import { useThreadsStore } from '@/stores/threads';
+import { pluginRuntimeAvailable } from '@/composables/pluginRuntime';
 import MailboxTree from './MailboxTree.vue';
 
 /**
@@ -29,12 +29,24 @@ const emit = defineEmits<{
 }>();
 
 const SidebarAccounts = defineAsyncComponent(() => import('./SidebarAccounts.vue'));
+const PluginSlotHost = defineAsyncComponent(() => import('@/components/plugins/PluginSlotHost.vue'));
 
 const router = useRouter();
 const accounts = useAccountsStore();
 const threads = useThreadsStore();
-const smartFolders = useSmartFoldersStore();
+const signals = useShellSignalsStore();
 const listSearch = useListSearchStore();
+const showPlugins = ref(false);
+onMounted(() => {
+  void pluginRuntimeAvailable().then((enabled) => {
+    showPlugins.value = enabled;
+  }).catch(() => {});
+});
+
+async function retrySmartFolders() {
+  const { useSmartFoldersStore } = await import('@/stores/smartFolders');
+  await useSmartFoldersStore().load();
+}
 
 const feeds = useFeedsStore();
 const hasFeeds = computed(() => accounts.accounts.some((account) => account.kind === 'rss'));
@@ -77,20 +89,20 @@ function openSmartFolder(query: string) {
   <SidebarAccounts />
   <nav class="px-3">
     <MailboxTree @open-folders-panel="emit('openFoldersPanel')" @navigate="emit('navigate')" />
-    <PluginSlotHost slot-name="sidebar_section" />
+    <PluginSlotHost v-if="showPlugins" slot-name="sidebar_section" />
   </nav>
   <!-- Smart folders (saved searches) -->
-  <nav v-if="smartFolders.items.length > 0 || smartFolders.loadFailed" class="grid gap-0.5 px-3 pb-2 pt-5" :aria-busy="smartFolders.loading">
+  <nav v-if="signals.smartFolderItems.length > 0 || signals.smartFoldersLoadFailed" class="grid gap-0.5 px-3 pb-2 pt-5" :aria-busy="signals.smartFoldersLoading">
     <span class="text-2xs font-semibold text-tertiary px-3 mb-1">{{ $t('nav.smartFolders') }}</span>
     <CollectionLoadState
-      :loading="smartFolders.loading"
-      :failed="smartFolders.loadFailed"
-      :has-content="smartFolders.items.length > 0"
+      :loading="signals.smartFoldersLoading"
+      :failed="signals.smartFoldersLoadFailed"
+      :has-content="signals.smartFolderItems.length > 0"
       :error-label="$t('settings.smartFolders.loadFailed')"
-      @retry="smartFolders.load()"
+      @retry="retrySmartFolders()"
     />
     <NavItem
-      v-for="folder in smartFolders.items"
+      v-for="folder in signals.smartFolderItems"
       :key="folder.id"
       :label="folder.name"
       @click="openSmartFolder(folder.query)"

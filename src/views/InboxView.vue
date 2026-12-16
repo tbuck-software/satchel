@@ -1,8 +1,6 @@
 <script setup lang="ts">
 import AppIcon from '@/components/ui/AppIcon.vue';
-import { Bookmark, Check, ChevronLeft, Clock, Inbox, Plus, Rss, Search } from 'lucide';
-import EmptyState from '@/components/ui/EmptyState.vue';
-import CardButton from '@/components/ui/CardButton.vue';
+import { Bookmark, Check, ChevronLeft, Clock, Inbox, Rss, Search } from 'lucide';
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useNewSenderActions } from '@/composables/useNewSenderActions';
@@ -10,16 +8,13 @@ import { useThreadActions } from '@/composables/useThreadActions';
 import { useToast } from '@/composables/useToast';
 import { useAccountsStore } from '@/stores/accounts';
 import { useMailboxesStore } from '@/stores/mailboxes';
-import { useComposerStore } from '@/stores/composer';
 import { useConnectionStore } from '@/stores/connection';
 import { useSettingsStore } from '@/stores/settings';
 import { useListSearchStore } from '@/stores/listSearch';
 import { focusListSearch } from '@/composables/listSearchFocus';
 import { useThreadsStore, type NewSenderDomainSuggestion, type NewSenderGroup } from '@/stores/threads';
-import { useTopicsStore } from '@/stores/topics';
+import { useShellSignalsStore } from '@/stores/shellSignals';
 import { THREAD_LIST_WIDTH_LIMITS, useUiStore } from '@/stores/ui';
-import { useFollowUpsStore } from '@/stores/followUps';
-import { formatListTime } from '@/utils/listTime';
 import { NEW_SENDER_PREVIEW_LIMIT, inboxGroupingInScope, layoutPhoneInbox } from '@/utils/threadList';
 import type { WorkflowState } from '@/types/workflow';
 import SmartBucketIcon from '@/components/mail/SmartBucketIcon.vue';
@@ -28,17 +23,17 @@ import ListSearchBar from '@/components/mail/ListSearchBar.vue';
 import ListFilterMenu from '@/components/mail/ListFilterMenu.vue';
 import ThreadPaneSkeleton from '@/components/mail/ThreadPaneSkeleton.vue';
 import TopicsFolderCard from '@/components/topics/TopicsFolderCard.vue';
-import Avatar from '@/components/common/Avatar.vue';
 import AppButton from '@/components/ui/AppButton.vue';
-import CountBadge from '@/components/ui/CountBadge.vue';
 import IconButton from '@/components/ui/IconButton.vue';
 import PaneHeader from '@/components/ui/PaneHeader.vue';
 import LargeTitleHeader from '@/components/ui/LargeTitleHeader.vue';
 import FilterPill from '@/components/ui/FilterPill.vue';
-import SectionHeading from '@/components/ui/SectionHeading.vue';
 import PaneResizeHandle from '@/components/ui/PaneResizeHandle.vue';
+import EmptyState from '@/components/ui/EmptyState.vue';
 import { registerListKeyboardNavigation } from '@/composables/useListKeyboardNavigation';
 import { useI18n } from 'vue-i18n';
+
+const TopicsListPane = defineAsyncComponent(() => import('@/components/topics/TopicsListPane.vue'));
 
 // A single-pane layout navigates to a dedicated thread route. Loading and
 // mounting the desktop reader behind the CSS-hidden list wasted message I/O,
@@ -63,8 +58,7 @@ const accounts = useAccountsStore();
 const connection = useConnectionStore();
 const settings = useSettingsStore();
 const ui = useUiStore();
-const followUps = useFollowUpsStore();
-const topicsStore = useTopicsStore();
+const signals = useShellSignalsStore();
 const threadActions = useThreadActions();
 const newSenderActions = useNewSenderActions();
 const toast = useToast();
@@ -73,7 +67,7 @@ const listSearch = useListSearchStore();
 watch(
   () => threads.workflowFilter,
   (filter) => {
-    if (filter === 'later') void followUps.load();
+    if (filter === 'later') void import('@/stores/followUps').then(({ useFollowUpsStore }) => useFollowUpsStore().load());
   },
   { immediate: true },
 );
@@ -82,17 +76,12 @@ watch(
 const topicsViewOpen = ref(false);
 
 function openTopicDetail(id: string) {
-  topicsStore.openTopicDetail(id);
+  signals.openTopicDetail(id);
 }
 
-/** Description stand-in when a topic has none, mirroring the mail row's subject line. */
-function topicMetaLabel(topic: { item_count: number; note_count: number }): string {
-  const items = t('inbox.topics.items', topic.item_count);
-  const notes = t('inbox.topics.notes', topic.note_count);
-  return `${items} · ${notes}`;
-}
-
-function createTopic() {
+async function createTopic() {
+  const { useTopicsStore } = await import('@/stores/topics');
+  const topicsStore = useTopicsStore();
   const creation = topicsStore.create({ name: t('inbox.topics.newName') });
   topicsViewOpen.value = true;
   topicsStore.openTopicDetail(creation.topic.id);
@@ -101,7 +90,7 @@ function createTopic() {
 
 /** A conversation opened from inside a topic replaces the topic in the detail pane. */
 function openThreadFromTopic(threadId: string) {
-  topicsStore.closeTopicDetail();
+  signals.closeTopicDetail();
   threads.selectThread(threadId);
 }
 
@@ -116,7 +105,7 @@ watch(
   ],
   () => {
     topicsViewOpen.value = false;
-    topicsStore.closeTopicDetail();
+    signals.closeTopicDetail();
   },
 );
 const activeId = computed(() => threads.activeThreadId || threads.listedThreadOrder[0]);
@@ -216,7 +205,7 @@ const keyboardTargets = computed<KeyboardListTarget[]>(() => {
 
   for (const item of listItems.value) {
     if (item.kind === 'folder-row') {
-      if (topicsStore.activeTopics.length > 0) {
+      if (signals.activeTopics.length > 0) {
         targets.push({ key: 'topics', kind: 'topics', id: 'topics' });
       }
       targets.push(
@@ -399,9 +388,8 @@ const mailboxes = useMailboxesStore();
  * open they keep the list column, where the stack already steps around the
  * docked window.
  */
-const composer = useComposerStore();
 watch(
-  () => (!ui.isSinglePane && !composer.isOpen ? ui.sidebarWidth + ui.threadListWidth + 2 : null),
+  () => (!ui.isSinglePane && !signals.composerOpen ? ui.sidebarWidth + ui.threadListWidth + 2 : null),
   (inset) => {
     if (inset === null) document.documentElement.style.removeProperty('--toast-inset-start');
     else document.documentElement.style.setProperty('--toast-inset-start', `${inset}px`);
@@ -525,7 +513,7 @@ const bundleSubtitle = computed(() => {
 function onActivate(payload: { threadId: string; shiftKey: boolean; metaKey: boolean; ctrlKey: boolean; keyboard?: boolean }) {
   keyboardFocusKey.value = `thread:${payload.threadId}`;
   keyboardNavigationActive.value = payload.keyboard ?? false;
-  topicsStore.closeTopicDetail();
+  signals.closeTopicDetail();
   threads.selectFromInteraction(
     payload.threadId,
     {
@@ -690,13 +678,13 @@ function openKeyboardFocus(): boolean {
 }
 
 function leaveKeyboardLevel(): boolean {
-  if (topicsStore.activeTopicId) {
-    topicsStore.closeTopicDetail();
+  if (signals.activeTopicId) {
+    signals.closeTopicDetail();
     return true;
   }
   if (topicsViewOpen.value) {
     topicsViewOpen.value = false;
-    topicsStore.closeTopicDetail();
+    signals.closeTopicDetail();
     pendingKeyboardFocusRestore = 'topics';
     return true;
   }
@@ -763,8 +751,8 @@ onBeforeUnmount(ui.registerBackNavigation({
   dismiss: () => { void leaveKeyboardLevel(); },
 }));
 onBeforeUnmount(ui.registerBackNavigation({
-  isOpen: () => ui.isSinglePane && Boolean(topicsStore.activeTopicId),
-  dismiss: () => topicsStore.closeTopicDetail(),
+  isOpen: () => ui.isSinglePane && Boolean(signals.activeTopicId),
+  dismiss: () => signals.closeTopicDetail(),
 }));
 // A phone search and a selection are modes of this screen; Back leaves them first.
 onBeforeUnmount(ui.registerBackNavigation({
@@ -846,116 +834,12 @@ function acceptExistingSenders() {
     <!-- Thread List Pane -->
     <article class="list-pane min-h-0 grid grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_auto_auto_minmax(0,1fr)] overflow-hidden bg-list border-r border-border-muted">
       <!-- Topics view: inside the folder, topics listed like mails -->
-      <template v-if="topicsViewOpen">
-        <PaneHeader :title="$t('inbox.topics.title')" :count="topicsStore.activeTopics.length">
-          <template #leading>
-            <IconButton :title="$t('common.back')" @click="topicsViewOpen = false">
-              <AppIcon :icon="ChevronLeft" size="lg" />
-            </IconButton>
-          </template>
-          <template #actions>
-            <IconButton :title="$t('inbox.topics.new')" @click="void createTopic()">
-              <AppIcon :icon="Plus" />
-            </IconButton>
-          </template>
-        </PaneHeader>
-
-        <div class="topics-view row-start-4">
-          <!-- Rows share the mail rows' visual language: same avatar footprint,
-               unread dot, type scale and compact time. A topic is read like a mail. -->
-          <CardButton
-            v-for="topic in topicsStore.activeTopics"
-            :key="topic.id"
-            class="group relative mb-1 grid h-[72px] w-full cursor-pointer select-none grid-cols-[auto_minmax(0,1fr)] items-center gap-3 overflow-hidden rounded-xl border-0 px-3 text-left transition-colors"
-            :class="
-              topicsStore.activeTopicId === topic.id
-                ? 'bg-surface shadow-sm'
-                : 'bg-transparent hover:bg-hover'
-            "
-            @click="openTopicDetail(topic.id)"
-          >
-            <!-- Staged like the folder chips: icon, else newest sender, else initials. -->
-            <span v-if="topic.icon" class="topic-avatar-emoji" aria-hidden="true">{{ topic.icon }}</span>
-            <Avatar
-              v-else
-              :name="topic.last_sender_name || topic.last_sender_email || topic.name"
-              :email="topic.last_sender_email"
-              :size="38"
-              aria-hidden="true"
-            />
-            <span class="flex min-h-0 min-w-0 flex-col justify-center">
-              <span class="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-2">
-                <span class="flex min-w-0 items-center gap-1.5">
-                  <span
-                    v-if="topic.unread_count > 0"
-                    class="h-1.5 w-1.5 shrink-0 rounded-full bg-accent-primary"
-                    aria-hidden="true"
-                  />
-                  <span
-                    class="block min-w-0 truncate text-md transition-colors"
-                    :class="
-                      topicsStore.activeTopicId === topic.id || topic.unread_count > 0
-                        ? 'font-strong text-primary'
-                        : 'font-medium text-secondary'
-                    "
-                  >
-                    {{ topic.name }}
-                  </span>
-                </span>
-                <span class="whitespace-nowrap pt-0.5 text-right text-xs leading-[1.4] text-tertiary tabular-nums">
-                  {{ formatListTime(topic.updated_at) }}
-                </span>
-              </span>
-              <span class="mt-0.5 flex min-w-0 items-center gap-[7px]">
-                <span
-                  class="min-w-0 truncate text-sm"
-                  :class="
-                    topicsStore.activeTopicId === topic.id || topic.unread_count > 0
-                      ? 'font-medium text-[color-mix(in_srgb,var(--text-primary)_78%,var(--text-secondary))]'
-                      : 'font-medium text-[color-mix(in_srgb,var(--text-secondary)_82%,var(--text-tertiary))]'
-                  "
-                >
-                  {{ topic.description || topicMetaLabel(topic) }}
-                </span>
-                <span
-                  v-if="topic.due_date && topic.due_date <= new Date().toISOString()"
-                  class="topics-folder__due"
-                >{{ $t('inbox.topics.due') }}</span>
-                <CountBadge v-if="topic.item_count > 1" :value="topic.item_count" />
-              </span>
-            </span>
-          </CardButton>
-
-          <p v-if="topicsStore.activeTopics.length === 0" class="topics-view__empty">
-            {{ $t('inbox.topics.empty') }}
-          </p>
-
-          <template v-if="topicsStore.finishedTopics.length > 0">
-            <SectionHeading :label="$t('common.done')" :count="topicsStore.finishedTopics.length" class="topics-view__heading" />
-            <CardButton
-              v-for="topic in topicsStore.finishedTopics"
-              :key="topic.id"
-              class="group relative mb-1 grid h-[56px] w-full cursor-pointer select-none grid-cols-[auto_minmax(0,1fr)] items-center gap-3 overflow-hidden rounded-xl border-0 px-3 text-left opacity-75 transition-colors"
-              :class="
-                topicsStore.activeTopicId === topic.id
-                  ? 'bg-surface shadow-sm'
-                  : 'bg-transparent hover:bg-hover'
-              "
-              @click="openTopicDetail(topic.id)"
-            >
-              <span class="topic-avatar-done" aria-hidden="true">
-                <AppIcon :icon="Check" />
-              </span>
-              <span class="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
-                <span class="block min-w-0 truncate text-md font-medium text-secondary">{{ topic.name }}</span>
-                <span class="whitespace-nowrap text-right text-xs leading-[1.4] text-tertiary tabular-nums">
-                  {{ formatListTime(topic.updated_at) }}
-                </span>
-              </span>
-            </CardButton>
-          </template>
-        </div>
-      </template>
+      <TopicsListPane
+        v-if="topicsViewOpen"
+        @back="topicsViewOpen = false"
+        @create="void createTopic()"
+        @open-topic="openTopicDetail"
+      />
 
       <template v-else>
       <!-- Phone: an iOS large title. The list's name is the mailbox switcher,
@@ -1074,7 +958,7 @@ function acceptExistingSenders() {
            Only rendered here when the list has no smart folder section to join. -->
       <div v-if="topicsCardVisible && !(workflowEmpty && listItems.length === 0)" class="topics-folder no-drag shrink-0" :inert="searchActive || undefined">
         <TopicsFolderCard
-          :topics="topicsStore.activeTopics"
+          :topics="signals.activeTopics"
           target-key="topics"
           :keyboard-focused="keyboardNavigationActive && keyboardFocusKey === 'topics'"
           @open="topicsViewOpen = true"
@@ -1103,7 +987,7 @@ function acceptExistingSenders() {
           :phone-layout="ui.isMobile"
           :bulk-busy="bulkBusy"
           :all-done="threadActions.allDone"
-          :topics="topicsStore.activeTopics"
+          :topics="signals.activeTopics"
           @load-more="void threads.loadMore()"
           @load-previous="void threads.loadPrevious()"
           @retry-load-more="void threads.retryLoadMore()"
@@ -1156,9 +1040,9 @@ function acceptExistingSenders() {
     <!-- Detail Pane -->
     <article v-if="!ui.isSinglePane" class="detail-pane min-h-0 overflow-hidden bg-surface" data-composer-dock>
       <TopicDetail
-        v-if="topicsStore.activeTopicId"
-        :topic-id="topicsStore.activeTopicId"
-        @deleted="topicsStore.closeTopicDetail()"
+        v-if="signals.activeTopicId"
+        :topic-id="signals.activeTopicId"
+        @deleted="signals.closeTopicDetail()"
         @open-thread="openThreadFromTopic"
       />
       <ThreadView
@@ -1201,58 +1085,6 @@ function acceptExistingSenders() {
   padding: 4px 8px;
   border-bottom: 1px solid var(--border-color-muted);
   background: color-mix(in srgb, var(--bg-surface) 32%, var(--bg-base));
-}
-
-/* ── Topics view: topics listed like mails, opened from the folder card ── */
-.topics-view {
-  min-height: 0;
-  overflow-y: auto;
-  padding: 4px 8px;
-}
-
-/* Emoji stand-in with the mail avatar's exact footprint. */
-.topic-avatar-emoji {
-  display: grid;
-  place-items: center;
-  width: 38px;
-  height: 38px;
-  border-radius: var(--radius-full);
-  background: color-mix(in srgb, var(--accent-purple) 16%, transparent);
-  font-size: 18px;
-  line-height: 1;
-  flex-shrink: 0;
-}
-
-.topic-avatar-done {
-  display: grid;
-  place-items: center;
-  width: 38px;
-  height: 38px;
-  border-radius: var(--radius-full);
-  background: color-mix(in srgb, var(--accent-green) 14%, transparent);
-  color: var(--accent-green);
-  flex-shrink: 0;
-}
-
-.topics-view__empty {
-  margin: 0;
-  padding: 18px 16px;
-  font-size: var(--font-size-sm);
-  color: var(--text-tertiary);
-}
-
-.topics-view__heading {
-  padding: 14px 14px 4px;
-}
-
-.topics-folder__due {
-  flex-shrink: 0;
-  padding: 1px 7px;
-  border-radius: var(--radius-full);
-  background: color-mix(in srgb, var(--accent-amber) 16%, transparent);
-  color: var(--accent-amber);
-  font-size: var(--font-size-xs);
-  font-weight: var(--weight-bold);
 }
 
 .list-resize {

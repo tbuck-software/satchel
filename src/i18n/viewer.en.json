@@ -341,15 +341,7 @@
         "keywords": "undo revert",
         "label": "Undo the last action"
       }
-    },
-    "contexts": {
-      "cleanup": "Cleanup",
-      "global": "Always",
-      "mail": "Email focused",
-      "mailbox": "Mailbox focused",
-      "navigation": "Navigation"
-    },
-    "goTo": "Go to {view}"
+    }
   },
   "swipe": {
     "aside": "Set aside",

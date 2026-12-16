@@ -1,5 +1,6 @@
 import { computed, ref } from 'vue';
-import { defineStore } from 'pinia';
+import { defineStore, storeToRefs } from 'pinia';
+import { useShellSignalsStore } from './shellSignals';
 import {
   backendCancelFollowUp,
   backendListFollowUps,
@@ -9,7 +10,7 @@ import {
 } from '@/services/backend';
 
 export const useFollowUpsStore = defineStore('followUps', () => {
-  const items = ref<BackendFollowUp[]>([]);
+  const { followUpItems: items } = storeToRefs(useShellSignalsStore());
   const loading = ref(false);
 
   const byThread = computed(() => {

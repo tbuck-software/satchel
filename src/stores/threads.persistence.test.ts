@@ -5,6 +5,7 @@ import {
   backendListThreads,
   backendMarkThreadsSpam,
   backendMarkThreadsNotSpam,
+  backendSetSenderPreference,
   backendTrashThreads,
   backendDismissMobileNotifications,
   backendUpdateThreadOrganization,
@@ -21,6 +22,7 @@ vi.mock('@/services/backend', async (importOriginal) => {
     backendListThreads: vi.fn(),
     backendMarkThreadsSpam: vi.fn(),
     backendMarkThreadsNotSpam: vi.fn(),
+    backendSetSenderPreference: vi.fn(),
     backendTrashThreads: vi.fn(),
     backendDismissMobileNotifications: vi.fn(),
     backendUpdateThreadOrganization: vi.fn(),
@@ -310,6 +312,33 @@ describe('thread organization persistence', () => {
     await expect(filed).resolves.toEqual(receipt);
 
     expect(store.threads.map((thread) => thread.id)).toEqual(['older']);
+  });
+
+  it('completes setSenderCategory on a cold persistence chunk without waiting on trackListWrite', async () => {
+    // Reset the module graph so the lazy persistence-actions loader starts truly cold.
+    vi.resetModules();
+    const { createPinia: createFreshPinia, setActivePinia: setFreshPinia } = await import('pinia');
+    const { useThreadsStore: useFreshThreadsStore } = await import('./threads');
+    setFreshPinia(createFreshPinia());
+
+    listThreadsMock
+      .mockResolvedValueOnce({ threads: [backendThread({ id: 't-sender' })], next_cursor: null, has_more: false })
+      .mockResolvedValueOnce({ threads: [backendThread({ id: 't-sender', category: 'promotions' })], next_cursor: null, has_more: false });
+    vi.mocked(backendSetSenderPreference).mockResolvedValueOnce();
+    const store = useFreshThreadsStore();
+    await store.load();
+
+    const startedAt = Date.now();
+    await store.setSenderCategory('t-sender', 'promotions', 'newsletter');
+    const elapsedMs = Date.now() - startedAt;
+
+    expect(backendSetSenderPreference).toHaveBeenCalledWith({
+      accountId: 'acc-work',
+      senderEmail: 'alice@example.com',
+      category: 'promotions',
+    });
+    expect(store.threads[0]?.category).toBe('promotions');
+    expect(elapsedMs).toBeLessThan(1_000);
   });
 });
 

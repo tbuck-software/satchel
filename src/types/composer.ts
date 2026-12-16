@@ -14,6 +14,24 @@ import type { RenderedTemplate as WireRenderedTemplate } from '../services/backe
 import type { OptionalWireFields } from '../services/backend/wireTypes';
 export type BackendOutgoingAttachment = OptionalWireFields<WireOutgoingAttachmentInput, 'content_id' | 'inline'>;
 
+export type ComposerMode = 'new' | 'reply' | 'reply-all' | 'forward' | 'resend';
+
+export interface ComposerRequest {
+  mode: ComposerMode;
+  threadId?: string | null;
+  draftId?: string | null;
+  to?: string[];
+  cc?: string[];
+  bcc?: string[];
+  subject?: string;
+  body?: string;
+  bodyHtml?: string | null;
+  attachments?: BackendOutgoingAttachment[];
+  unsavedContent?: boolean;
+  sourceId?: string;
+  replyToMessageId?: string | null;
+}
+
 export interface InlineImagePayload {
   filename: string;
   mimeType: string;

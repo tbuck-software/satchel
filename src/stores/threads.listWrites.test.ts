@@ -1,6 +1,6 @@
 import { createPinia, setActivePinia } from 'pinia';
 import { watch } from 'vue';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   backendGetThreads,
   backendListCachedThreads,
@@ -67,6 +67,7 @@ function pendingTrash() {
 }
 
 describe('list reads and writes in flight', () => {
+  beforeAll(() => import('@/stores/threads/mutations'));
   beforeEach(() => {
     setActivePinia(createPinia());
     listThreads.mockReset();

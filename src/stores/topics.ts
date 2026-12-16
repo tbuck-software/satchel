@@ -1,8 +1,10 @@
 import { orderedLoad } from './internal/orderedLoad';
 import { useConnectionStore } from '@/stores/connection';
 import { useAccountsStore } from '@/stores/accounts';
-import { defineStore } from 'pinia';
+import { defineStore, storeToRefs } from 'pinia';
 import { computed, ref, shallowReactive, watch } from 'vue';
+import { useShellSignalsStore } from './shellSignals';
+import type { TopicPickerTarget } from '@/types/topics';
 import {
   backendAddTopicFile,
   backendAddTopicItems,
@@ -33,10 +35,7 @@ export type {
   BackendTopicTimelineItem as TopicTimelineItem,
 };
 
-export interface TopicPickerTarget {
-  itemType: Exclude<TopicItemType, 'event'>;
-  itemIds: string[];
-}
+export type { TopicPickerTarget };
 
 type TopicUpsertInput = Parameters<typeof backendUpsertTopic>[0];
 type TopicCreateInput = Omit<TopicUpsertInput, 'id'>;
@@ -76,17 +75,28 @@ export const useTopicsStore = defineStore('topics', () => {
     }
     void load();
   });
-  const loader = orderedLoad(() => accounts.visibilityKey);
-  const items = ref<BackendTopic[]>([]);
+  const rawLoader = orderedLoad(() => accounts.visibilityKey);
+  const signals = useShellSignalsStore();
+  const loader: typeof rawLoader = {
+    ...rawLoader,
+    load: (...args) => {
+      signals.bumpTopicsWriteEpoch();
+      return rawLoader.load(...args);
+    },
+    mutate: (fn) => {
+      signals.bumpTopicsWriteEpoch();
+      return rawLoader.mutate(fn);
+    },
+  };
+  const {
+    topicItems: items,
+    topicMemberships: memberships,
+    topicPickerTarget: pickerTarget,
+    activeTopicId,
+  } = storeToRefs(signals);
   const { loading } = loader;
-  /** `${itemType}:${itemId}` -> topic ids shared by chips and picker. */
-  const memberships = ref<Record<string, string[]>>({});
   const loadedMemberships = ref(new Set<string>());
   const membershipFailures = ref<Record<string, { itemType: TopicItemType; itemId: string }>>({});
-  /** Non-null while the "add to topic" picker overlay is open. */
-  const pickerTarget = ref<TopicPickerTarget | null>(null);
-  /** Topic shown in the inbox detail pane instead of a thread; '' = none. */
-  const activeTopicId = ref('');
   /** Concurrent creates from keyboard/pointer retries share one local topic and write. */
   const pendingCreates = new Map<string, OptimisticTopicCreation>();
   const pendingCreatesById = new Map<string, Promise<BackendTopic>>();
@@ -423,6 +433,8 @@ export const useTopicsStore = defineStore('topics', () => {
   function closeTopicDetail() {
     activeTopicId.value = '';
   }
+
+  signals.registerTopicsAddItems((topicId, threadIds) => addItemsToTopic(topicId, 'thread', threadIds));
 
   return {
     items,

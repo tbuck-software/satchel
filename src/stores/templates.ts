@@ -1,49 +1,21 @@
-import { useConnectionStore } from './connection';
-import { orderedLoad } from './internal/orderedLoad';
 import { defineStore } from 'pinia';
-import { ref } from 'vue';
 import {
   backendDeleteTemplate,
   backendListTemplates,
   backendRenderTemplate,
-  backendCommandsAvailable,
   backendUpsertTemplate,
   type BackendRenderedTemplate,
   type BackendTemplate,
 } from '@/services/backend';
+import { createEntityCollection } from './internal/entityCollection';
 
 export const useTemplatesStore = defineStore('templates', () => {
-  const items = ref<BackendTemplate[]>([]);
-  const connection = useConnectionStore();
-  const loader = orderedLoad();
-  const { loading, loadFailed } = loader;
-
-  async function load() {
-    if (!backendCommandsAvailable()) return;
-    await loader.load(backendListTemplates, (rows) => { items.value = rows; },
-      (error) => connection.reportBackendError('templates', error),
-      () => connection.clearBackendError('templates'));
-  }
-
-  async function upsert(input: Parameters<typeof backendUpsertTemplate>[0]) {
-    return loader.mutate(async () => {
-      const tpl = await backendUpsertTemplate(input);
-      const idx = items.value.findIndex((t) => t.id === tpl.id);
-      if (idx >= 0) items.value.splice(idx, 1, tpl);
-      else items.value.push(tpl);
-      return tpl;
-    });
-  }
-
-  /** Resolves with the deleted template so the caller can offer Undo. */
-  async function remove(id: string): Promise<BackendTemplate | null> {
-    return loader.mutate(async () => {
-      const template = items.value.find((t) => t.id === id) ?? null;
-      await backendDeleteTemplate(id);
-      items.value = items.value.filter((t) => t.id !== id);
-      return template;
-    });
-  }
+  const { items, loading, loadFailed, load, upsert, remove } = createEntityCollection({
+    errorChannel: 'templates',
+    list: () => backendListTemplates(),
+    save: (input: Parameters<typeof backendUpsertTemplate>[0]) => backendUpsertTemplate(input),
+    delete: (id) => backendDeleteTemplate(id),
+  });
 
   /** Undo for a delete: the same id, so it survives a reload as itself. */
   async function restore(template: BackendTemplate) {
