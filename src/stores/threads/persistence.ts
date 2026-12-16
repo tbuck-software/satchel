@@ -32,20 +32,13 @@ import {
   toThreadModel,
 } from '@/utils/threadList';
 import { backendErrorKey } from '@/utils/backendErrors';
+import { createLazyLoader } from '@/utils/lazyOnce';
 
 type CreateThreadMutations = (deps: ThreadMutationsDependencies) => ThreadMutations;
 
-let cachedMutationsFactory: CreateThreadMutations | null = null;
-let pendingMutationsFactory: Promise<CreateThreadMutations> | null = null;
-
-function loadMutationsFactory(): Promise<CreateThreadMutations> {
-  if (cachedMutationsFactory) return Promise.resolve(cachedMutationsFactory);
-  pendingMutationsFactory ??= import('@/stores/threads/mutations').then((mod) => {
-    cachedMutationsFactory = mod.createThreadMutations;
-    return cachedMutationsFactory;
-  });
-  return pendingMutationsFactory;
-}
+const mutationsFactory = createLazyLoader<CreateThreadMutations>(() =>
+  import('@/stores/threads/mutations').then((mod) => mod.createThreadMutations),
+);
 
 /** The filter state and projections Persistence reads. Built before it. */
 type PersistenceFilter = Pick<
@@ -477,11 +470,11 @@ export function createThreadPersistence({
     writeIds?: readonly string[],
   ): Promise<R> {
     if (mutations) return run(mutations);
-    if (cachedMutationsFactory) {
-      mutations = cachedMutationsFactory(getMutationDeps());
+    if (mutationsFactory.value) {
+      mutations = mutationsFactory.value(getMutationDeps());
       return run(mutations);
     }
-    const loadAndRun = () => loadMutationsFactory().then((factory) => {
+    const loadAndRun = () => mutationsFactory.load().then((factory) => {
       mutations ??= factory(getMutationDeps());
       return run(mutations);
     });
@@ -520,7 +513,9 @@ export function createThreadPersistence({
     category: NonNullable<Thread['category']>,
     bucket: InboxSenderBucket,
   ) {
-    return withMutations((m) => m.setSenderCategory(threadId, category, bucket), [threadId]);
+    // Do not wrap with `trackListWrite`: the sender-preference path awaits
+    // `load()`, which waits for `listWrites === 0` and would deadlock for 5s.
+    return withMutations((m) => m.setSenderCategory(threadId, category, bucket));
   }
   function markThreadsSpam(threadIds: string[]): Promise<BackendTrashReceipt> {
     return withMutations((m) => m.markThreadsSpam(threadIds), threadIds);

@@ -1,4 +1,4 @@
-import { useRouter } from 'vue-router';
+import { useRouter, type Router } from 'vue-router';
 import { writeClipboardText } from '@/services/clipboard';
 import { backendGetThread, backendMessageLinkTarget, backendResolveMessageLink } from '@/services/backend';
 import { useToast } from '@/composables/useToast';
@@ -6,8 +6,8 @@ import { t } from '@/i18n/runtime';
 import { buildMessageLink, messageLinkMarkdown, type MessageLink } from '@/utils/messageLinks';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 
-export function useMessageLinks() {
-  const router = useRouter();
+export function useMessageLinks(routerOverride?: Router) {
+  const router = routerOverride ?? useRouter();
   const toast = useToast();
 
   async function resolve(link: MessageLink): Promise<string | null> {

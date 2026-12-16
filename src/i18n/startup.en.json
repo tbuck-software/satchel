@@ -59,6 +59,7 @@
   "backend": {
     "errors": {
       "desktopUnavailable": "The desktop backend is unavailable. Start Satchel with `pnpm tauri:dev`.",
+      "mailActionFailed": "The mail action could not be saved. Please try again.",
       "unexpected": "An unexpected backend error occurred."
     }
   },
@@ -233,6 +234,7 @@
     "inbox": "Inbox",
     "notifications": "Notifications",
     "sent": "Sent",
+    "snoozed": "Snoozed",
     "snoozedLong": "Snoozed",
     "spam": "Spam",
     "todo": "Todo",
@@ -361,7 +363,8 @@
     "blockConfirm": "Block sender {email}? Existing and future messages are removed from the inbox and moved to abuse or spam.",
     "blockFailed": "Could not block {email}. The sender is still in the review list.",
     "blockTitle": "Block this sender?",
-    "domainAllowedToast": "All senders from {'@'}{domain} allowed"
+    "domainAllowedToast": "All senders from {'@'}{domain} allowed",
+    "title": "New senders"
   },
   "onboarding": {
     "services": {

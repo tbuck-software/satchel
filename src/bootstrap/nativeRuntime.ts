@@ -46,6 +46,7 @@ import { useThreadActions } from '@/composables/useThreadActions';
 import { openView } from '@/router/mailViews';
 import { createMobileResume } from '@/mobile/resume';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
+import { ensureBackendErrorMessages } from '@/utils/backendErrors';
 import { createCoalescingRunner } from '@/utils/coalescingRunner';
 import { drainPendingIcsPaths } from '@/utils/icsOpenWith';
 import { installMailtoOpenHandler } from '@/utils/mailtoOpenUrl';
@@ -97,7 +98,7 @@ export async function startNativeRuntime(options: {
   const composer = useComposerStore(pinia);
   const appUpdates = useAppUpdateStore(pinia);
   const threadActions = useThreadActions({ router, pinia });
-  const messageLinks = useMessageLinks();
+  const messageLinks = useMessageLinks(router);
 
   appUpdates.start();
   registerDisposer(() => appUpdates.stop());
@@ -347,7 +348,9 @@ export async function startNativeRuntime(options: {
             void messagesStore.refreshThread(payload.thread_id);
           }
           if (payload?.discard_error) {
-            toast.error(t('drafts.deleteFailed', { error: backendErrorLabel(payload.discard_error) }));
+            void ensureBackendErrorMessages().finally(() => {
+              toast.error(t('drafts.deleteFailed', { error: backendErrorLabel(payload.discard_error) }));
+            });
           }
         })),
       },

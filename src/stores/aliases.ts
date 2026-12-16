@@ -9,7 +9,7 @@ import {
 import { createEntityCollection } from './internal/entityCollection';
 
 export const useAliasesStore = defineStore('aliases', () => {
-  const { items, loading, load, upsert, remove } = createEntityCollection({
+  const { items, loading, loadFailed, load, upsert, remove } = createEntityCollection({
     list: () => backendListAliases(),
     save: (input: Parameters<typeof backendUpsertAlias>[0]) => backendUpsertAlias(input),
     delete: (id) => backendDeleteAlias(id),
@@ -40,5 +40,5 @@ export const useAliasesStore = defineStore('aliases', () => {
     });
   }
 
-  return { items, byAccount, loading, aliasesFor, load, upsert, remove, restore };
+  return { items, byAccount, loading, loadFailed, aliasesFor, load, upsert, remove, restore };
 });

@@ -102,7 +102,22 @@ export function installKeyboard(options: { router: Router; pinia?: Pinia }) {
   const undo = useUndo();
   const senderSweep = useSenderSweep();
   const taskEditor = useTaskEditor();
-  const openComposer = () => import('@/stores/composer').then(({ useComposerStore }) => useComposerStore(pinia));
+  let composerOpening = false;
+  function launchComposer(
+    action: (composer: ReturnType<typeof import('@/stores/composer')['useComposerStore']>) => unknown,
+  ) {
+    // Claim composer ownership synchronously so fast subsequent keys (e.g.
+    // Backspace) cannot hit destructive mailbox shortcuts while the chunk loads.
+    composerOpening = true;
+    void import('@/stores/composer')
+      .then(({ useComposerStore }) => action(useComposerStore(pinia)))
+      .catch((error) => {
+        console.warn('composer failed to load', error);
+      })
+      .finally(() => {
+        composerOpening = false;
+      });
+  }
   let pendingSequence = '';
   let sequenceTimer: number | null = null;
   // Read once per keystroke; every binding below is judged against it.
@@ -274,7 +289,7 @@ export function installKeyboard(options: { router: Router; pinia?: Pinia }) {
     const stroke = keyboardEventStroke(event);
 
     if (stroke === 'mod+n' && contextActive('global')) {
-      void openComposer().then((composer) => composer.openNew());
+      launchComposer((composer) => composer.openNew());
       return true;
     }
 
@@ -414,27 +429,35 @@ export function installKeyboard(options: { router: Router; pinia?: Pinia }) {
     if (matches(event, 'reply')) {
       if (!threadId) return false;
       // An unsent draft in the thread is the reply; `r` goes back into it.
-      void import('./useThreadReply').then(({ useThreadReply }) => {
-        if (pinia && getActivePinia() !== pinia) setActivePinia(pinia);
-        useThreadReply().reply(threadId);
-      });
+      composerOpening = true;
+      void import('./useThreadReply')
+        .then(({ useThreadReply }) => {
+          if (pinia && getActivePinia() !== pinia) setActivePinia(pinia);
+          useThreadReply().reply(threadId);
+        })
+        .catch((error) => {
+          console.warn('thread reply helper failed to load', error);
+        })
+        .finally(() => {
+          composerOpening = false;
+        });
       return true;
     }
 
     if (matches(event, 'replyAll')) {
       if (!threadId) return false;
-      void openComposer().then((composer) => composer.openReply(threadId, true));
+      launchComposer((composer) => composer.openReply(threadId, true));
       return true;
     }
 
     if (matches(event, 'forward')) {
       if (!threadId) return false;
-      void openComposer().then((composer) => composer.openForward(threadId));
+      launchComposer((composer) => composer.openForward(threadId));
       return true;
     }
 
     if (matches(event, 'compose')) {
-      void openComposer().then((composer) => composer.openNew());
+      launchComposer((composer) => composer.openNew());
       return true;
     }
 
@@ -635,9 +658,11 @@ export function installKeyboard(options: { router: Router; pinia?: Pinia }) {
     // The composer owns the keyboard while it is open. Its toolbar buttons hand
     // focus back to `<body>`, and without this the next keystroke archived or
     // trashed the thread behind the window.
-    if (signals.composerOpen) {
-      const inSurface = Boolean((event.target as HTMLElement | null)?.closest?.('[data-composer-surface]'));
-      if (inSurface && runComposerChord(event)) event.preventDefault();
+    if (signals.composerOpen || composerOpening) {
+      if (signals.composerOpen) {
+        const inSurface = Boolean((event.target as HTMLElement | null)?.closest?.('[data-composer-surface]'));
+        if (inSurface && runComposerChord(event)) event.preventDefault();
+      }
       return;
     }
 

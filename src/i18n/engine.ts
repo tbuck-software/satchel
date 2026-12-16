@@ -24,6 +24,7 @@ export interface I18nOptions {
   numberFormats?: IntlNumberFormats;
   fallbackWarn?: boolean;
   missingWarn?: boolean;
+  missing?: (locale: string, key: string) => void;
 }
 
 export interface TranslateFn {
@@ -160,7 +161,7 @@ export function createI18n(options: I18nOptions = {}): I18nInstance {
   const fallbackLocale = options.fallbackLocale;
   const catalogues = new Map<string, Record<string, LocaleMessageValue>>();
   const version = ref(0);
-  let missingHandler: ((loc: string, key: string) => void) | null = null;
+  let missingHandler: ((loc: string, key: string) => void) | null = options.missing ?? null;
 
   if (options.messages) {
     for (const [loc, dict] of Object.entries(options.messages)) {
@@ -186,13 +187,13 @@ export function createI18n(options: I18nOptions = {}): I18nInstance {
   ): string => {
     const activeLocale = locale.value;
     let template = resolve(key, activeLocale);
-    if (template === undefined && fallbackLocale && fallbackLocale !== activeLocale) {
-      template = resolve(key, fallbackLocale);
-    }
     if (template === undefined) {
       missingHandler?.(activeLocale, key);
-      return key;
+      if (fallbackLocale && fallbackLocale !== activeLocale) {
+        template = resolve(key, fallbackLocale);
+      }
     }
+    if (template === undefined) return key;
     const { named, plural } = parseArgs(arg1, arg2);
     return interpolate(selectPlural(template, plural), named);
   };

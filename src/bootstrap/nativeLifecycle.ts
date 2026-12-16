@@ -10,6 +10,7 @@ import {
 import { useSettingsStore } from '@/stores/settings';
 import { useToast } from '@/composables/useToast';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
+import { ensureBackendErrorMessages } from '@/utils/backendErrors';
 import type { Disposer } from './index';
 
 /**
@@ -93,7 +94,8 @@ export function installDraftFlushOnExit(
         flushDrafts((saved) => backendAcknowledgeDraftFlush(payload, saved)));
       const stopUpdate = await mod.listen<string>('app-update:flush', ({ payload }) =>
         flushDrafts((saved) => backendAcknowledgeAppUpdateFlush(payload, saved)));
-      const stopUpdateError = await mod.listen<string>('app-update:failed', ({ payload }) => {
+      const stopUpdateError = await mod.listen<string>('app-update:failed', async ({ payload }) => {
+        await ensureBackendErrorMessages();
         toast.error(backendErrorLabel(payload));
       });
       const cleanup = () => {

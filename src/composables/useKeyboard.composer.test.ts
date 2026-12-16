@@ -258,6 +258,15 @@ describe('shortcuts while the composer is open', () => {
     expect(harness.actions.trash).toHaveBeenCalledWith(['thread-1']);
   });
 
+  it('blocks destructive keys immediately after pressing compose before the composer chunk resolves', () => {
+    mountKeyboard();
+
+    press('n');
+    press('Backspace');
+
+    expect(harness.actions.trash).not.toHaveBeenCalled();
+  });
+
   it('leaves focus inside the composer after a toolbar click', () => {
     mountKeyboard();
     document.body.innerHTML = `

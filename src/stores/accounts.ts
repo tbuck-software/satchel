@@ -14,6 +14,7 @@ import {
 import { useConnectionStore } from '@/stores/connection';
 import { t } from '@/i18n/runtime';
 import { ACCOUNT_COLORS, DEFAULT_ACCOUNT_COLOR } from '@/config/accountColors';
+import { createLazyLoader } from '@/utils/lazyOnce';
 import type { OAuthPurpose } from '@/utils/oauthGrants';
 
 type ActionsModule = typeof import('@/stores/accounts/actions');
@@ -21,17 +22,9 @@ type CreateAccountActions = ActionsModule['createAccountActions'];
 type AccountActions = ReturnType<CreateAccountActions>;
 type AccountActionsDependencies = Parameters<CreateAccountActions>[0];
 
-let cachedActionsFactory: CreateAccountActions | null = null;
-let pendingActionsFactory: Promise<CreateAccountActions> | null = null;
-
-function loadActionsFactory(): Promise<CreateAccountActions> {
-  if (cachedActionsFactory) return Promise.resolve(cachedActionsFactory);
-  pendingActionsFactory ??= import('@/stores/accounts/actions').then((mod) => {
-    cachedActionsFactory = mod.createAccountActions;
-    return cachedActionsFactory;
-  });
-  return pendingActionsFactory;
-}
+const actionsFactory = createLazyLoader<CreateAccountActions>(() =>
+  import('@/stores/accounts/actions').then((mod) => mod.createAccountActions),
+);
 
 function normalizeProvider(input: string): Account['provider'] {
   return input || 'imap';
@@ -112,11 +105,11 @@ export const useAccountsStore = defineStore('accounts', () => {
   }
   function withActions<R>(run: (a: AccountActions) => Promise<R>): Promise<R> {
     if (actions) return run(actions);
-    if (cachedActionsFactory) {
-      actions = cachedActionsFactory(getActionDeps());
+    if (actionsFactory.value) {
+      actions = actionsFactory.value(getActionDeps());
       return run(actions);
     }
-    return loadActionsFactory().then((factory) => {
+    return actionsFactory.load().then((factory) => {
       actions ??= factory(getActionDeps());
       return run(actions);
     });

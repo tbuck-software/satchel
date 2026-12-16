@@ -22,8 +22,7 @@
     "noUncheckedIndexedAccess": true,
     "paths": {
       "@/*": ["./src/*"],
-      "vue-i18n": ["./src/i18n/engine.ts"],
-      "vue-router": ["./src/router/engine.ts"]
+      "vue-i18n": ["./src/i18n/engine.ts"]
     }
   },
   "include": ["src/**/*.ts", "src/**/*.tsx", "src/**/*.vue"]

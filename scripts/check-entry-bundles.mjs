@@ -150,9 +150,9 @@ const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
  * (confusables table, 3.9 KiB gzip) load on demand instead of with the list
  * projection; 230,430 → 223,159 B. */
 const budgets = {
-  'index.html': { entryGzip: 108 * 1024, initialGzip: 225 * 1024, locales: ['src/i18n/startup.en.json', 'src/i18n/startup.de.json'] },
-  'tray.html': { entryGzip: 5 * 1024, initialGzip: 75 * 1024, locales: ['src/i18n/tray.en.json', 'src/i18n/tray.de.json'] },
-  'viewer.html': { entryGzip: 5 * 1024, initialGzip: 134 * 1024, locales: ['src/i18n/viewer.en.json', 'src/i18n/viewer.de.json'] },
+  'index.html': { entryGzip: 58 * 1024, initialGzip: 162 * 1024, locales: ['src/i18n/startup.en.json', 'src/i18n/startup.de.json'] },
+  'tray.html': { entryGzip: 5 * 1024, initialGzip: 58 * 1024, locales: ['src/i18n/tray.en.json', 'src/i18n/tray.de.json'] },
+  'viewer.html': { entryGzip: 5 * 1024, initialGzip: 120 * 1024, locales: ['src/i18n/viewer.en.json', 'src/i18n/viewer.de.json'] },
 };
 
 /* The startup catalogue plus the reader's and palette's chunks, which load
@@ -164,7 +164,7 @@ const budgets = {
 // IMAP draft and deletion recovery and held Outbox actions share startup
 // error messages. With both locales the largest initial load is 219.3 KiB
 // gzip, and the German catalogue reaches 35.3 KiB after idle prefetch.
-const CATALOGUE_AFTER_PREFETCH_GZIP = 36 * 1024;
+const CATALOGUE_AFTER_PREFETCH_GZIP = 28 * 1024;
 
 /**
  * @param {string} entry

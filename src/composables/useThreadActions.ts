@@ -4,6 +4,7 @@ import { useAccountsStore } from '@/stores/accounts';
 import { useMailboxesStore } from '@/stores/mailboxes';
 import { useShellSignalsStore } from '@/stores/shellSignals';
 import { useThreadsStore } from '@/stores/threads';
+import { createLazyLoader } from '@/utils/lazyOnce';
 import type { WorkflowState } from '@/types/workflow';
 import type { ReadUndoReceipt as BackendReadUndoReceipt } from '@/services/backend/generated/core/mail_actions/ReadUndoReceipt';
 
@@ -34,20 +35,13 @@ export interface SenderSweepInput {
  * first user interaction.
  */
 type ThreadActionsRuntimeFactory = typeof import('./threadActionsRuntime')['createThreadActionsRuntime'];
-let cachedRuntimeFactory: ThreadActionsRuntimeFactory | null = null;
-let runtimeFactoryPromise: Promise<ThreadActionsRuntimeFactory> | null = null;
-
-function loadRuntimeFactory(): Promise<ThreadActionsRuntimeFactory> {
-  runtimeFactoryPromise ??= import('./threadActionsRuntime').then(({ createThreadActionsRuntime }) => {
-    cachedRuntimeFactory = createThreadActionsRuntime;
-    return createThreadActionsRuntime;
-  });
-  return runtimeFactoryPromise;
-}
+const runtimeFactory = createLazyLoader<ThreadActionsRuntimeFactory>(() =>
+  import('./threadActionsRuntime').then((mod) => mod.createThreadActionsRuntime),
+);
 
 /** Pre-warm the lazy actions runtime after first paint so the first action runs synchronously. */
 export function preloadThreadActionsRuntime(): Promise<unknown> {
-  return loadRuntimeFactory();
+  return runtimeFactory.load();
 }
 
 export function useThreadActions(context?: {
@@ -66,11 +60,11 @@ export function useThreadActions(context?: {
   let runtimeInstance: ReturnType<ThreadActionsRuntimeFactory> | null = null;
   function withRuntime<T>(call: (r: ReturnType<ThreadActionsRuntimeFactory>) => Promise<T>): Promise<T> {
     if (runtimeInstance) return call(runtimeInstance);
-    if (cachedRuntimeFactory) {
-      runtimeInstance = cachedRuntimeFactory({ route, router, pinia });
+    if (runtimeFactory.value) {
+      runtimeInstance = runtimeFactory.value({ route, router, pinia });
       return call(runtimeInstance);
     }
-    return loadRuntimeFactory().then((factory) => {
+    return runtimeFactory.load().then((factory) => {
       runtimeInstance ??= factory({ route, router, pinia });
       return call(runtimeInstance);
     });
@@ -128,10 +122,18 @@ export function useThreadActions(context?: {
     togglePriority: (threadId: string) => withRuntime((r) => r.togglePriority(threadId)),
     transitionThreads: (threadIds: string[], nextState: WorkflowState, label: string, snoozeUntil?: string) =>
       withRuntime((r) => r.transitionThreads(threadIds, nextState, label, snoozeUntil)),
-    addToTopic: (threadIds: string[], topicId: string) => {
+    addToTopic: async (threadIds: string[], topicId: string) => {
       const unique = Array.from(new Set(threadIds));
       const started = unique.length > 0 ? signals.getTopicsAddItems()?.(topicId, unique) : undefined;
-      return withRuntime((r) => r.addToTopic(unique, topicId, started));
+      // Attach an immediate rejection observer so a quick DB failure while the
+      // runtime chunk loads never surfaces as an unhandled rejection.
+      started?.catch(() => {});
+      try {
+        return await withRuntime((r) => r.addToTopic(unique, topicId, started));
+      } catch (runtimeError) {
+        if (started) await started;
+        throw runtimeError;
+      }
     },
     removeFromTopic: (threadIds: string[], topicId: string) =>
       withRuntime((r) => r.removeFromTopic(threadIds, topicId)),

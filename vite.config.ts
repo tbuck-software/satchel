@@ -27,9 +27,9 @@ export default defineConfig(({ mode }) => {
           __VUE_PROD_DEVTOOLS__: false,
         },
     plugins: [
-      ...(process.env.VITEST ? [] : [splitBackendBarrel()]),
       tailwindcss(),
       vue(),
+      ...(process.env.VITEST ? [] : [splitBackendBarrel()]),
       lucideInline(),
       storeModules(),
       ...(process.env.VITEST ? [] : i18nChunks({ mock: mockBackend })),
@@ -73,6 +73,8 @@ export default defineConfig(({ mode }) => {
                 ) {
                   return 'vendor-vue';
                 }
+                if (id.includes('/node_modules/vue-router/')) return 'vendor-router';
+                // Keep independently loaded feature dependencies independent.
                 if (id.includes('/node_modules/date-fns/')) return 'vendor-date';
                 // Public-suffix tables. Loaded on demand by utils/externalLinks, so
                 // this must stay a chunk of its own or it rejoins an entry.
@@ -95,7 +97,6 @@ export default defineConfig(({ mode }) => {
           }]
           : []),
         { find: /^vue-i18n$/, replacement: fileURLToPath(new URL('./src/i18n/engine.ts', import.meta.url)) },
-        { find: /^vue-router$/, replacement: fileURLToPath(new URL('./src/router/engine.ts', import.meta.url)) },
         { find: '@', replacement: fileURLToPath(new URL('./src', import.meta.url)) },
       ],
     },

@@ -10,7 +10,7 @@ keine Statusquelle.
 | 0001 | Zielbild: persönlicher Client, Open Source, kein Multi-Tenant | angenommen |
 | 0002 | Zuverlässigkeit vor Umbau: Mail-Korpus und Diagnose-Seite | angenommen |
 | 0003 | Crate-Split: `satchel-core` ohne Tauri | angenommen |
-| 0004 | Internationalisierung mit `vue-i18n`, Englisch als Default | angenommen |
+| 0004 | Internationalisierung mit `vue-i18n`, Englisch als Default | teilweise ersetzt durch 0034 |
 | 0005 | Lokale HTTP-API, CLI und Relay werden entfernt | angenommen |
 | 0006 | Mobile ist voll funktionstüchtig, nur mobil getrimmt | angenommen |
 | 0007 | Kryptografie im Prozess statt über Binaries | angenommen |
@@ -40,3 +40,4 @@ keine Statusquelle.
 | 0031 | Provider-Regeln: Weiterleiten, Beweis nach verlorener Antwort, kein Import | vorgeschlagen |
 | 0032 | Zertifikate lokaler Mailserver pinnen | angenommen |
 | 0033 | Beenden: eigenes Quit-Event, offene Dialoge, Anhänge in der lokalen Kopie | angenommen |
+| 0034 | Eigene Intl-i18n-Engine und Backend-Fehler-Chunk für den Start | angenommen |

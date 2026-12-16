@@ -1,14 +1,7 @@
 import { watch, type EffectScope } from 'vue';
 import type { Pinia } from 'pinia';
 import type { Router } from 'vue-router';
-import {
-  backendCommandsAvailable,
-  backendFinishPermissionStep,
-  backendListOpenOauthFlows,
-  backendPendingPermissionStep,
-  backendSupportsNativeCommands,
-} from '@/services/backend';
-import { useAccountsStore } from '@/stores/accounts';
+import { backendCommandsAvailable } from '@/services/backend';
 import { useAccountQuotaStore } from '@/stores/accountQuota';
 import { useAliasesStore } from '@/stores/aliases';
 import { useConnectionStore } from '@/stores/connection';
@@ -16,14 +9,12 @@ import { useContactsStore } from '@/stores/contacts';
 import { useDraftsStore } from '@/stores/drafts';
 import { useInvitesStore } from '@/stores/invites';
 import { useOutboxStore } from '@/stores/outbox';
-import { useSettingsStore } from '@/stores/settings';
-import { useShellSignalsStore } from '@/stores/shellSignals';
 import { useSignaturesStore } from '@/stores/signatures';
 import { useSmartFoldersStore } from '@/stores/smartFolders';
 import { useTemplatesStore } from '@/stores/templates';
+import { useThreadsStore } from '@/stores/threads';
 import { useTopicsStore } from '@/stores/topics';
 import { useUiStore } from '@/stores/ui';
-import { installKeyboard } from '@/composables/useKeyboard';
 import { runImapSyncOnce } from '@/composables/useMailSync';
 import { preloadThreadActionsRuntime } from '@/composables/useThreadActions';
 import { scheduleIdleWork } from '@/utils/idleWork';
@@ -31,15 +22,19 @@ import { loadOmniSearch } from '@/components/navigation/loadOmniSearch';
 import { loadPublicSuffixTable } from '@/utils/linkDomain';
 import type { Disposer } from './index';
 
+type NativeRuntimeHandle = Awaited<ReturnType<typeof import('./nativeRuntime')['startNativeRuntime']>>;
+
 export interface AppRuntimeContext {
   router: Router;
   pinia?: Pinia;
   scope: EffectScope;
   coreStoresLoad: Promise<void>;
   loadCoreStores: () => Promise<void>;
+  nativeBoot: Promise<NativeRuntimeHandle | null>;
   isDisposed: () => boolean;
   registerDisposer: (dispose: Disposer) => void;
-  attachKeyboard: (handler: (event: KeyboardEvent) => void) => void;
+  claimTopicsOwnership: () => void;
+  wasStartupTopicsSeeded: () => boolean;
 }
 
 /**
@@ -50,48 +45,71 @@ export interface AppRuntimeContext {
  * and `.ics` drop handlers load from `./nativeRuntime` and `./icsDrop`.
  */
 export async function startAppRuntime(ctx: AppRuntimeContext): Promise<void> {
-  const { router, pinia, scope, coreStoresLoad, loadCoreStores, isDisposed, registerDisposer, attachKeyboard } = ctx;
+  const {
+    router,
+    pinia,
+    scope,
+    coreStoresLoad,
+    loadCoreStores,
+    nativeBoot,
+    isDisposed,
+    registerDisposer,
+    claimTopicsOwnership,
+    wasStartupTopicsSeeded,
+  } = ctx;
 
-  const keyboard = installKeyboard({ router, pinia });
-  keyboard.mount();
-  registerDisposer(() => keyboard.dispose());
-  attachKeyboard(keyboard.handleKeyDown);
-
-  const accountsStore = useAccountsStore(pinia);
   const accountQuotaStore = useAccountQuotaStore(pinia);
   const aliasesStore = useAliasesStore(pinia);
   const signaturesStore = useSignaturesStore(pinia);
   const templatesStore = useTemplatesStore(pinia);
   const smartFoldersStore = useSmartFoldersStore(pinia);
+  const threadsStore = useThreadsStore(pinia);
   const topicsStore = useTopicsStore(pinia);
   const draftsStore = useDraftsStore(pinia);
   const invitesStore = useInvitesStore(pinia);
   const outboxStore = useOutboxStore(pinia);
   const connectionStore = useConnectionStore(pinia);
   const contactsStore = useContactsStore(pinia);
-  const settingsStore = useSettingsStore(pinia);
-  const signals = useShellSignalsStore(pinia);
   const ui = useUiStore(pinia);
 
-  // Topics show directly in the Inbox folder section; start loading them
-  // alongside the first thread page rather than behind wizard recovery.
-  const topicsLoad = topicsStore.load();
   // Warm the lazy thread-actions runtime right after first paint so the first
   // click or programmatic action enters synchronously without a chunk race.
-  void preloadThreadActionsRuntime();
+  void preloadThreadActionsRuntime().catch(() => {});
 
-  // Lazy-install failure toasts only when the outbox actually carries a failed
-  // item, so a healthy cold start never loads failure-toast code or copy.
+  // Observe queue transitions from startup so mobile standing failures stay
+  // suppressed, while the very first new failure after a healthy startup still
+  // produces a toast once the lazy presentation composable loads.
   let queueFailureInstalled = false;
+  let mobileStandingSeeded = false;
+  let mobileStandingIds = new Set<string>();
   scope.run(() => {
     watch(
-      () => signals.outboxItems.some((item) => ['failed', 'delivery_unknown', 'delivered'].includes(item.status)),
-      (hasFailed) => {
-        if (!hasFailed || queueFailureInstalled) return;
+      () => [
+        outboxStore.loadedOnce,
+        outboxStore.items
+          .filter((item) => ['failed', 'delivery_unknown', 'delivered'].includes(item.status))
+          .map((item) => `${item.id}:${item.status}`),
+      ] as const,
+      ([loadedOnce, failureIds]) => {
+        if (queueFailureInstalled) return;
+        if (ui.isMobile && !mobileStandingSeeded) {
+          mobileStandingIds = new Set(failureIds);
+          if (loadedOnce) mobileStandingSeeded = true;
+          return;
+        }
+        if (failureIds.length === 0) return;
         queueFailureInstalled = true;
-        void import('@/composables/useQueueFailureToasts').then(({ useQueueFailureToasts }) => {
-          if (!isDisposed()) scope.run(() => useQueueFailureToasts(router));
-        });
+        const seed = {
+          initialSeenIds: new Set(mobileStandingIds),
+          standingSeeded: mobileStandingSeeded,
+        };
+        void import('@/composables/useQueueFailureToasts')
+          .then(({ useQueueFailureToasts }) => {
+            if (!isDisposed()) scope.run(() => useQueueFailureToasts(router, seed));
+          })
+          .catch(() => {
+            queueFailureInstalled = false;
+          });
       },
       { immediate: true },
     );
@@ -115,9 +133,15 @@ export async function startAppRuntime(ctx: AppRuntimeContext): Promise<void> {
       if (!backendCommandsAvailable() || connectionStore.retrying) return;
       connectionStore.retrying = true;
       try {
-        // Auxiliary lists report into the same banner; its retry must reach them.
+        // Auxiliary lists and the open conversation report into the same banner;
+        // Retry must reach all of them.
+        const retryMessages = connectionStore.backendErrorFor('messages') && threadsStore.activeThreadId
+          ? import('@/stores/messages').then(({ useMessagesStore }) =>
+            useMessagesStore(pinia).loadByThread(threadsStore.activeThreadId))
+          : undefined;
         await Promise.all([
           loadCoreStores(),
+          retryMessages,
           accountQuotaStore.load(),
           outboxStore.load(),
           connectionStore.backendErrorFor('drafts') ? draftsStore.load() : undefined,
@@ -137,44 +161,11 @@ export async function startAppRuntime(ctx: AppRuntimeContext): Promise<void> {
     });
   });
 
-  // Start native Tauri orchestration concurrently on native shells so cold-start
-  // notification clicks and event buffering never wait behind store loads.
-  const nativeBoot = backendSupportsNativeCommands()
-    ? import('./nativeRuntime')
-      .then(({ startNativeRuntime }) => {
-        if (isDisposed()) return null;
-        return startNativeRuntime({
-          router,
-          pinia,
-          scope,
-          coreStoresLoad,
-          isDisposed,
-          registerDisposer,
-        });
-      })
-      .catch((error) => {
-        console.warn('native runtime failed to start', error);
-        return null;
-      })
-    : Promise.resolve(null);
-
   // Labs: the flags and the experiments' code load behind an import, so a
   // switched-off experiment costs startup nothing (`@/labs/runtime`).
   void import('@/labs/runtime').then(({ startLabs }) => {
     if (!isDisposed()) registerDisposer(startLabs());
   }).catch((error) => console.warn('labs failed to start', error));
-
-  // Asked before the wizard can consume it, on every start. `null`: the lookup failed,
-  // which says nothing about whether something is waiting.
-  const wizardRecovery = (async () => {
-    const firstRun = !settingsStore.onboardingComplete;
-    const [step, flows] = await Promise.all([
-      backendPendingPermissionStep(),
-      // A first sign-in still open has its placeholder account but no optional step yet.
-      firstRun ? backendListOpenOauthFlows() : Promise.resolve([]),
-    ]);
-    return { step, signingIn: flows.some((flow) => !flow.permission_step) };
-  })().catch(() => null);
 
   const nativeHandle = await nativeBoot;
   if (isDisposed()) return;
@@ -199,29 +190,14 @@ export async function startAppRuntime(ctx: AppRuntimeContext): Promise<void> {
   });
   registerDisposer(cancelInteractionPrefetch);
 
-  const recovery = await wizardRecovery;
-  if (isDisposed()) return;
-  if (recovery) {
-    const stepAccount = recovery.step
-      && accountsStore.accounts.some((account) => account.id === recovery.step?.account_id);
-    // Its account is gone: nothing to show, and the record must not wait forever.
-    if (recovery.step && !stepAccount) {
-      void backendFinishPermissionStep(recovery.step.account_id, recovery.step.state).catch(() => undefined);
-    }
-    if (!settingsStore.onboardingComplete) {
-      if (accountsStore.accounts.length > 0 && !stepAccount && !recovery.signingIn) {
-        settingsStore.completeOnboarding();
-      }
-    } else if (stepAccount && !ui.accountSetupOpen) {
-      // The wizard finds its consent again and shows that step.
-      ui.openAccountSetup();
-    }
-  }
-
   registerDisposer(() => {
     outboxStore.stop();
-    connectionStore.stop();
   });
+
+  // Claim ownership of topic list publication before auxiliary store loads so
+  // the startup seed can never overwrite a newer mutation or delete. Avoid a
+  // duplicate `list_topics` round trip when startup already populated it cleanly.
+  claimTopicsOwnership();
 
   // Initialise auxiliary stores in parallel; failures are non-fatal.
   await Promise.allSettled([
@@ -230,12 +206,11 @@ export async function startAppRuntime(ctx: AppRuntimeContext): Promise<void> {
     signaturesStore.load(),
     templatesStore.load(),
     smartFoldersStore.load(),
-    topicsLoad,
+    wasStartupTopicsSeeded() ? Promise.resolve() : topicsStore.load(),
     contactsStore.load(),
     draftsStore.load(),
     invitesStore.load(),
     outboxStore.start(),
-    connectionStore.start(),
   ]);
   if (isDisposed()) return;
   void contactsStore.refreshLocalAvatars();

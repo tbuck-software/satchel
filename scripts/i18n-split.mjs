@@ -165,7 +165,12 @@ export function moduleKeys(file, index) {
   const mentioned = relative in NOT_KEYS
     ? [...messageKeys([file])].flatMap((key) => index.expand(key, false))
     : keyMentions(file, index);
-  const keys = [...mentioned].filter((key) => !(key in LAZY_COMMAND_KEYS) && !isLazyBackendError(key));
+  const directTranslated = new Set(
+    [...messageKeys([file])].flatMap((key) => index.expand(key, false)),
+  );
+  const keys = [...mentioned].filter(
+    (key) => !(key in LAZY_COMMAND_KEYS) && (!isLazyBackendError(key) || directTranslated.has(key)),
+  );
   for (const key of KEYS_BY_OWNER.get(relative) ?? []) if (index.has(key)) keys.push(key);
   return keys;
 }
@@ -268,6 +273,9 @@ export function computeSplit(allKeys, options = {}) {
   for (const key of index.expand(TRAY_MOCK_MESSAGE_PREFIX, false)) elsewhere.add(key);
 
   const startup = mentions(startupModules);
+  for (const key of startup) {
+    if (isLazyBackendError(key)) startup.delete(key);
+  }
   const rust = rustKeys(index);
   const unmentioned = [];
   for (const key of keys) {

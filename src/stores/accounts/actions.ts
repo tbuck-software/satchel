@@ -15,6 +15,7 @@ import {
   type BackendAccountVisibilityStatus,
 } from '@/services/backend';
 import { t } from '@/i18n/runtime';
+import { ensureBackendErrorMessages } from '@/utils/backendErrors';
 import { useToast } from '@/composables/useToast';
 import type { OAuthPurpose } from '@/utils/oauthGrants';
 
@@ -149,6 +150,7 @@ export function createAccountActions({
         return result.result ?? undefined;
       }
       if (result.status === 'failed') {
+        await ensureBackendErrorMessages();
         // The cause keeps the key, which says whether the user said no.
         throw new Error(t('settings.accounts.reauth.failed', {
           error: translateBackendError(result.error) || t('errors.backendUnknown'),
