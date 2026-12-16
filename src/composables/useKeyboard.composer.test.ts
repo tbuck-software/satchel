@@ -51,6 +51,9 @@ vi.mock('@/stores/settings', () => ({ useSettingsStore: () => harness.settings }
 vi.mock('@/stores/threads', () => ({ useThreadsStore: () => harness.threads }));
 vi.mock('@/stores/topics', () => ({ useTopicsStore: () => ({ openPicker: vi.fn() }) }));
 vi.mock('@/stores/composer', () => ({ useComposerStore: () => harness.composer }));
+vi.mock('@/stores/shellSignals', () => ({
+  useShellSignalsStore: () => ({ get composerOpen() { return harness.composer.isOpen; } }),
+}));
 vi.mock('./useThreadActions', () => ({ useThreadActions: () => harness.actions }));
 vi.mock('./useListKeyboardNavigation', () => ({
   moveListKeyboardFocus: () => false,

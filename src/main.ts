@@ -8,8 +8,6 @@ import './styles/tokens.css';
 import './styles/tailwind.css';
 import './styles/base.css';
 import './styles/transitions.css';
-import { installCommandFailureDiagnostics } from '@/utils/commandFailureDiagnostics';
-import { installInteractionDiagnostics } from '@/utils/diagnostics';
 import { installGlobalErrorHandlers } from '@/utils/globalErrors';
 import { installFocusReturn } from '@/utils/focusReturn';
 import { renderUnsupportedRuntimeNotice, supportsRequiredCss } from '@/utils/webviewSupport';
@@ -92,14 +90,17 @@ function mountApp() {
 
   configureRuntimeShell();
   installKeyboardInset();
-  installInteractionDiagnostics();
   installFocusReturn();
-  installCommandFailureDiagnostics();
   const app = createApp(App).use(createPinia()).use(i18n).use(router);
   installGlobalErrorHandlers(app, {
     openDiagnostics: () => router.push({ name: 'settings', query: { section: 'diagnostics' } }),
   });
-  void router.isReady().then(() => app.mount('#app'));
+  void router.isReady().then(() => {
+    app.mount('#app');
+    void import('@/bootstrap/diagnostics')
+      .then(({ installDiagnostics }) => installDiagnostics())
+      .catch(() => {});
+  });
 }
 
 void i18nReady.then(mountApp);

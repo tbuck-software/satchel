@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, inject, ref, shallowRef } from 'vue';
+import { computed, inject, ref, shallowRef } from 'vue';
 import { LIST_HIGHLIGHT_TERMS } from '@/composables/listHighlight';
 import { highlightMatches } from '@/utils/highlight';
 import { useI18n } from 'vue-i18n';
@@ -14,36 +14,23 @@ import ListRowMeta from '@/components/ui/ListRowMeta.vue';
 import CountBadge from '@/components/ui/CountBadge.vue';
 import ThreadListQuickActions from '@/components/mail/ThreadListQuickActions.vue';
 import { useThreadActions } from '@/composables/useThreadActions';
-import { useShortcutHints } from '@/composables/useShortcutHints';
-import { useMessageLinks } from '@/composables/useMessageLinks';
-import { useToast } from '@/composables/useToast';
 import { useRowSwipe } from '@/composables/useRowSwipe';
 import { useThreadsStore } from '@/stores/threads';
 import { useUiStore } from '@/stores/ui';
-import { useTopicsStore } from '@/stores/topics';
+import { useShellSignalsStore } from '@/stores/shellSignals';
 import { useAccountsStore } from '@/stores/accounts';
-import { useFollowUpsStore } from '@/stores/followUps';
 import { isOwnEmail, participantDisplayName } from '@/utils/mailIdentity';
-import { transportErrorLabel } from '@/utils/transportLabels';
 import { anchorFromEvent } from '@/utils/eventAnchor';
 import type { AnchorBox } from '@/utils/popoverPlacement';
 import { startThreadDrag } from '@/utils/appDrag';
-import { offersNotSpam } from '@/utils/threadList';
 import { defineAsyncSurface } from '@/composables/useFocusReturn';
 
-// Both menus mount on first use (see `contextMenuMounted`), so neither is
-// loaded with the list.
-// Resolve the items before mounting the menu, which measures and focuses them.
-const MenuItem = shallowRef<typeof import('@/components/ui/MenuItem.vue')['default']>();
-const ContextMenu = defineAsyncSurface(async () => {
-  const [menu, item] = await Promise.all([
-    import('@/components/ui/ContextMenu.vue'),
-    import('@/components/ui/MenuItem.vue'),
-  ]);
-  MenuItem.value = item.default;
-  return menu.default;
-}, { transient: true });
-const SenderFilingMenu = defineAsyncComponent(() => import('@/components/mail/SenderFilingMenu.vue'));
+// The context menu and its sender submenu mount on first right-click so their
+// markup, shortcut hints and filing handlers stay out of the startup bundle.
+const ThreadRowContextMenu = defineAsyncSurface(
+  () => import('@/components/mail/ThreadRowContextMenu.vue'),
+  { transient: true },
+);
 
 defineOptions({ inheritAttrs: false });
 
@@ -66,25 +53,13 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 const threadActions = useThreadActions();
-const messageLinks = useMessageLinks();
 const threadsStore = useThreadsStore();
-const topicsStore = useTopicsStore();
+const signals = useShellSignalsStore();
 const accounts = useAccountsStore();
-const followUps = useFollowUpsStore();
-const { hint } = useShortcutHints();
-const toast = useToast();
 const ui = useUiStore();
 const contextMenuOpen = ref(false);
 const contextMenuAnchor = ref<AnchorBox | null>(null);
-const senderMenuAnchor = ref<AnchorBox | null>(null);
-/*
- * The menus mount on first use and stay for the row's lifetime, so closing
- * still plays their transition. Mounting both up front cost every visible row
- * two Teleports, two Transitions and their watchers for a menu that is rarely
- * opened.
- */
 const contextMenuMounted = ref(false);
-const senderMenuMounted = ref(false);
 
 const primaryParticipantName = computed(() => {
   const participant = props.thread.participants[0];
@@ -202,7 +177,7 @@ const snippetSegments = computed(() => highlightMatches(visibleSnippet.value, hi
 const inLater = computed(() => threadsStore.workflowFilter === 'later');
 const followUp = computed(() =>
   inLater.value && props.thread.workflowState === 'waiting'
-    ? followUps.forThread(props.thread.id)
+    ? signals.followUpForThread(props.thread.id)
     : null,
 );
 /** In Later, when the mail comes back or since when it waits — what the row is there for. */
@@ -286,9 +261,8 @@ function emitCheck(event: MouseEvent) {
   });
 }
 
-// Weak: a row outlives what its menus opened from.
+// Weak: a row outlives what its menu opened from.
 const contextMenuTrigger = shallowRef<WeakRef<HTMLElement> | null>(null);
-const senderMenuTrigger = shallowRef<WeakRef<HTMLElement> | null>(null);
 
 function openContextMenu(event: MouseEvent) {
   contextMenuTrigger.value = new WeakRef(event.currentTarget as HTMLElement);
@@ -298,27 +272,12 @@ function openContextMenu(event: MouseEvent) {
     right: event.clientX,
     bottom: event.clientY,
   };
-  senderMenuAnchor.value = null;
   contextMenuMounted.value = true;
   contextMenuOpen.value = true;
 }
 
 function closeContextMenu() {
-  senderMenuAnchor.value = null;
   contextMenuOpen.value = false;
-}
-
-function openSenderMenu(event: MouseEvent) {
-  const element = event.currentTarget as HTMLElement;
-  senderMenuTrigger.value = new WeakRef(element);
-  const trigger = element.getBoundingClientRect();
-  senderMenuMounted.value = true;
-  senderMenuAnchor.value = {
-    left: trigger.left,
-    top: trigger.top - 6,
-    right: trigger.right,
-    bottom: trigger.bottom,
-  };
 }
 
 function targetThreadIds(): string[] {
@@ -331,89 +290,14 @@ function actionThreadIds(ids = targetThreadIds()): string[] {
   return ids;
 }
 
-const targetsAreDone = computed(() => {
-  const ids = targetThreadIds();
-  return ids.length === 1 ? isDone.value : threadActions.allDone(ids);
-});
-
-async function togglePinned() {
-  closeContextMenu();
-  await threadActions.setPinned(actionThreadIds(), !props.thread.isStarred);
-}
-
-async function toggleAside() {
-  closeContextMenu();
-  const ids = actionThreadIds();
-  if (props.thread.workflowState === 'aside') await threadActions.moveToInbox(ids);
-  else await threadActions.setAside(ids);
-}
-
-/** Done, or back to the Inbox when every target is done already. */
 async function markDone() {
   closeContextMenu();
   await threadActions.toggleDone(actionThreadIds());
 }
 
-const showNotSpam = computed(() => offersNotSpam(props.thread, threadsStore.mailboxFilter));
-
-async function markNotSpam() {
-  closeContextMenu();
-  await threadActions.markNotSpam(actionThreadIds());
-}
-
-async function toggleRead() {
-  closeContextMenu();
-  await threadActions.setRead(actionThreadIds(), isUnread.value);
-}
-
-function copyLink() {
-  closeContextMenu();
-  void messageLinks.copy(props.thread.id);
-}
-
-function fileTo() {
-  closeContextMenu();
-  const selected = threadsStore.selectedThreadIds;
-  const itemIds = selected.includes(props.thread.id) ? [...selected] : [props.thread.id];
-  topicsStore.openPicker({ itemType: 'thread', itemIds });
-}
-
-async function toggleThreadPriority() {
-  closeContextMenu();
-  threadsStore.adoptListedThreads([props.thread.id]);
-  await threadActions.togglePriority(props.thread.id);
-}
-
-async function cancelFollowUp() {
-  closeContextMenu();
-  await followUps.cancel(props.thread.id);
-}
-
-/** Both open the reminder picker where the menu was: one set of presets, one date parser. */
-function pickFollowUp() {
-  const anchor = contextMenuAnchor.value;
-  closeContextMenu();
-  ui.openReminderPicker([], {
-    anchor,
-    choice: { title: followUp.value ? t('thread.followUp.change') : t('thread.followUp.set'), onChoose: (date) => void applyFollowUp(date) },
-  });
-}
-
 function pickSnooze(anchor: AnchorBox | null = contextMenuAnchor.value) {
   closeContextMenu();
   ui.openReminderPicker(actionThreadIds(), { anchor });
-}
-
-async function applyFollowUp(date: string) {
-  try {
-    await followUps.schedule(props.thread.id, date);
-    toast.success(t('thread.followUp.scheduled', {
-      date: localeFormatter('followUpScheduled', { day: '2-digit', month: 'short' })
-        .format(new Date(date)),
-    }));
-  } catch (err) {
-    toast.error(t('thread.followUp.failed', { detail: transportErrorLabel(err) }));
-  }
 }
 
 function quickAction(action: 'snooze' | 'done', event: MouseEvent) {
@@ -608,95 +492,15 @@ function onDragStart(event: DragEvent) {
     </div>
     </div>
   </article>
-  <ContextMenu
+  <ThreadRowContextMenu
     v-if="contextMenuMounted"
     :open="contextMenuOpen"
+    :thread="props.thread"
     :anchor="contextMenuAnchor"
     :return-to="contextMenuTrigger"
-    :label="$t('thread.row.menuLabel')"
+    :primary-email="primaryParticipantEmail"
     @close="closeContextMenu"
-  >
-    <div class="menu-group" @mouseenter="senderMenuAnchor = null">
-      <MenuItem
-        :icon="targetsAreDone ? 'inbox' : 'check'"
-        :label="targetsAreDone ? $t('thread.actions.moveToInbox') : $t('common.done')"
-        :shortcut="hint(targetsAreDone ? 'moveInbox' : 'markDone')"
-        @select="markDone"
-      />
-      <MenuItem
-        icon="clock"
-        :label="$t('thread.actions.snooze')"
-        :shortcut="hint('moveSnoozed')"
-        @select="pickSnooze()"
-      />
-      <MenuItem
-        :icon="props.thread.workflowState === 'aside' ? 'inbox' : 'aside'"
-        :label="props.thread.workflowState === 'aside' ? $t('thread.actions.moveToInbox') : $t('thread.actions.setAside')"
-        :shortcut="hint(props.thread.workflowState === 'aside' ? 'moveInbox' : 'setAside')"
-        @select="toggleAside"
-      />
-      <MenuItem
-        :icon="props.thread.isStarred ? 'unpin' : 'pin'"
-        :label="props.thread.isStarred ? $t('thread.actions.unpinMenu') : $t('thread.actions.pin')"
-        :shortcut="hint('pin')"
-        @select="togglePinned"
-      />
-      <MenuItem
-        :icon="isUnread ? 'envelope-open' : 'envelope'"
-        :label="isUnread ? $t('thread.actions.markRead') : $t('thread.actions.markUnread')"
-        :shortcut="hint('toggleRead')"
-        @select="toggleRead"
-      />
-      <MenuItem
-        icon="bell"
-        :label="followUp ? $t('thread.followUp.change') : $t('thread.followUp.set')"
-        :shortcut="hint('followUp')"
-        @select="pickFollowUp()"
-      />
-      <MenuItem v-if="followUp" icon="check" :label="$t('thread.followUp.done')" @select="cancelFollowUp" />
-      <MenuItem v-if="showNotSpam" icon="inbox" :label="$t('thread.actions.notSpam')" :shortcut="hint('markNotSpam')" @select="markNotSpam" />
-    </div>
-
-    <div class="menu-group" @mouseenter="senderMenuAnchor = null">
-      <MenuItem
-        icon="bolt"
-        :label="$t('thread.actions.priority')"
-        :checked="props.thread.priority >= 2"
-        :shortcut="hint('priority')"
-        @select="toggleThreadPriority"
-      />
-      <MenuItem icon="topic" :label="$t('thread.actions.fileTo')" :shortcut="hint('fileTo')" @select="fileTo" />
-      <MenuItem icon="link" :label="$t('thread.link.copy')" :shortcut="hint('copyLink')" @select="copyLink" />
-    </div>
-
-    <div class="menu-group">
-      <MenuItem
-        icon="person"
-        :label="$t('thread.row.sender')"
-        submenu
-        :expanded="senderMenuAnchor !== null"
-        @mouseenter="openSenderMenu"
-        @select="openSenderMenu"
-      />
-    </div>
-  </ContextMenu>
-
-  <ContextMenu
-    v-if="senderMenuMounted"
-    :open="contextMenuOpen && senderMenuAnchor !== null"
-    :anchor="senderMenuAnchor"
-    :return-to="senderMenuTrigger"
-    :label="$t('thread.row.senderMenuLabel', { email: primaryParticipantEmail })"
-    nested
-    :width="224"
-    @close="senderMenuAnchor = null"
-  >
-    <SenderFilingMenu
-      :account-id="props.thread.accountId"
-      :email="primaryParticipantEmail"
-      @close="closeContextMenu"
-    />
-  </ContextMenu>
+  />
 </template>
 
 <style scoped>

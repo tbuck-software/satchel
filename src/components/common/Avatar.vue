@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { resolveSenderAvatar } from '@/services/senderAvatar';
-import { useContactsStore } from '@/stores/contacts';
+import { useShellSignalsStore } from '@/stores/shellSignals';
 
 const props = defineProps<{
   name: string;
@@ -10,11 +10,11 @@ const props = defineProps<{
   size?: number;
 }>();
 
-const contacts = useContactsStore();
+const signals = useShellSignalsStore();
 const sizeVal = computed(() => props.size ?? 32);
 const imageFailed = ref(false);
 const imageWidth = ref(0);
-const contact = computed(() => contacts.findByEmail(props.email));
+const contact = computed(() => signals.findContactByEmail(props.email));
 const avatar = computed(() =>
   resolveSenderAvatar({
     name: contact.value?.display_name || props.name,

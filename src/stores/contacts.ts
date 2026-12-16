@@ -1,5 +1,6 @@
 import { computed, ref } from 'vue';
-import { defineStore } from 'pinia';
+import { defineStore, storeToRefs } from 'pinia';
+import { useShellSignalsStore } from './shellSignals';
 import {
   backendDeleteContact,
   backendListContacts,
@@ -21,7 +22,7 @@ export interface ContactAvatarSyncSummary {
 }
 
 export const useContactsStore = defineStore('contacts', () => {
-  const contacts = ref<BackendContact[]>([]);
+  const { contactItems: contacts } = storeToRefs(useShellSignalsStore());
   const loaded = ref(false);
   const loading = ref(false);
   /** Why the address book is empty, when it is empty for a reason. */

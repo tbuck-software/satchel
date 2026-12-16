@@ -8,8 +8,12 @@ import type { SenderPreference as WireSenderPreference } from './generated/app/c
 import type { OptionalWireFields } from './wireTypes';
 // Auto-split from services/backend.ts — domain module.
 import { invoke } from './core';
-import type { BackendRuntimeCapabilities } from './core';
 import type { BackendBlockedSender } from './system';
+export {
+  backendListSmartInboxSummary,
+  backendRuntimeCapabilities,
+  backendGetSenderPreference,
+} from './startupReads';
 
 export type BackendSmartInboxPreview = WireSmartInboxPreviewDto;
 
@@ -55,15 +59,6 @@ export async function backendRecordFrontendDiagnostic(input: {
 }
 
 
-export async function backendListSmartInboxSummary(
-  accountId?: string | null,
-): Promise<BackendSmartInboxSummary> {
-  return invoke<BackendSmartInboxSummary>('list_smart_inbox_summary', {
-    accountId: accountId ?? null,
-  });
-}
-
-
 export async function backendSetSenderPreference(input: {
   accountId: string;
   senderEmail: string;
@@ -81,14 +76,6 @@ export async function backendSetSenderPreference(input: {
 }
 
 export type BackendSenderPreference = RefinedWireFields<WireSenderPreference, { category: 'personal' | 'updates' | 'promotions' | 'social' | null }>;
-
-
-/** Current filing of a sender, across all accounts. */
-export async function backendGetSenderPreference(
-  senderEmail: string,
-): Promise<BackendSenderPreference> {
-  return invoke<BackendSenderPreference>('get_sender_preference', { senderEmail });
-}
 
 
 /** One thread in list shape — for hits outside the loaded list (search). */
@@ -109,10 +96,6 @@ export async function backendUnblockSender(id: string): Promise<void> {
   return invoke<void>('unblock_sender', { id });
 }
 
-
-export async function backendRuntimeCapabilities(): Promise<BackendRuntimeCapabilities> {
-  return invoke<BackendRuntimeCapabilities>('runtime_capabilities');
-}
 
 /**
  * Hold the process open on Android so IMAP IDLE keeps its connection.

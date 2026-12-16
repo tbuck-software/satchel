@@ -41,9 +41,11 @@ export type BackendPendingPermissionStep = import('./generated/app/commands/oaut
 export type BackendOpenOauthFlow = WireOpenOAuthFlow;
 
 
-export async function backendListAccounts(): Promise<BackendAccount[]> {
-  return invoke<BackendAccount[]>('list_accounts');
-}
+export {
+  backendListAccounts,
+  backendGetAccountVisibility,
+  backendRunImapSync,
+} from './startupReads';
 
 
 export async function backendAddAccount(payload: {
@@ -213,21 +215,6 @@ export async function backendSyncGroupware(
 }
 
 
-/** `manual`: a person asked. Timers and resume leave it out, and an account whose server rejected its credentials is then not tried again. */
-export async function backendRunImapSync(options?: { manual?: boolean }): Promise<{
-  accounts_synced: number;
-  accounts_failed: number;
-  folders_synced: number;
-  messages_synced: number;
-  backfill_pending_accounts: number;
-  backfill_remaining_messages: number;
-  backfill_total_messages: number;
-  failures: string[];
-}> {
-  return invoke('run_imap_sync', { manual: options?.manual ?? false });
-}
-
-
 export async function backendTestImapConnection(payload: {
   email: string;
   config: Record<string, unknown>;
@@ -350,10 +337,6 @@ export async function backendOauthStatus(accountId: string): Promise<BackendOaut
 
 export type BackendAccountVisibilityPolicy = import('./generated/core/db/account_visibility/AccountVisibilityPolicy').AccountVisibilityPolicy;
 export type BackendAccountVisibilityStatus = import('./generated/app/commands/accounts/AccountVisibilityStatus').AccountVisibilityStatus;
-
-export function backendGetAccountVisibility(): Promise<BackendAccountVisibilityStatus[]> {
-  return invoke('get_account_visibility');
-}
 
 export function backendSetAccountVisibility(accountId: string, policy: BackendAccountVisibilityPolicy): Promise<void> {
   return invoke('set_account_visibility', { accountId, policy });

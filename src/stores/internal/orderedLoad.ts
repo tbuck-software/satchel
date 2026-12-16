@@ -1,10 +1,13 @@
-import { ref } from 'vue';
+import { ref, type Ref } from 'vue';
 
 /** Lists wait for writes, then retry if a write overlaps their snapshot. Only
  * the newest request owns publication, loading and errors. Kept per store/scope. */
-export function orderedLoad(scope: () => string = () => '') {
-  const loading = ref(false);
-  const loadFailed = ref(false);
+export function orderedLoad(
+  scope: () => string = () => '',
+  refs?: { loading?: Ref<boolean>; loadFailed?: Ref<boolean> },
+) {
+  const loading = refs?.loading ?? ref(false);
+  const loadFailed = refs?.loadFailed ?? ref(false);
   let request = 0;
   let revision = 0;
   const writes = new Set<Promise<unknown>>();

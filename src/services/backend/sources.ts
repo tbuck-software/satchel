@@ -40,7 +40,7 @@ export type SourceCapabilities = WireSourceCapabilities;
 export async function backendListSources():Promise<BackendSource[]>{return invoke('list_sources')}
 
 
-export async function backendGetSourceCapabilities():Promise<Record<string,SourceCapabilities>>{return invoke('get_source_capabilities')}
+export { backendGetSourceCapabilities } from './startupReads';
 
 
 export type OpmlImportSummary = WireOpmlImportSummary;

@@ -60,127 +60,29 @@ export const STARTUP = {
   rustSources: ['src-tauri/src', 'crates/satchel-core/src'],
 };
 
-const settings = (/** @type {string[]} */ ...names) => names.map((name) => `src/components/settings/${name}.vue`);
-const ONBOARDING = 'src/components/onboarding/OnboardingFlow.vue';
-const ACCOUNT_SETUP = [ONBOARDING, ...settings('AccountDetail')];
-const CONNECTION_FORMS = settings('AccountDetail', 'AccountSecuritySettings');
-const SERVER_RULES = settings('ServerRulesSettings', 'ApiServerRules', 'VacationSettings', 'RuleBuilder');
-/** The queue's own server-rule sync reports into these lists. */
-const SERVER_RULES_QUEUE = [...SERVER_RULES, 'src/components/layout/SyncFailures.vue', 'src/views/OutboxView.vue'];
-const BACKUP = settings('BackupExport');
-const PGP_KEYS = settings('PgpKeysSettings');
-const PGP_UNLOCK = [...PGP_KEYS, 'src/composables/useMessageSecurityActions.ts'];
-const SIGNATURE_FORMS = [ONBOARDING, ...settings('SignaturesEditor')];
-const TASK_WRITES = [
-  'src/components/tasks/TaskEditorDialog.vue',
-  'src/components/tasks/TasksSidebar.vue',
-  'src/components/tasks/taskActions.ts',
-  'src/views/TasksView.vue',
-];
+/**
+ * Dedicated lazy boundary that owns every `backend.errors.*` key beyond the
+ * two core fallbacks kept at startup (`unexpected` and `desktopUnavailable`).
+ * Loaded on demand on the first backend failure or stored error render.
+ */
+export const BACKEND_ERROR_BOUNDARY = 'src/utils/backendErrorMessages.ts';
+export const STARTUP_BACKEND_ERROR_KEYS = new Set([
+  'backend.errors.unexpected',
+  'backend.errors.desktopUnavailable',
+]);
 
-/** @param {string | string[]} owners @param {string[]} names */
-const owned = (owners, ...names) => Object.fromEntries(names.map((name) => [`backend.errors.${name}`, owners]));
+/** @param {string} key */
+function isLazyBackendError(key) {
+  return key.startsWith('backend.errors.') && !STARTUP_BACKEND_ERROR_KEYS.has(key);
+}
 
 /** Command errors whose callers load their own catalogue before invoking them.
- * An owner is a module that sends such a command or shows its stored failure;
- * list every one, since the key ships only with them. A key any startup or
- * background path can report stays out of this table.
+ * Now that all non-fallback `backend.errors.*` keys live in the dedicated
+ * on-demand `utils.backendErrorMessages` chunk, this table stays empty unless
+ * a non-`backend.errors.*` key needs explicit lazy ownership.
  * @type {Record<string, string | string[]>}
  */
-export const LAZY_COMMAND_KEYS = {
-  'backend.errors.archiveUnreadable': 'src/components/mail/ArchivePreview.vue',
-  'backend.errors.archiveEntryEncrypted': 'src/components/mail/ArchivePreview.vue',
-  'backend.errors.archiveEntryTooLarge': 'src/components/mail/ArchivePreview.vue',
-  'backend.errors.archiveEntryUnsupported': 'src/components/mail/ArchivePreview.vue',
-  'backend.errors.outboxMailCannotBeRequeued': 'src/views/OutboxView.vue',
-  // Only the calendar's own writes can fail with these.
-  'backend.errors.calendarOccurrenceInvalid': 'src/views/CalendarView.vue',
-  'backend.errors.calendarScopeRequired': 'src/views/CalendarView.vue',
-  'backend.errors.calendarSplitPending': 'src/views/CalendarView.vue',
-  'backend.errors.calendarSplitAttention': 'src/views/CalendarView.vue',
-  'backend.errors.calendarSeriesLocked': 'src/views/CalendarView.vue',
-  'backend.errors.calendarRecurrenceInvalid': 'src/views/CalendarView.vue',
-  'backend.errors.calendarReminderInvalid': 'src/views/CalendarView.vue',
-  'backend.errors.calendarReminderOutlookLimit': 'src/views/CalendarView.vue',
-  'backend.errors.calendarReminderGoogleLimit': 'src/views/CalendarView.vue',
-  'backend.errors.notificationSettingsUnavailable': 'src/components/settings/CalendarSettings.vue',
-  'backend.errors.exactAlarmSettingsUnavailable': 'src/components/settings/CalendarSettings.vue',
-  'backend.errors.calendarTimeZoneInvalid': 'src/views/CalendarView.vue',
-  'backend.errors.googleCalendarWriteAccessMissing': 'src/views/CalendarView.vue',
-  'backend.errors.googleEventChangedRemotely': 'src/views/CalendarView.vue',
-  'backend.errors.calendarEventReadOnly': 'src/views/CalendarView.vue',
-  'backend.errors.calendarRichDescriptionReadOnly': 'src/views/CalendarView.vue',
-  // Raised only by a dialog's own command; the queue and OAuth recovery keys stay in startup.
-  'backend.errors.contactExportFormatInvalid': 'src/components/contacts/ContactTransferDialog.vue',
-  'backend.errors.contactEmpty': 'src/components/contacts/ContactEditorDialog.vue',
-  'backend.errors.contactEmailInUse': 'src/components/contacts/ContactEditorDialog.vue',
-  'backend.errors.contactGraphEmailLimit': 'src/components/contacts/ContactEditorDialog.vue',
-  'backend.errors.contactGraphAddressLimit': 'src/components/contacts/ContactEditorDialog.vue',
-  'backend.errors.contactBelongsToCard': 'src/views/ContactsView.vue',
-  'backend.errors.contactCreateUncertain': 'src/views/ContactsView.vue',
-  'backend.errors.contactChangedMeanwhile': 'src/components/contacts/ContactEditorDialog.vue',
-  'backend.errors.contactGroupName': 'src/components/contacts/ContactGroupsDialog.vue',
-  'backend.errors.contactGroupMissing': 'src/components/contacts/ContactGroupsDialog.vue',
-  'backend.errors.contactGroupReadOnly': ['src/components/contacts/ContactGroupsDialog.vue', 'src/components/contacts/ContactEditorDialog.vue'],
-  'backend.errors.contactGroupConflict': 'src/components/contacts/ContactGroupsDialog.vue',
-  'backend.errors.contactGroupFailed': 'src/components/contacts/ContactGroupsDialog.vue',
-  // Server rules and automatic replies use the same provider grant.
-  ...owned(settings('ApiServerRules', 'VacationSettings'), 'oauthRulesPermissionRequired'),
-  ...owned(settings('ApiServerRules'), 'serverRules.noConflict',
-    'serverRules.forwardHeld', 'serverRules.forwardRefused'),
-  ...owned(settings('RuleBuilder'), 'serverRules.forwardChanged'),
-  ...owned(SERVER_RULES_QUEUE, 'serverRules.changed', 'serverRules.remoteRejected', 'serverRules.scopeMissing',
-    'serverRules.syncFailed', 'serverRules.unsupported'),
-  ...owned(SERVER_RULES, 'serverRules.authFailed', 'serverRules.consentNeeded', 'serverRules.gmailMatchingUnconfirmed',
-    'serverRules.hostUnconfirmed', 'serverRules.includeUnavailable', 'serverRules.invalidChoice', 'serverRules.invalidHost', 'serverRules.invalidPort',
-    'serverRules.invalidTls', 'serverRules.nameTaken', 'serverRules.noMechanism', 'serverRules.notConfigured',
-    'serverRules.persistence', 'serverRules.protocol', 'serverRules.quota', 'serverRules.refused', 'serverRules.scriptChanged', 'serverRules.tls',
-    'serverRules.turnOffFirst', 'serverRules.unreachable', 'serverRules.unverified', 'serverRules.vacationUnsupported'),
-  ...owned(settings('VacationSettings'), 'vacationPersistenceFailed', 'vacationRemoteUpdateFailed',
-    'vacationInvalidDateTime', 'vacationInvalidWindowOrder', 'vacationOutlookWindowRequired',
-    'vacationPermissionRequired', 'vacationUnsupportedProvider'),
-  ...owned(ACCOUNT_SETUP, 'accountPasswordRequired', 'accountPasswordUnavailable', 'groupwareCredentialsRejected',
-    'imapConnectionFailed', 'imapCredentialsRejected', 'imapPresetLoginRejected', 'serverHostAndPortRequired'),
-  ...owned(CONNECTION_FORMS, 'connectionSecurityCheckFailed', 'passwordCheckFailed'),
-  ...owned([...CONNECTION_FORMS, ...SERVER_RULES], 'accountHasNoPassword', 'accountNotImap'),
-  ...owned(BACKUP, 'backupPassphraseOrAcknowledgementRequired', 'backupPassphraseRejected', 'backupPassphraseRequired',
-    'backupPassphraseTooShort', 'backupPublicationFailed', 'exportMailboxChanged', 'importAccountConfigRejected',
-    'importCancelled',
-    'restoreActiveKeyChanged', 'restoreAdoptKeyRequired',
-    'restoreAdoptPlainKeyRequired', 'restoreDatabaseInvalid', 'restoreKeyMismatch', 'restoreKeyUnavailable',
-    'restoreSchemaTooNew', 'restoreSearchIndexInvalid', 'restoreStagingChanged'),
-  ...owned(PGP_KEYS, 'pgpEmailInvalid', 'pgpKeyBlockInvalid', 'pgpKeyNotForAddress', 'pgpNameRequired',
-    'pgpNoKeyBlocks', 'pgpPassphraseRequired'),
-  ...owned(PGP_UNLOCK, 'pgpKeyNotFound', 'pgpNoPrivateKeys', 'pgpPrivateKeyRequired', 'pgpStoredPassphraseRejected'),
-  ...owned([...PGP_UNLOCK, 'src/components/chats/ChatConversation.vue'], 'pgpPassphraseMismatch'),
-  ...owned(SIGNATURE_FORMS, 'signatureAssetContentIdDuplicate', 'signatureAssetContentInvalid',
-    'signatureAssetIdentityInvalid', 'signatureAssetMimeInvalid', 'signatureAssetTooLarge', 'signatureAssetsTooLarge',
-    'signatureIdentityEmailInvalid', 'signatureIdentityNotOwned'),
-  // Reading tasks happens on every start; only writes can fail with these.
-  ...owned(TASK_WRITES, 'taskChanged', 'taskCompletedInvalid', 'taskDueInvalid', 'taskListNameRequired',
-    'taskListNotLocal', 'taskListReadOnly', 'taskNotFound', 'taskPriorityInvalid', 'taskReminderInvalid',
-    'taskTitleRequired'),
-  ...owned('src/composables/useAvailability.ts', 'availabilityDurationInvalid', 'availabilityRangeInvalid',
-    'availabilityTimeZoneInvalid', 'availabilityWorkingHoursInvalid'),
-  ...owned('src/stores/sweepRules.ts', 'senderSweepActionInvalid', 'senderSweepFolderInvalid',
-    'senderSweepRuleNotFound', 'senderSweepTrashNeedsAge'),
-  // A consent that adds access; the plain sign-in (banner, transfer) never raises it.
-  ...owned([...settings('PermissionHint', 'ApiServerRules', 'GoogleConnections'), 'src/components/onboarding/AlsoConnectStep.vue',
-    'src/views/CalendarView.vue', 'src/stores/contactCards.ts'], 'oauthRefreshTokenMissing'),
-  ...owned(settings('AccountTransfer'), 'accountTransfer', 'transferSignIn'),
-  ...owned(settings('DiagnosticsPane'), 'logsFolderUnavailable'),
-  ...owned(settings('InlineImageBackfill'), 'inlineBackfillAlreadyRunning'),
-  ...owned(settings('PluginManager'), 'pluginPermissionPersistenceFailed', 'pluginsFolderUnavailable'),
-  'backend.errors.webhookEventInvalid': 'src/components/settings/WebhooksEditor.vue',
-  'backend.errors.webhookFilterInvalid': 'src/components/settings/WebhooksEditor.vue',
-  'backend.errors.webhookNameInvalid': 'src/components/settings/WebhooksEditor.vue',
-  'backend.errors.webhookPersistenceFailed': 'src/components/settings/WebhooksEditor.vue',
-  'backend.errors.webhookTestConnect': 'src/components/settings/WebhooksEditor.vue',
-  'backend.errors.webhookTestFailed': 'src/components/settings/WebhooksEditor.vue',
-  'backend.errors.webhookTestRejected': 'src/components/settings/WebhooksEditor.vue',
-  'backend.errors.webhookTestTimeout': 'src/components/settings/WebhooksEditor.vue',
-  'backend.errors.webhookUrlInvalid': 'src/components/settings/WebhooksEditor.vue',
-};
+export const LAZY_COMMAND_KEYS = {};
 
 /** @type {Map<string, string[]>} */
 const KEYS_BY_OWNER = new Map();
@@ -208,6 +110,8 @@ export const NOT_KEYS = {
   // imports itself; listing them would put every settings string in the
   // sidebar's chunk.
   'src/components/settings/settingsSearch.ts': 'search index prefixes, read from the parts directly',
+  // Payload prefix check (`value.startsWith('backend.errors.')`) is not a t() call.
+  'src/utils/backendErrors.ts': 'backend error payload parser; backend.errors.* ship in backendErrorMessages',
 };
 
 /**
@@ -234,6 +138,8 @@ export const FIRST_PAINT = [
  * "after idle prefetch".
  */
 export const IDLE_PREFETCH = [
+  'src/bootstrap/appRuntime.ts',
+  'src/composables/threadActionsRuntime.ts',
   'src/components/mail/ThreadView.vue',
   'src/components/navigation/OmniSearch.vue',
 ];
@@ -253,10 +159,13 @@ const abs = (rel) => path.join(repoRoot, rel);
  */
 export function moduleKeys(file, index) {
   const relative = repoRelative(file);
+  if (relative === BACKEND_ERROR_BOUNDARY) {
+    return [...index.expand('backend.errors.', true)].filter(isLazyBackendError);
+  }
   const mentioned = relative in NOT_KEYS
     ? [...messageKeys([file])].flatMap((key) => index.expand(key, false))
     : keyMentions(file, index);
-  const keys = [...mentioned].filter((key) => !(key in LAZY_COMMAND_KEYS));
+  const keys = [...mentioned].filter((key) => !(key in LAZY_COMMAND_KEYS) && !isLazyBackendError(key));
   for (const key of KEYS_BY_OWNER.get(relative) ?? []) if (index.has(key)) keys.push(key);
   return keys;
 }
@@ -362,6 +271,7 @@ export function computeSplit(allKeys, options = {}) {
   const rust = rustKeys(index);
   const unmentioned = [];
   for (const key of keys) {
+    if (isLazyBackendError(key)) continue;
     if (!(key in LAZY_COMMAND_KEYS) && (
       rust.has(key) || STARTUP.prefixes.some((prefix) => key === prefix || key.startsWith(`${prefix}.`))
     )) startup.add(key);

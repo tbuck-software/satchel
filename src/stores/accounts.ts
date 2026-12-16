@@ -4,28 +4,34 @@ import type { Account } from '@/types/mail';
 import {
   backendCommandsAvailable,
   backendGetAccountVisibility,
-  backendSetAccountVisibility,
   type BackendAccountVisibilityPolicy,
   type BackendAccountVisibilityStatus,
-  backendClearAccountOauthError,
   backendCredentialsStatus,
-  backendUnlockCredentialKey,
-  backendResetStoredCredentials,
   backendGetSourceCapabilities,
   backendListAccounts,
-  backendPollOauthFlow,
-  backendSetAccountAvatar,
-  backendSetAccountColor,
-  backendSetAccountNames,
-  backendStartOauthFlow,
-  translateBackendError,
   type SourceCapabilities,
 } from '@/services/backend';
 import { useConnectionStore } from '@/stores/connection';
 import { t } from '@/i18n/runtime';
-import { useToast } from '@/composables/useToast';
 import { ACCOUNT_COLORS, DEFAULT_ACCOUNT_COLOR } from '@/config/accountColors';
 import type { OAuthPurpose } from '@/utils/oauthGrants';
+
+type ActionsModule = typeof import('@/stores/accounts/actions');
+type CreateAccountActions = ActionsModule['createAccountActions'];
+type AccountActions = ReturnType<CreateAccountActions>;
+type AccountActionsDependencies = Parameters<CreateAccountActions>[0];
+
+let cachedActionsFactory: CreateAccountActions | null = null;
+let pendingActionsFactory: Promise<CreateAccountActions> | null = null;
+
+function loadActionsFactory(): Promise<CreateAccountActions> {
+  if (cachedActionsFactory) return Promise.resolve(cachedActionsFactory);
+  pendingActionsFactory ??= import('@/stores/accounts/actions').then((mod) => {
+    cachedActionsFactory = mod.createAccountActions;
+    return cachedActionsFactory;
+  });
+  return pendingActionsFactory;
+}
 
 function normalizeProvider(input: string): Account['provider'] {
   return input || 'imap';
@@ -40,7 +46,6 @@ export const useAccountsStore = defineStore('accounts', () => {
   const visibility = ref<BackendAccountVisibilityStatus[]>([]);
   const visibilityReady = ref(false);
   const visibilityBusy = ref(false);
-  const toast = useToast();
   const restingAccountIds = computed(() => new Set(visibility.value.filter(row => !row.visible).map(row => row.account_id)));
   const visibilityKey = computed(() => [...restingAccountIds.value].sort().join(','));
   function isVisible(accountId: string): boolean {
@@ -90,31 +95,38 @@ export const useAccountsStore = defineStore('accounts', () => {
       document.removeEventListener('visibilitychange', refreshVisibility);
     }
   });
-  async function setVisibility(accountId: string, policy: BackendAccountVisibilityPolicy): Promise<boolean> {
-    if (visibilityBusy.value) return false;
-    visibilityBusy.value = true;
-    ++visibilityRequest;
-    try {
-      await backendSetAccountVisibility(accountId, policy);
-      if (!await refreshVisibility()) {
-        toast.error(t('accountVisibility.saveFailed'));
-        return false;
-      }
-      connectionStore.clearBackendError('accounts');
-      return true;
-    } catch (error) {
-      connectionStore.reportBackendError('accounts', error);
-      toast.error(t('accountVisibility.saveFailed'));
-      return false;
-    } finally {
-      visibilityBusy.value = false;
-    }
+  let actions: AccountActions | null = null;
+  function getActionDeps(): AccountActionsDependencies {
+    return {
+      accounts,
+      visibilityBusy,
+      visibilityFor,
+      bumpVisibilityRequest: () => { ++visibilityRequest; },
+      refreshVisibility,
+      load,
+      loadAccounts,
+      loadCredentialLock,
+      patchAccount,
+      connectionStore,
+    };
   }
-  async function showToday(accountId: string, visible: boolean) {
-    if (!await refreshVisibility()) return false;
-    const row = visibilityFor(accountId);
-    if (!row) return;
-    return setVisibility(accountId, { ...row.policy, override_date: row.local_date, override_visible: visible });
+  function withActions<R>(run: (a: AccountActions) => Promise<R>): Promise<R> {
+    if (actions) return run(actions);
+    if (cachedActionsFactory) {
+      actions = cachedActionsFactory(getActionDeps());
+      return run(actions);
+    }
+    return loadActionsFactory().then((factory) => {
+      actions ??= factory(getActionDeps());
+      return run(actions);
+    });
+  }
+
+  function setVisibility(accountId: string, policy: BackendAccountVisibilityPolicy): Promise<boolean> {
+    return withActions((a) => a.setVisibility(accountId, policy));
+  }
+  function showToday(accountId: string, visible: boolean) {
+    return withActions((a) => a.showToday(accountId, visible));
   }
 
 
@@ -227,18 +239,13 @@ export const useAccountsStore = defineStore('accounts', () => {
   }
 
   /** Ask the system for the key now; the banner follows the outcome. */
-  async function unlockCredentialKey() {
-    try {
-      await backendUnlockCredentialKey();
-    } finally {
-      await Promise.all([loadCredentialLock(), loadAccounts()]);
-    }
+  function unlockCredentialKey() {
+    return withActions((a) => a.unlockCredentialKey());
   }
 
   /** Clear what a lost key sealed; mail and account ids stay, accounts ask for a new sign-in. */
-  async function resetStoredCredentials() {
-    await backendResetStoredCredentials();
-    await Promise.all([loadCredentialLock(), loadAccounts()]);
+  function resetStoredCredentials() {
+    return withActions((a) => a.resetStoredCredentials());
   }
 
   let loadRequestId = 0;
@@ -313,121 +320,36 @@ export const useAccountsStore = defineStore('accounts', () => {
     patchAccount(accountId, { dismissedPermissions: [...new Set([...(known ?? []), ...purposes])] });
   }
 
-  /** A single purpose must be granted; the members of a list may each be declined. */
-  async function startReauth(
+  function startReauth(
     accountId: string,
     purpose?: OAuthPurpose | OAuthPurpose[],
     wizard?: { offered: OAuthPurpose[]; onStarted?: (state: string) => void },
   ) {
     const account = accounts.value.find((a) => a.id === accountId);
-    if (!account) return;
-    if (account.provider !== 'gmail' && account.provider !== 'outlook') {
-      return;
+    if (!account || (account.provider !== 'gmail' && account.provider !== 'outlook')) {
+      return Promise.resolve(undefined);
     }
-    const flow = await backendStartOauthFlow({
-      accountId,
-      provider: account.provider,
-      ...(typeof purpose === 'string' ? { purpose } : { purposes: purpose }),
-      ...(wizard && { offered: wizard.offered, wizardStep: true }),
-    });
-    wizard?.onStarted?.(flow.state);
-    // A phone has no desktop session for the Rust opener; open it from the shell.
-    if (!flow.browser_opened) {
-      const { openOAuthAuthorizationUrl } = await import('@/utils/mobileOAuth');
-      await openOAuthAuthorizationUrl(flow.authorization_url);
-    }
-    return awaitOAuthFlow(flow.state);
+    return withActions((a) => a.startReauth(accountId, purpose, wizard));
   }
 
-  /** Wait for a flow and take over what it connected. */
-  async function awaitOAuthFlow(state: string) {
-    const connection = await waitForOAuthCompletion(state);
-    if (connection) {
-      connectionStore.clearAccountSyncFailure(connection.account_id);
-      // The reload may be late, superseded or failing; the flow's answer is not.
-      if (connection.granted_scopes) {
-        patchAccount(connection.account_id, { oauthScopes: connection.granted_scopes });
-      }
-    }
-    connectionStore.requestRetry();
-    await load();
-    return connection;
-  }
-
-  async function waitForOAuthCompletion(state: string) {
-    const deadline = Date.now() + 2 * 60_000;
-    while (Date.now() < deadline) {
-      await new Promise((resolve) => {
-        window.setTimeout(resolve, 1_000);
-      });
-      const result = await backendPollOauthFlow(state);
-      if (result.status === 'completed') {
-        return result.result ?? undefined;
-      }
-      if (result.status === 'failed') {
-        // The cause keeps the key, which says whether the user said no.
-        throw new Error(t('settings.accounts.reauth.failed', {
-          error: translateBackendError(result.error) || t('errors.backendUnknown'),
-        }), { cause: result.error });
-      }
-    }
-    throw new Error(t('settings.accounts.reconnect.timeout'));
-  }
-
-  /**
-   * Change how an account looks: shown at once, written behind it, put back
-   * with a toast if the backend refuses.
-   */
-  /** Change an account in place; the backend call decides, a refusal rolls back with a toast. */
-  async function updateAccount(accountId: string, change: Partial<Account>, send: () => Promise<unknown>, failed: string) {
-    const index = accounts.value.findIndex((account) => account.id === accountId);
-    const before = accounts.value[index];
-    if (!before) return false;
-    accounts.value[index] = { ...before, ...change };
-    try {
-      await send();
-      return true;
-    } catch (error) {
-      const current = accounts.value.findIndex((account) => account.id === accountId);
-      if (current >= 0) accounts.value[current] = before;
-      toast.error(translateBackendError(error) || failed);
-      return false;
-    }
+  function awaitOAuthFlow(state: string) {
+    return withActions((a) => a.awaitOAuthFlow(state));
   }
 
   function setColor(accountId: string, color: string) {
-    return updateAccount(accountId, { color }, () => backendSetAccountColor(accountId, color), t('accountAppearance.saveFailed'));
+    return withActions((a) => a.setColor(accountId, color));
   }
 
   function setAvatar(accountId: string, avatar: string | null) {
-    return updateAccount(accountId, { avatar }, () => backendSetAccountAvatar(accountId, avatar), t('accountAppearance.saveFailed'));
+    return withActions((a) => a.setAvatar(accountId, avatar));
   }
 
   function setNames(accountId: string, label: string | null, senderName: string) {
-    const cleanLabel = label?.trim() || null;
-    const cleanSender = senderName.trim();
-    const email = accounts.value.find((account) => account.id === accountId)?.email ?? '';
-    return updateAccount(
-      accountId,
-      { label: cleanLabel, senderName: cleanSender, displayName: cleanLabel || cleanSender || email },
-      () => backendSetAccountNames(accountId, cleanLabel, cleanSender),
-      t('settings.accounts.names.saveFailed'),
-    );
+    return withActions((a) => a.setNames(accountId, label, senderName));
   }
 
-  async function clearAuthError(accountId: string) {
-    try {
-      await backendClearAccountOauthError(accountId);
-    } catch {}
-    const idx = accounts.value.findIndex((a) => a.id === accountId);
-    const existing = idx >= 0 ? accounts.value[idx] : undefined;
-    if (idx >= 0 && existing) {
-      accounts.value[idx] = {
-        ...existing,
-        lastOauthError: null,
-        lastOauthErrorAt: null,
-      };
-    }
+  function clearAuthError(accountId: string) {
+    return withActions((a) => a.clearAuthError(accountId));
   }
 
   return {

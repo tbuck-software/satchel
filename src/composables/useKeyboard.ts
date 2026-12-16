@@ -1,15 +1,13 @@
 import { composerNestedDialogOpen, runComposerChord } from '@/composables/composerChords';
 import { onMounted, onUnmounted } from 'vue';
-import { useRouter } from 'vue-router';
+import { getActivePinia, setActivePinia, type Pinia } from 'pinia';
+import { useRouter, type Router } from 'vue-router';
 import { useUiStore } from '@/stores/ui';
 import { useSettingsStore } from '@/stores/settings';
 import { useThreadsStore } from '@/stores/threads';
-import { useTopicsStore } from '@/stores/topics';
-import { useComposerStore } from '@/stores/composer';
+import { useShellSignalsStore } from '@/stores/shellSignals';
 import { threadActionTargets } from './threadActionTargets';
 import { useThreadActions } from './useThreadActions';
-import { useThreadReply } from './useThreadReply';
-import { useMessageLinks } from './useMessageLinks';
 import { useUndo } from './useUndo';
 import { activeThreadReaderCommands } from './useThreadReaderCommands';
 import { useSenderSweep } from './useSenderSweep';
@@ -25,7 +23,7 @@ import {
   keyboardEventStroke,
   matchesKeybinding,
   type ShortcutScope,
-} from '@/config/keybindings';
+} from '@/config/keybindingRuntime';
 import { KEYBINDING_SPECS, viewLabelKey, type KeybindingContext } from '@/config/keybindingDefaults';
 import { openView } from '@/router/mailViews';
 import { offersNotSpam } from '@/utils/threadList';
@@ -93,19 +91,18 @@ function isActivatableTarget(target: EventTarget | null): boolean {
   return tag === 'button' || tag === 'a' || el.getAttribute('role') === 'button';
 }
 
-export function useKeyboard() {
-  const router = useRouter();
-  const ui = useUiStore();
-  const settings = useSettingsStore();
-  const threads = useThreadsStore();
-  const topics = useTopicsStore();
-  const composer = useComposerStore();
-  const threadReply = useThreadReply();
-  const actions = useThreadActions();
-  const messageLinks = useMessageLinks();
+export function installKeyboard(options: { router: Router; pinia?: Pinia }) {
+  const { router, pinia } = options;
+  if (pinia && getActivePinia() !== pinia) setActivePinia(pinia);
+  const ui = useUiStore(pinia);
+  const settings = useSettingsStore(pinia);
+  const threads = useThreadsStore(pinia);
+  const signals = useShellSignalsStore(pinia);
+  const actions = useThreadActions({ router, pinia });
   const undo = useUndo();
   const senderSweep = useSenderSweep();
   const taskEditor = useTaskEditor();
+  const openComposer = () => import('@/stores/composer').then(({ useComposerStore }) => useComposerStore(pinia));
   let pendingSequence = '';
   let sequenceTimer: number | null = null;
   // Read once per keystroke; every binding below is judged against it.
@@ -277,7 +274,7 @@ export function useKeyboard() {
     const stroke = keyboardEventStroke(event);
 
     if (stroke === 'mod+n' && contextActive('global')) {
-      composer.openNew();
+      void openComposer().then((composer) => composer.openNew());
       return true;
     }
 
@@ -417,24 +414,27 @@ export function useKeyboard() {
     if (matches(event, 'reply')) {
       if (!threadId) return false;
       // An unsent draft in the thread is the reply; `r` goes back into it.
-      threadReply.reply(threadId);
+      void import('./useThreadReply').then(({ useThreadReply }) => {
+        if (pinia && getActivePinia() !== pinia) setActivePinia(pinia);
+        useThreadReply().reply(threadId);
+      });
       return true;
     }
 
     if (matches(event, 'replyAll')) {
       if (!threadId) return false;
-      composer.openReply(threadId, true);
+      void openComposer().then((composer) => composer.openReply(threadId, true));
       return true;
     }
 
     if (matches(event, 'forward')) {
       if (!threadId) return false;
-      composer.openForward(threadId);
+      void openComposer().then((composer) => composer.openForward(threadId));
       return true;
     }
 
     if (matches(event, 'compose')) {
-      composer.openNew();
+      void openComposer().then((composer) => composer.openNew());
       return true;
     }
 
@@ -512,12 +512,16 @@ export function useKeyboard() {
     if (matches(event, 'fileTo') || matches(event, 'addToTopic')) {
       const ids = targetIds();
       if (ids.length === 0) return false;
-      topics.openPicker({ itemType: 'thread', itemIds: ids });
+      void import('@/stores/topics').then(({ useTopicsStore }) =>
+        useTopicsStore(pinia).openPicker({ itemType: 'thread', itemIds: ids }));
       return true;
     }
 
     if (threadId && matches(event, 'copyLink')) {
-      void messageLinks.copy(threadId);
+      void import('./useMessageLinks').then(({ useMessageLinks }) => {
+        if (pinia && getActivePinia() !== pinia) setActivePinia(pinia);
+        return useMessageLinks().copy(threadId);
+      });
       return true;
     }
 
@@ -606,17 +610,17 @@ export function useKeyboard() {
     // the link dialog there, which the composer answers itself.
     if (isOmniCombo) {
       const key = event.key.toLowerCase();
-      const inComposer = composer.isOpen && Boolean((event.target as HTMLElement | null)?.closest?.('[data-composer-surface]'));
+      const inComposer = signals.composerOpen && Boolean((event.target as HTMLElement | null)?.closest?.('[data-composer-surface]'));
       // Cmd+K is the composer's link chord from anywhere in it, and nothing
       // for the palette while one of its dialogs is up.
-      if (composer.isOpen && key === 'k' && !event.shiftKey && (inComposer || composerNestedDialogOpen())) {
+      if (signals.composerOpen && key === 'k' && !event.shiftKey && (inComposer || composerNestedDialogOpen())) {
         runComposerChord(event);
         event.preventDefault();
         return;
       }
-      if (scope.covered && !composer.isOpen && !ui.omniOpen) return;
+      if (scope.covered && !signals.composerOpen && !ui.omniOpen) return;
       // With a conversation open, Cmd+F finds in it; the palette keeps Cmd+K.
-      if (key === 'f' && !scope.covered && !composer.isOpen) {
+      if (key === 'f' && !scope.covered && !signals.composerOpen) {
         const reader = activeThreadReaderCommands();
         if (reader?.threadId && reader.openFind()) {
           event.preventDefault();
@@ -631,7 +635,7 @@ export function useKeyboard() {
     // The composer owns the keyboard while it is open. Its toolbar buttons hand
     // focus back to `<body>`, and without this the next keystroke archived or
     // trashed the thread behind the window.
-    if (composer.isOpen) {
+    if (signals.composerOpen) {
       const inSurface = Boolean((event.target as HTMLElement | null)?.closest?.('[data-composer-surface]'));
       if (inSurface && runComposerChord(event)) event.preventDefault();
       return;
@@ -661,14 +665,22 @@ export function useKeyboard() {
     }
   }
 
-  onMounted(() => {
+  function mount() {
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('click', blurActivatedButton);
-  });
+  }
 
-  onUnmounted(() => {
+  function dispose() {
     clearSequence();
     window.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('click', blurActivatedButton);
-  });
+  }
+
+  return { mount, dispose, handleKeyDown: onKeyDown };
+}
+
+export function useKeyboard() {
+  const controller = installKeyboard({ router: useRouter(), pinia: getActivePinia() });
+  onMounted(() => controller.mount());
+  onUnmounted(() => controller.dispose());
 }

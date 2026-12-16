@@ -40,7 +40,7 @@ describe('open-with invitations buffered across a cold start', () => {
    * the listener. Draining first would drop a path that lands in between.
    */
   it('is called after the listener is registered, not before', () => {
-    const source = readFileSync(new URL('../bootstrap.ts', import.meta.url), 'utf8');
+    const source = readFileSync(new URL('../bootstrap/nativeRuntime.ts', import.meta.url), 'utf8');
     const listener = source.indexOf("mod.listen('ics:open-with'");
     const drain = source.indexOf('drainPendingIcsPaths(backendTakePendingOpenWith');
 

@@ -1,6 +1,5 @@
 import { computed, ref } from 'vue';
 import { useConnectionStore } from '@/stores/connection';
-import { useAccountQuotaStore } from '@/stores/accountQuota';
 import { useMailboxesStore } from '@/stores/mailboxes';
 import { useThreadsStore } from '@/stores/threads';
 import { useToast } from '@/composables/useToast';
@@ -36,7 +35,7 @@ export function useMailSync() {
       const summary = await backendRunImapSync({ manual: true });
       connection.applySyncSummary(summary);
       // A manual sync may have read a fresh quota; the automatic path reloads too.
-      void useAccountQuotaStore().load();
+      void import('@/stores/accountQuota').then(({ useAccountQuotaStore }) => useAccountQuotaStore().load());
       if (summary.messages_synced > 0) {
         // The sync itself succeeded; a failing list refresh must not read as a failed sync.
         await Promise.allSettled([

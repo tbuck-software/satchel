@@ -341,15 +341,7 @@
         "keywords": "rückgängig undo",
         "label": "Letzte Aktion rückgängig machen"
       }
-    },
-    "contexts": {
-      "cleanup": "Aufräumen",
-      "global": "Immer",
-      "mail": "E-Mail fokussiert",
-      "mailbox": "Mailbox fokussiert",
-      "navigation": "Navigation"
-    },
-    "goTo": "{view} öffnen"
+    }
   },
   "swipe": {
     "aside": "Beiseitelegen",

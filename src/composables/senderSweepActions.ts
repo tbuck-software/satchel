@@ -17,7 +17,7 @@ import {
 import type { useThreadsStore } from '@/stores/threads';
 import type { useToast } from '@/composables/useToast';
 import type { createThreadActionQueue } from './threadActionQueue';
-import type { StateSnapshot } from './useThreadActions';
+import type { SenderSweepAction, SenderSweepInput, StateSnapshot } from './useThreadActions';
 import type { WorkflowState } from '@/types/workflow';
 import { t, tc } from '@/i18n/runtime';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
@@ -29,14 +29,7 @@ import { backendErrorLabel } from '@/utils/backendErrorLabels';
  */
 export const SENDER_SWEEP_BATCH = 200;
 
-export type SenderSweepAction = 'archive' | 'trash';
-
-export interface SenderSweepInput {
-  accountId: string;
-  email: string;
-  action: SenderSweepAction;
-  keepLatest?: boolean;
-}
+export type { SenderSweepAction, SenderSweepInput };
 
 /** What `useThreadActions` lends the sweep: its queue, receipts and refresh. */
 export interface SenderSweepContext {

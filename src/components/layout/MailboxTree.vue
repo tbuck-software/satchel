@@ -7,7 +7,7 @@ import { useAccountsStore } from '@/stores/accounts';
 import { useMailboxesStore, type FavoriteFolderGroup, type FolderTreeNode } from '@/stores/mailboxes';
 import { useThreadsStore, type MailboxFilter } from '@/stores/threads';
 import { useConnectionStore } from '@/stores/connection';
-import { useOutboxStore } from '@/stores/outbox';
+import { useShellSignalsStore } from '@/stores/shellSignals';
 import { labsSidebarItems } from '@/labs/state';
 import { useThreadActions } from '@/composables/useThreadActions';
 import { matchesWorkflowFilter, type WorkflowFilter } from '@/types/workflow';
@@ -61,7 +61,7 @@ const mailboxes = useMailboxesStore();
 const threads = useThreadsStore();
 const threadActions = useThreadActions();
 const connection = useConnectionStore();
-const outbox = useOutboxStore();
+const signals = useShellSignalsStore();
 
 const openGroups = ref<Record<string, boolean>>({
   inbox: true,
@@ -127,7 +127,7 @@ function sectionHasContent(section: SectionSpec): boolean {
 
 function sectionCount(section: SectionSpec, accountId?: string | null): number {
   if (section.source === 'route') {
-    return outboxVisibleCount(connection.pendingSends, Math.max(connection.failedSends, outbox.failedSendCount));
+    return outboxVisibleCount(connection.pendingSends, Math.max(connection.failedSends, signals.outboxFailedSendCount));
   }
   if (section.source === 'workflow') {
     return countWorkflowThreads(section.workflowState!, accountId);
@@ -254,7 +254,7 @@ async function onDropToFolder(folderId: string, event: DragEvent) {
           :title="section.hintKey ? $t(section.hintKey) : undefined"
           :active="activeNodeId === `section:${section.id}`"
           :count="section.showTotal ? section.total : undefined"
-          :count-tone="section.id === 'outbox' && (connection.failedSends > 0 || outbox.failedSendCount > 0) ? 'danger' : 'neutral'"
+          :count-tone="section.id === 'outbox' && (connection.failedSends > 0 || signals.outboxFailedSendCount > 0) ? 'danger' : 'neutral'"
           @click="selectSection(section)"
         >
           <template #icon>

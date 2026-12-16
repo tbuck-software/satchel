@@ -30,18 +30,12 @@ export type BackendListThreadsInput = OptionalWireFields<WireListThreadsInput, '
 export type BackendThreadPage = ProjectedWireFields<WireThreadPage, { threads: BackendThread[] }>;
 
 
-export async function backendListThreads(
-  input?: BackendListThreadsInput,
-): Promise<BackendThreadPage> {
-  return invoke<BackendThreadPage>('list_threads', input ? { input } : {});
-}
-
-
-export async function backendListCachedThreads(
-  input?: BackendListThreadsInput,
-): Promise<BackendThreadPage | null> {
-  return invoke<BackendThreadPage | null>('list_cached_threads', input ? { input } : {});
-}
+export {
+  backendListThreads,
+  backendListCachedThreads,
+  backendGetThread,
+  backendGetThreads,
+} from './startupReads';
 
 
 export async function backendSetThreadPriority(threadId: string, priority: number): Promise<void> {
@@ -50,17 +44,6 @@ export async function backendSetThreadPriority(threadId: string, priority: numbe
   });
 }
 
-
-/** One thread in list shape — for hits outside the loaded list (search). */
-export async function backendGetThread(threadId: string): Promise<BackendThread> {
-  return invoke<BackendThread>('get_thread', { threadId });
-}
-
-
-/** Cached row revalidation; missing IDs are omitted. */
-export async function backendGetThreads(threadIds: string[]): Promise<BackendThread[]> {
-  return invoke<BackendThread[]>('get_threads', { threadIds });
-}
 
 /** What a `satchel://` link to this thread is built from. */
 export type BackendMessageLinkTarget = WireMessageLinkTargetDto;

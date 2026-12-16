@@ -3,13 +3,12 @@ import { computed, defineAsyncComponent, provide, ref, watch } from 'vue';
 import { RouterView, useRoute } from 'vue-router';
 import Sidebar from '@/components/layout/Sidebar.vue';
 import PaneResizeHandle from '@/components/ui/PaneResizeHandle.vue';
-import { useComposerStore } from '@/stores/composer';
 import { useToast } from '@/composables/useToast';
 import { useConfirm } from '@/composables/useConfirm';
 import { usePrompt } from '@/composables/usePrompt';
 import { useSenderSweep } from '@/composables/useSenderSweep';
 import { useTaskEditor } from '@/composables/useTaskEditor';
-import { useTopicsStore } from '@/stores/topics';
+import { useShellSignalsStore } from '@/stores/shellSignals';
 import { useSettingsStore } from '@/stores/settings';
 import { SIDEBAR_WIDTH_LIMITS, useUiStore } from '@/stores/ui';
 import { useAppBootstrap, useComposeWindowBootstrap } from '@/bootstrap';
@@ -30,10 +29,9 @@ const COMPOSE_FAB_HIDDEN_ON = new Set(['thread', 'settings', 'calendar', 'contac
  * and those with their own bottom bar (a thread's actions, the composer's send).
  */
 const TAB_BAR_HIDDEN_ON = new Set(['thread', 'compose', 'search', 'topic', 'new-senders']);
-const topicsStore = useTopicsStore();
+const signals = useShellSignalsStore();
 const settingsStore = useSettingsStore();
 const ui = useUiStore();
-const composer = useComposerStore();
 const toast = useToast();
 const toastMounted = ref(false);
 watch(() => toast.state.toasts.length, (count) => { if (count > 0) toastMounted.value = true; }, { immediate: true });
@@ -49,7 +47,7 @@ const standaloneCompose = computed(() =>
 const tabBarVisible = computed(() =>
   ui.isMobile
   && !standaloneCompose.value
-  && !composer.isOpen
+  && !signals.composerOpen
   && !keyboardVisible.value
   && !TAB_BAR_HIDDEN_ON.has(String(route.name))
   // An open chat is a reader with its own field at the bottom (Labs → Chats).
@@ -65,7 +63,7 @@ const loadComposerHost = () => import('@/components/mail/ComposerHost.vue');
 const ComposerHost = defineAsyncSurface(loadComposerHost, {
   // A new request retries a failed load.
   request: 'data-request',
-  dismiss: () => composer.cancelPending(),
+  dismiss: () => { void import('@/stores/composer').then(({ useComposerStore }) => useComposerStore().cancelPending()); },
 });
 const ToastStack = defineAsyncComponent(() => import('@/components/ui/ToastStack.vue'));
 const UndoFab = defineAsyncComponent(() => import('@/components/ui/UndoFab.vue'));
@@ -101,7 +99,7 @@ const ShortcutHelper = defineAsyncSurface(
 );
 const FilePickerOverlay = defineAsyncSurface(
   () => import('@/components/mail/FilePickerOverlay.vue'),
-  { dismiss: () => topicsStore.closePicker() },
+  { dismiss: () => signals.closeTopicPicker() },
 );
 // No `dismiss`: it can mount at startup, and the store already knows how to leave account setup.
 const OnboardingFlow = defineAsyncSurface(
@@ -188,7 +186,7 @@ if (standaloneCompose.value) {
       <MobileTabBar v-if="tabBarVisible" />
     </div>
 
-    <ComposerHost v-if="composer.isOpen" :data-request="composer.instance + composer.hostAsked" />
+    <ComposerHost v-if="signals.composerOpen" :data-request="signals.composerInstance + signals.composerHostAsked" />
 
     <!-- Writing is an action, not a place: a button above the tab bar, not a tab. -->
     <ComposeFab
@@ -201,7 +199,7 @@ if (standaloneCompose.value) {
     <OmniSearch v-if="ui.omniOpen" />
     <ReminderPopover v-if="reminderPickerMounted" :open="ui.reminderPicker !== null" />
     <ShortcutHelper v-if="ui.shortcutsOpen" />
-    <FilePickerOverlay v-if="topicsStore.pickerTarget" />
+    <FilePickerOverlay v-if="signals.topicPickerTarget" />
     <SettingsModal v-if="ui.settingsOpen" />
     <OnboardingFlow v-if="!settingsStore.onboardingComplete || ui.accountSetupOpen" />
     <Transition name="key-sequence">

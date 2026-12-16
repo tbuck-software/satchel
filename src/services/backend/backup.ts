@@ -165,9 +165,7 @@ export async function backendPruneBackups(dir: string, keep: number): Promise<st
 }
 
 
-export async function backendCredentialsStatus(): Promise<BackendCredentialsStatus> {
-  return invoke<BackendCredentialsStatus>('credentials_status');
-}
+export { backendCredentialsStatus } from './startupReads';
 
 
 /** Let the system ask for keychain access, after the app has said why. */

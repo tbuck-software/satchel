@@ -22,3 +22,4 @@ export * from './threads';
 export * from './topics';
 export * from './sweep';
 export * from './availability';
+export * from './startupReads';

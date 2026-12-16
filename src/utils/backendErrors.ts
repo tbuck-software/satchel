@@ -36,6 +36,23 @@ function findCommandErrorPayload(error: unknown): BackendCommandErrorPayload | n
 }
 
 const FALLBACK_KEY = 'backend.errors.unexpected';
+let errorMessagesLoad: Promise<void> | null = null;
+
+/**
+ * Loads the `backend.errors.*` catalogue chunk on demand.
+ * Cached per session; safe to call from `invoke()` catch paths or stores that
+ * surface persisted backend errors.
+ */
+export function ensureBackendErrorMessages(): Promise<void> {
+  if (!errorMessagesLoad) {
+    errorMessagesLoad = import('@/utils/backendErrorMessages')
+      .then(() => undefined)
+      .catch(() => {
+        errorMessagesLoad = null;
+      });
+  }
+  return errorMessagesLoad;
+}
 
 /**
  * A frontend failure that names a message key instead of a sentence — the same
@@ -62,7 +79,10 @@ export class BackendError extends Error {
 export function translateBackendError(error: unknown): string | null {
   const payload = findCommandErrorPayload(error);
   if (!payload) return null;
-  if (!te(payload.key) && te(FALLBACK_KEY)) return t(FALLBACK_KEY);
+  if (!te(payload.key)) {
+    void ensureBackendErrorMessages();
+    if (te(FALLBACK_KEY)) return t(FALLBACK_KEY);
+  }
   return t(payload.key, withTranslatedCause(payload.params));
 }
 

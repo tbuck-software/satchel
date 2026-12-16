@@ -31,9 +31,7 @@ export async function backendSetUiStrings(strings: BackendUiStrings): Promise<vo
 }
 
 
-export async function backendOpenComposeWindow(draftId?: string | null): Promise<void> {
-  return invoke<void>('open_compose_window', { draftId: draftId ?? null });
-}
+export { backendOpenComposeWindow, backendCurrentConnectionState } from './startupReads';
 
 
 export async function backendOpenExternalUrl(url: string): Promise<void> {
@@ -265,11 +263,6 @@ export async function backendActOnTrayThread(
 
 
 export type BackendConnectionState = OptionalWireFields<WireConnectionStateDto, 'last_sync_at'>;
-
-
-export async function backendCurrentConnectionState(): Promise<BackendConnectionState> {
-  return invoke<BackendConnectionState>('current_connection_state');
-}
 
 
 export type BackendCrashEntry = WireCrashEntry;

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { composerNestedDialogOpen } from '@/composables/composerChords';
 import { useComposerPendingEdit } from '@/composables/composerPendingEdits';
+import { escapeHtml } from '@/utils/html';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import CardButton from '@/components/ui/CardButton.vue';
@@ -277,14 +278,6 @@ onBeforeUnmount(() => {
 
 function htmlFromText(text: string): string {
   return composerHtmlFromText(text);
-}
-
-function escapeHtml(s: string) {
-  return s
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
 }
 
 function toggle(action: () => void) {

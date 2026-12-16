@@ -1,5 +1,6 @@
 import { computed, ref } from 'vue';
-import { defineStore } from 'pinia';
+import { defineStore, storeToRefs } from 'pinia';
+import { useShellSignalsStore, type AppUpdateStatus } from './shellSignals';
 import {
   backendCheckAppUpdate,
   backendCommandsAvailable,
@@ -13,7 +14,7 @@ import { useToast } from '@/composables/useToast';
 import { t } from '@/i18n/runtime';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 
-export type AppUpdateStatus = 'hidden' | 'available' | 'downloading' | 'ready' | 'failed';
+export type { AppUpdateStatus };
 
 export interface AppUpdateOffer {
   version?: string;
@@ -40,8 +41,7 @@ export const useAppUpdateStore = defineStore('appUpdate', () => {
   const checkError = ref<string | null>(null);
   let checkTimer: ReturnType<typeof setTimeout> | null = null;
   let running = false;
-  const status = ref<AppUpdateStatus>('hidden');
-  const progress = ref(0);
+  const { appUpdateStatus: status, appUpdateProgress: progress } = storeToRefs(useShellSignalsStore());
   const version = ref<string | null>(null);
   const error = ref<string | null>(null);
   const failedAction = ref<'download' | 'restart'>('download');

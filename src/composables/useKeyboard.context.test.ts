@@ -64,6 +64,9 @@ vi.mock('@/stores/settings', () => ({ useSettingsStore: () => harness.settings }
 vi.mock('@/stores/threads', () => ({ useThreadsStore: () => harness.threads }));
 vi.mock('@/stores/topics', () => ({ useTopicsStore: () => harness.topics }));
 vi.mock('@/stores/composer', () => ({ useComposerStore: () => harness.composer }));
+vi.mock('@/stores/shellSignals', () => ({
+  useShellSignalsStore: () => ({ get composerOpen() { return harness.composer.isOpen; } }),
+}));
 vi.mock('./useThreadActions', () => ({ useThreadActions: () => harness.actions }));
 vi.mock('./useListKeyboardNavigation', () => ({
   moveListKeyboardFocus: () => false,
@@ -152,7 +155,7 @@ describe('shortcut context', () => {
     },
   );
 
-  it('still navigates and opens the palette from those pages', () => {
+  it('still navigates and opens the palette from those pages', async () => {
     harness.route = { name: 'settings' };
     mountKeyboard();
 
@@ -160,6 +163,7 @@ describe('shortcut context', () => {
     press('g');
     press('i');
     press('n');
+    await flushPromises();
 
     expect(harness.ui.openOmni).toHaveBeenCalledTimes(1);
     expect(harness.router.push).toHaveBeenCalledWith({ name: 'inbox' });

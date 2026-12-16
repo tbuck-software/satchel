@@ -8,6 +8,7 @@
  */
 
 import { emailBodyForExport } from './emailExport';
+import { escapeHtml } from './html';
 
 /** Marks a subtree whose selections are copied through `readerSelectionClipboard`. */
 export const READER_COPY_ATTRIBUTE = 'data-reader-copy';
@@ -29,10 +30,6 @@ const UNWRAPPED = new Set(['button', 'label', 'summary', 'details', 'time']);
 export interface ClipboardPayload {
   text: string;
   html: string;
-}
-
-function escapeHtml(value: string): string {
-  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
 /** Plain text as paragraphs, keeping its line breaks once whitespace no longer preserves them. */

@@ -1,5 +1,6 @@
-import { defineStore } from 'pinia';
+import { defineStore, storeToRefs } from 'pinia';
 import { computed, ref } from 'vue';
+import { useShellSignalsStore } from './shellSignals';
 import {
   backendCancelOutboxAction,
   backendUndoOutboxSend,
@@ -10,11 +11,11 @@ import {
   backendRetryOutboxAction,
   backendRetryFailedSyncActions,
   backendSupportsNativeCommands,
-  type BackendOutboxItem,
 } from '@/services/backend';
 import { useConnectionStore } from '@/stores/connection';
 import { isSyncAction } from '@/utils/outboxState';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
+import { ensureBackendErrorMessages } from '@/utils/backendErrors';
 
 /**
  * The queue events that make the outbox reload.
@@ -32,7 +33,7 @@ export const OUTBOX_EVENTS = [
 ] as const;
 
 export const useOutboxStore = defineStore('outbox', () => {
-  const items = ref<BackendOutboxItem[]>([]);
+  const { outboxItems: items } = storeToRefs(useShellSignalsStore());
   const loading = ref(false);
   /** True once a list has come back: an empty queue is then known, not unread. */
   const loadedOnce = ref(false);
@@ -60,7 +61,12 @@ export const useOutboxStore = defineStore('outbox', () => {
     try {
       const [mail, moves] = await Promise.all([backendListOutbox(), backendListFailedSyncActions()]);
       if (requestId !== loadRequestId) return;
-      items.value = [...moves, ...mail];
+      const combined = [...moves, ...mail];
+      if (combined.some((item) => item.last_error)) {
+        await ensureBackendErrorMessages();
+        if (requestId !== loadRequestId) return;
+      }
+      items.value = combined;
       loadedOnce.value = true;
       error.value = null;
       connectionStore.clearBackendError('outbox');

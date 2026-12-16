@@ -8,6 +8,11 @@ export type TopicStatus = 'active' | 'done' | 'archived';
 
 export type TopicItemType = 'thread' | 'message' | 'event';
 
+export interface TopicPickerTarget {
+  itemType: Exclude<TopicItemType, 'event'>;
+  itemIds: string[];
+}
+
 export type BackendTopic = RefinedWireFields<WireTopicDto, { status: TopicStatus }>;
 
 export type BackendTopicMembership = WireTopicMembershipDto;

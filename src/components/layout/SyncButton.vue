@@ -8,7 +8,7 @@ import { RefreshCw } from 'lucide';
 import IconButton from '@/components/ui/IconButton.vue';
 import { useMailSync } from '@/composables/useMailSync';
 import { useConnectionStore } from '@/stores/connection';
-import { useOutboxStore } from '@/stores/outbox';
+import { useShellSignalsStore } from '@/stores/shellSignals';
 import { formatListTime } from '@/utils/listTime';
 
 const SyncFailures = defineAsyncSurface(() => import('./SyncFailures.vue'));
@@ -37,8 +37,9 @@ function finishTurn() {
   if (!spinWanted.value) spinning.value = false;
 }
 
-const outbox = useOutboxStore();
-const failureCount = computed(() => outbox.attentionCount);
+const signals = useShellSignalsStore();
+const failureCount = computed(() => Math.max(connection.failedSends, signals.outboxFailedSendCount)
+  + Math.max(connection.failedRemoteMutations, signals.outboxFailedChangeCount));
 const statusLabel = computed(() => {
   // Standing failures already have an actionable explanation in the banner.
   if (connection.syncStatus === 'error') return '';
