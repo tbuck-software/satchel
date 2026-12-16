@@ -92,12 +92,21 @@ export async function startAppRuntime(ctx: AppRuntimeContext): Promise<void> {
       ] as const,
       ([loadedOnce, failureIds]) => {
         if (queueFailureInstalled) return;
-        if (ui.isMobile && !mobileStandingSeeded) {
-          mobileStandingIds = new Set(failureIds);
-          if (loadedOnce) mobileStandingSeeded = true;
-          return;
+        if (ui.isMobile) {
+          if (!mobileStandingSeeded) {
+            mobileStandingIds = new Set(failureIds);
+            if (loadedOnce) mobileStandingSeeded = true;
+            return;
+          }
+          // Prune resolved IDs so an item that clears and later fails again is
+          // treated as a fresh failure rather than suppressed as a standing one.
+          const current = new Set(failureIds);
+          for (const id of mobileStandingIds) {
+            if (!current.has(id)) mobileStandingIds.delete(id);
+          }
         }
         if (failureIds.length === 0) return;
+        if (ui.isMobile && !failureIds.some((id) => !mobileStandingIds.has(id))) return;
         queueFailureInstalled = true;
         const seed = {
           initialSeenIds: new Set(mobileStandingIds),

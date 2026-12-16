@@ -35,6 +35,13 @@ export const useShellSignalsStore = defineStore('shellSignals', () => {
   const topicMemberships = ref<Record<string, string[]>>({});
   const topicPickerTarget = ref<TopicPickerTarget | null>(null);
   const activeTopicId = ref('');
+  let topicsWriteEpoch = 0;
+  function bumpTopicsWriteEpoch() {
+    topicsWriteEpoch += 1;
+  }
+  function getTopicsWriteEpoch() {
+    return topicsWriteEpoch;
+  }
   const activeTopics = computed(() => topicItems.value.filter((topic) => topic.status === 'active'));
   const finishedTopics = computed(() => topicItems.value.filter((topic) => topic.status !== 'active'));
 
@@ -126,6 +133,8 @@ export const useShellSignalsStore = defineStore('shellSignals', () => {
     openTopicDetail,
     closeTopicDetail,
     closeTopicPicker,
+    bumpTopicsWriteEpoch,
+    getTopicsWriteEpoch,
     registerTopicsAddItems,
     getTopicsAddItems,
     contactItems,

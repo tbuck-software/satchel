@@ -15,6 +15,7 @@ import { useConnectionStore } from '@/stores/connection';
 import { t } from '@/i18n/runtime';
 import { ACCOUNT_COLORS, DEFAULT_ACCOUNT_COLOR } from '@/config/accountColors';
 import { createLazyLoader } from '@/utils/lazyOnce';
+import { ensureBackendErrorMessages } from '@/utils/backendErrors';
 import type { OAuthPurpose } from '@/utils/oauthGrants';
 
 type ActionsModule = typeof import('@/stores/accounts/actions');
@@ -255,6 +256,13 @@ export const useAccountsStore = defineStore('accounts', () => {
       const [rows] = await Promise.all([backendListAccounts(), refreshVisibility()]);
       const nextCapabilities = await backendGetSourceCapabilities().catch(() => null);
       if (requestId !== loadRequestId) return;
+      // Persisted backend error keys (e.g. `backend.errors.transferSignIn`) are
+      // rendered directly by AccountReauthBanner on cold start; ensure the error
+      // catalogue is loaded before publishing accounts that carry one.
+      if (rows.some((row) => row.last_oauth_error || row.last_sync_error)) {
+        await ensureBackendErrorMessages();
+        if (requestId !== loadRequestId) return;
+      }
       if (nextCapabilities) capabilities.value = nextCapabilities;
       accounts.value = rows.map((row) => ({
         id: row.id,

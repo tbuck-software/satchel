@@ -314,12 +314,18 @@ describe('thread organization persistence', () => {
     expect(store.threads.map((thread) => thread.id)).toEqual(['older']);
   });
 
-  it('completes setSenderCategory and reloads immediately without waiting on trackListWrite', async () => {
+  it('completes setSenderCategory on a cold persistence chunk without waiting on trackListWrite', async () => {
+    // Reset the module graph so the lazy persistence-actions loader starts truly cold.
+    vi.resetModules();
+    const { createPinia: createFreshPinia, setActivePinia: setFreshPinia } = await import('pinia');
+    const { useThreadsStore: useFreshThreadsStore } = await import('./threads');
+    setFreshPinia(createFreshPinia());
+
     listThreadsMock
       .mockResolvedValueOnce({ threads: [backendThread({ id: 't-sender' })], next_cursor: null, has_more: false })
       .mockResolvedValueOnce({ threads: [backendThread({ id: 't-sender', category: 'promotions' })], next_cursor: null, has_more: false });
     vi.mocked(backendSetSenderPreference).mockResolvedValueOnce();
-    const store = useThreadsStore();
+    const store = useFreshThreadsStore();
     await store.load();
 
     const startedAt = Date.now();

@@ -63,10 +63,11 @@ export function useAppBootstrap(): void {
   }
 
   async function loadCoreStores() {
-    const loadTopicsOnce = !topicsStoreOwned && backendCommandsAvailable()
+    const epochBefore = signals.getTopicsWriteEpoch();
+    const loadTopicsOnce = !topicsStoreOwned && epochBefore === 0 && backendCommandsAvailable()
       ? backendListTopics()
         .then((rows) => {
-          if (!topicsStoreOwned && !disposed) {
+          if (!topicsStoreOwned && !disposed && signals.getTopicsWriteEpoch() === epochBefore) {
             signals.topicItems = rows;
             startupTopicsSeeded = true;
           }
@@ -170,7 +171,7 @@ export function useAppBootstrap(): void {
           isDisposed: () => disposed,
           registerDisposer,
           claimTopicsOwnership,
-          wasStartupTopicsSeeded: () => startupTopicsSeeded,
+          wasStartupTopicsSeeded: () => startupTopicsSeeded && signals.getTopicsWriteEpoch() === 0,
         });
       })
       .catch((error) => {

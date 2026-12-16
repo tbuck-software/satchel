@@ -75,8 +75,19 @@ export const useTopicsStore = defineStore('topics', () => {
     }
     void load();
   });
-  const loader = orderedLoad(() => accounts.visibilityKey);
+  const rawLoader = orderedLoad(() => accounts.visibilityKey);
   const signals = useShellSignalsStore();
+  const loader: typeof rawLoader = {
+    ...rawLoader,
+    load: (...args) => {
+      signals.bumpTopicsWriteEpoch();
+      return rawLoader.load(...args);
+    },
+    mutate: (fn) => {
+      signals.bumpTopicsWriteEpoch();
+      return rawLoader.mutate(fn);
+    },
+  };
   const {
     topicItems: items,
     topicMemberships: memberships,

@@ -433,7 +433,7 @@ export function installKeyboard(options: { router: Router; pinia?: Pinia }) {
       void import('./useThreadReply')
         .then(({ useThreadReply }) => {
           if (pinia && getActivePinia() !== pinia) setActivePinia(pinia);
-          useThreadReply().reply(threadId);
+          return useThreadReply().reply(threadId);
         })
         .catch((error) => {
           console.warn('thread reply helper failed to load', error);
