@@ -42,3 +42,4 @@ keine Statusquelle.
 | 0033 | Beenden: eigenes Quit-Event, offene Dialoge, Anhänge in der lokalen Kopie | angenommen |
 | 0034 | Eigene Intl-i18n-Engine und Backend-Fehler-Chunk für den Start | angenommen |
 | 0035 | Entscheidungen: eine gerankte Ansicht über den Posteingang | vorgeschlagen |
+| 0036 | Übergabe an T3 Code und Sprachbefehl mit gehaltener Leertaste | vorgeschlagen |
