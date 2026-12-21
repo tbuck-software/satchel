@@ -169,3 +169,79 @@ export function responsiveEmailTableWidth(
   if (!Number.isFinite(pixels) || pixels <= 0) return null;
   return `min(100%, ${pixels}px)`;
 }
+
+/** A width a newsletter column is pinned to: `600`, `600px`; not `100%`. */
+function pinnedWidth(element: Element): number {
+  const declared = (element as HTMLElement).style?.width || element.getAttribute('width') || '';
+  const pixels = declared.trim().match(/^(\d+(?:\.\d+)?)\s*(?:px)?$/i);
+  return pixels ? Number.parseFloat(pixels[1] ?? '') : 0;
+}
+
+/** The fill an element declares itself, by attribute or inline style. */
+function declaredFill(element: Element): RgbColor | null {
+  const style = (element as HTMLElement).style;
+  const candidates = [
+    style?.backgroundColor,
+    // The shorthand may carry an image or a position around its colour.
+    ...(style?.background ?? '').split(/\s+(?![^(]*\))/),
+    element.getAttribute('bgcolor') ?? '',
+  ];
+  for (const candidate of candidates) {
+    const parsed = candidate ? parseCssColor(candidate) : null;
+    if (parsed && parsed.a >= 0.1) return parsed;
+  }
+  return null;
+}
+
+/** Tracking pixels and spacers are no pictures. */
+function isPicture(image: Element): boolean {
+  const size = (name: 'width' | 'height') => {
+    const declared = (image as HTMLElement).style?.[name] || image.getAttribute(name) || '';
+    const pixels = declared.trim().match(/^(\d+(?:\.\d+)?)\s*(?:px)?$/i);
+    return pixels ? Number.parseFloat(pixels[1] ?? '') : null;
+  };
+  const width = size('width');
+  const height = size('height');
+  return !((width !== null && width <= 2) || (height !== null && height <= 2));
+}
+
+/** Narrower than this, a pinned table is a signature or a data table, not a page. */
+const NEWSLETTER_COLUMN_MIN_WIDTH = 480;
+
+/**
+ * Whether a mail is a page of its own that the dark reader should show as it
+ * was drawn, on a light sheet, rather than adapt.
+ *
+ * The adapted view rewrites colours, and that holds for text and fills. It
+ * cannot reach the pictures: product shots, logos and banners are drawn for
+ * the light page they sit on, and on a darkened one they stand as white
+ * blocks with hard edges. So a newsletter laid out in a pinned column, with
+ * pictures in it, keeps its light page, unless it was designed dark to begin
+ * with. Plain mail, replies with a signature table and image-less layouts
+ * still adapt.
+ */
+export function prefersLightSheet(html: string): boolean {
+  // Cheap gates before the parse: no table or no picture, no page.
+  if (!/<table\b/i.test(html) || !/<img\b|url\(/i.test(html)) return false;
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const column = Array.from(doc.querySelectorAll('table'))
+    .find((table) => pinnedWidth(table) >= NEWSLETTER_COLUMN_MIN_WIDTH);
+  if (!column) return false;
+  const pictured = Array.from(doc.querySelectorAll('img')).some(isPicture)
+    || doc.querySelector('[background]') !== null
+    || Array.from(doc.querySelectorAll<HTMLElement>('[style]'))
+      .some((element) => /url\(/i.test(element.style.backgroundImage || element.style.background || ''));
+  if (!pictured) return false;
+
+  // The column's own fill, else the nearest around it, else the sanitizer's
+  // marker for the source <body>; a page that names none assumes white.
+  const marker = doc.body?.firstElementChild?.getAttribute('data-satchel-source-body') === 'on'
+    ? doc.body.firstElementChild
+    : null;
+  let fill: RgbColor | null = null;
+  for (let element: Element | null = column; element && !fill; element = element.parentElement) {
+    fill = declaredFill(element);
+  }
+  fill ??= marker ? declaredFill(marker) : null;
+  return fill === null || luminance(fill) >= 0.5;
+}

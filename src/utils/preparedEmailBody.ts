@@ -9,6 +9,7 @@ import {
 } from '@/utils/emailQuotes';
 import { createInlineImageUrls, resolveInlineImageReferences, showInlineImageTile } from '@/utils/emailInlineImages';
 import { buildIsolatedDocument, htmlToPlainText } from '@/utils/emailDocument';
+import { prefersLightSheet } from '@/utils/emailAppearance';
 import { provisionalLinkAnswers, publicSuffixTableLoaded } from '@/utils/externalLinks';
 import { hasMeaningfulMarkdown } from '@/utils/safeMarkdown';
 
@@ -46,6 +47,8 @@ export interface PreparedEmailBody {
   readonly plainText: string;
   /** Lexes `plainText` as Markdown on first read; for an HTML body that costs a parse of its own. */
   readonly markdownAvailable: boolean;
+  /** A newsletter page the dark reader shows on a light sheet; parses on first read. */
+  readonly lightSheet: boolean;
   document(options: DocumentOptions): PreparedDocument;
   quoteDocument(part: QuotePart, options: DocumentOptions): string;
   /**
@@ -136,6 +139,7 @@ function createPreparedBody(input: EmailBodyInput, onGrow: (chars: number) => vo
 
   let plainText: string | undefined;
   let markdownAvailable: boolean | undefined;
+  let lightSheet: boolean | undefined;
   const documents = new Map<string, BuiltDocument<PreparedDocument>>();
   const quoteDocuments = new Map<string, BuiltDocument<string>>();
   const optionKey = (options: DocumentOptions) =>
@@ -170,6 +174,10 @@ function createPreparedBody(input: EmailBodyInput, onGrow: (chars: number) => vo
     get markdownAvailable() {
       markdownAvailable ??= hasMeaningfulMarkdown(this.plainText);
       return markdownAvailable;
+    },
+    get lightSheet() {
+      lightSheet ??= prefersLightSheet(extracted.currentHtml || '');
+      return lightSheet;
     },
     document(options) {
       return built(documents, optionKey(options), () => {

@@ -13,7 +13,11 @@ import AppButton from '@/components/ui/AppButton.vue';
 
 const props = withDefaults(defineProps<{
   html: string;
-  /** Resolved reader tokens for the adapted HTML view, across the iframe boundary. */
+  /**
+   * The adapted HTML view's palette, resolved across the iframe boundary. The
+   * reader passes `transparent` for the canvas, so the frame shows the surface
+   * it lies on.
+   */
   canvasColor?: string;
   textColor?: string;
   /** The reader's link colour, resolved like the two above. */
@@ -846,6 +850,10 @@ onBeforeUnmount(() => {
   min-height: 1px;
   border: 0;
   background: transparent;
+  /* Pinned to the document's own (unset) scheme. Chromium paints an opaque
+     backdrop behind a frame whose root scheme differs from the iframe's, and
+     the adapted view relies on seeing the reader's surface through it. */
+  color-scheme: normal;
 }
 
 .satchel-email-hotspots {

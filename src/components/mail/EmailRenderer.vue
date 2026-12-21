@@ -254,12 +254,18 @@ const isolatedDocument = computed(() => {
 
 // Custom properties do not cross the iframe boundary. Resolve the reader's
 // palette after the theme store applies it, for messages and quoted documents.
+//
+// The canvas is no colour at all. A copy of --bg-surface was only right where
+// the body lay on that exact surface: on a draft card, a keyboard-focused
+// message, a quote panel or a topic note it drew a darker block with straight
+// edges into the tinted card around it. Transparent, the frame shows whatever
+// it lies on, and the sender's neutral fills, mapped to the canvas, go with it.
 const documentPalette = computed(() => {
   if (viewMode.value !== 'auto-dark') return undefined;
   void settings.theme;
   const style = getComputedStyle(document.documentElement);
   return {
-    canvas: style.getPropertyValue('--bg-surface').trim(),
+    canvas: 'transparent',
     ink: style.getPropertyValue('--text-primary').trim(),
     link: style.getPropertyValue('--text-accent').trim(),
   };
@@ -351,7 +357,11 @@ const defaultViewMode = computed<ViewMode>(() => {
   if (!htmlAvailable.value || settings.preferPlainTextReading) {
     return prepared.value.markdownAvailable ? 'markdown' : 'text';
   }
-  return shouldAutoDarkHtml.value ? 'auto-dark' : 'html';
+  // A newsletter laid out on its own light page, with pictures drawn for it,
+  // keeps that page: a rounded light sheet in the dark reader, as Apple Mail
+  // does, instead of a darkened copy in which its photos and logos stand as
+  // white blocks. The switch still offers the adapted view.
+  return shouldAutoDarkHtml.value && !prepared.value.lightSheet ? 'auto-dark' : 'html';
 });
 
 watch(
@@ -788,14 +798,15 @@ const hasPgpSegments = computed(() =>
   }
 }
 
-/* The adapted view has no sheet to draw: the document lies on the reader's
-   surface, and its text starts on the same line as the sender's name (the
-   frame's inner gutter goes with it, see IsolatedEmailDocument `frameless`).
-   A transparent border would still have set the text one pixel in. */
+/* The adapted view has no sheet to draw: the document lies on whatever
+   surface holds it (the reader, a draft card, a quote panel), and its text
+   starts on the same line as the sender's name (the frame's inner gutter goes
+   with it, see IsolatedEmailDocument `frameless`). A transparent border would
+   still have set the text one pixel in. */
 .html-document-shell--auto-dark {
   border: 0;
   border-radius: 0;
-  background: var(--bg-surface);
+  background: transparent;
 }
 
 .text {
