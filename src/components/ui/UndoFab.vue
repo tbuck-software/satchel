@@ -107,6 +107,7 @@ const undoKey = computed(() =>
     v-if="activeEntry"
     ref="rootRef"
     class="undo-fab"
+    data-fab
     :class="`undo-fab--${props.variant}`"
   >
     <button

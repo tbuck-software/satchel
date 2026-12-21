@@ -134,3 +134,11 @@
   background-color: var(--find-current-bg);
   color: var(--find-current-fg);
 }
+
+/* While an editor's format bar rides on the on-screen keyboard
+   (mobile/writingChrome.ts), whatever else is docked to the bottom edge steps
+   aside: the bar is the one thing between the text and the keys. Outside the
+   base layer and important, because each bar sets its own display. */
+html.is-writing :is([data-bottom-bar], [data-fab]) {
+  display: none !important;
+}

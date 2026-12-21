@@ -158,6 +158,7 @@
       "editor": {
         "placeholder": "Write your message…",
         "blockStyle": "Text style",
+        "formatBar": "Formatting",
         "paragraph": "Text",
         "heading1": "Heading 1",
         "heading2": "Heading 2",
@@ -572,6 +573,7 @@
       "editor": {
         "placeholder": "Nachricht verfassen…",
         "blockStyle": "Textstil",
+        "formatBar": "Formatierung",
         "paragraph": "Text",
         "heading1": "Überschrift 1",
         "heading2": "Überschrift 2",

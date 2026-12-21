@@ -1894,6 +1894,7 @@ defineExpose({
     <footer
       ref="footerRef"
       class="footer"
+      data-bottom-bar
       :style="optionsSpace ? {
         '--compose-options-height': optionsSpace.height + 'px',
         '--compose-options-width': optionsSpace.width + 'px',
@@ -2383,6 +2384,12 @@ textarea:focus {
   /* Room inside the clip for the body's focus edge, given back outside. */
   padding-inline: var(--space-md);
   margin-inline: calc(-1 * var(--space-md));
+}
+
+/* While the format bar rides on the keyboard the footer steps aside (base.css)
+   and the column ends above the bar, so the caret it follows stays in view. */
+.compose--phone .compose-scroll {
+  margin-bottom: var(--satchel-format-bar-inset, 0px);
 }
 
 /* The options panel hangs from the toolbar's left edge, not from its button. */
