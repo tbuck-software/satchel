@@ -4,7 +4,6 @@ import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { useAccountsStore } from '@/stores/accounts';
 import { useMailboxesStore } from '@/stores/mailboxes';
-import { useThreadsStore } from '@/stores/threads';
 import { useUiStore } from '@/stores/ui';
 import NavItem from '@/components/ui/NavItem.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
@@ -22,14 +21,13 @@ import { accountCertificateRejection } from '@/utils/certificateRejection';
 import { formatMoment } from '@/utils/listTime';
 import type { AnchorBox } from '@/utils/popoverPlacement';
 import { defineAsyncSurface } from '@/composables/useFocusReturn';
-import { scopeToAccount } from '@/router/mailViews';
+import { openAccountInbox } from '@/router/mailViews';
 
 const SidebarAccountMenu = defineAsyncSurface(() => import('./SidebarAccountMenu.vue'), { request: 'anchor', transient: true });
 
 const { t } = useI18n();
 const accounts = useAccountsStore();
 const mailboxes = useMailboxesStore();
-const threads = useThreadsStore();
 const router = useRouter();
 const ui = useUiStore();
 const certificates = useCertificateTrustStore();
@@ -118,20 +116,12 @@ function openMarker(accountId: string, marker: Marker) {
 }
 
 /**
- * An account is a scope, not a place: the view on screen stays and is drawn
- * from the chosen account (Later → Personal's Later). Only a folder, which
- * belongs to one account, falls back to the Inbox. No `navigate` event — the
- * phone sheet stays open so the list behind it can be seen switching.
+ * An account row opens that account's Inbox, clean: no search, no filter,
+ * whatever list was on screen before. No `navigate` event — the phone sheet
+ * stays open so the list behind it can be seen switching.
  */
 function open(accountId: string) {
-  if (accounts.activeAccountId === accountId) return;
-  if (scopeToAccount(router, accountId, () => void import('@/router/draftsDestination').then(({ showDrafts }) => showDrafts(router, { keepSwitcher: true })))) return;
-  if (threads.mailboxFilter.kind === 'folder') {
-    threads.workflowFilter = 'all';
-    threads.setMailboxFilter({ kind: 'section', value: 'inbox' });
-  }
-  const route = router.currentRoute.value.name;
-  if (route !== 'inbox' && route !== 'outbox') void router.push({ name: 'inbox' });
+  openAccountInbox(router, accountId);
 }
 
 // A lone account that is always visible has nothing to switch to or look

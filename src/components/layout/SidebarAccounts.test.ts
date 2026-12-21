@@ -7,10 +7,12 @@ import { useAccountsStore } from '@/stores/accounts';
 import { useCertificateTrustStore } from '@/stores/certificateTrust';
 import { useConnectionStore } from '@/stores/connection';
 import { useAccountQuotaStore } from '@/stores/accountQuota';
+import { useListSearchStore } from '@/stores/listSearch';
+import { useThreadsStore } from '@/stores/threads';
 import type { BackendAccountQuota } from '@/services/backend';
 import type { Account } from '@/types/mail';
 
-const router = vi.hoisted(() => ({ push: vi.fn() }));
+const router = vi.hoisted(() => ({ push: vi.fn(), currentRoute: { value: { name: 'inbox' as string } } }));
 vi.mock('vue-router', () => ({ useRouter: () => router }));
 
 import SidebarAccounts from './SidebarAccounts.vue';
@@ -136,5 +138,54 @@ describe('account markers in the sidebar', () => {
     await wrapper.vm.$nextTick();
     expect(wrapper.find('nav').exists()).toBe(true);
     expect(wrapper.find('.sidebar-accounts__quota').exists()).toBe(true);
+  });
+});
+
+describe('picking an account in the sidebar', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    router.push.mockClear();
+    router.currentRoute.value.name = 'inbox';
+    useAccountsStore().accounts = [account('acc-work', 'Work'), account('acc-home', 'Home')];
+  });
+
+  function rowButton(wrapper: ReturnType<typeof mount>, label: string) {
+    return wrapper.findAll('button').find((button) => button.text().includes(label))!;
+  }
+
+  it('opens the account\'s Inbox and drops the search and the list that was open', async () => {
+    const threads = useThreadsStore();
+    const search = useListSearchStore();
+    threads.workflowFilter = 'later';
+    threads.setMailboxFilter({ kind: 'section', value: 'trash' });
+    search.open('invoice', 'all');
+    const wrapper = mount(SidebarAccounts);
+
+    await rowButton(wrapper, 'Home').trigger('click');
+
+    expect(useAccountsStore().activeAccountId).toBe('acc-home');
+    expect(threads.workflowFilter).toBe('all');
+    expect(threads.mailboxFilter).toEqual({ kind: 'section', value: 'inbox' });
+    expect(search.active).toBe(false);
+  });
+
+  it('takes "All accounts" back to the Inbox too, even when it is already the scope', async () => {
+    const threads = useThreadsStore();
+    threads.setMailboxFilter({ kind: 'section', value: 'trash' });
+    useListSearchStore().open('invoice', 'mailbox');
+    const wrapper = mount(SidebarAccounts);
+
+    await rowButton(wrapper, 'All accounts').trigger('click');
+
+    expect(useAccountsStore().activeAccountId).toBe('');
+    expect(threads.mailboxFilter).toEqual({ kind: 'section', value: 'inbox' });
+    expect(useListSearchStore().active).toBe(false);
+  });
+
+  it('leaves another page for the Inbox', async () => {
+    router.currentRoute.value.name = 'drafts';
+    const wrapper = mount(SidebarAccounts);
+    await rowButton(wrapper, 'Work').trigger('click');
+    expect(router.push).toHaveBeenCalledWith({ name: 'inbox' });
   });
 });

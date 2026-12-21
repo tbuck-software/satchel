@@ -8,6 +8,7 @@ import { useMailboxesStore, type FavoriteFolderGroup, type FolderTreeNode } from
 import { useThreadsStore, type MailboxFilter } from '@/stores/threads';
 import { useConnectionStore } from '@/stores/connection';
 import { useShellSignalsStore } from '@/stores/shellSignals';
+import { useListSearchStore } from '@/stores/listSearch';
 import { labsSidebarItems } from '@/labs/state';
 import { useThreadActions } from '@/composables/useThreadActions';
 import { matchesWorkflowFilter, type WorkflowFilter } from '@/types/workflow';
@@ -62,6 +63,7 @@ const threads = useThreadsStore();
 const threadActions = useThreadActions();
 const connection = useConnectionStore();
 const signals = useShellSignalsStore();
+const listSearch = useListSearchStore();
 
 const openGroups = ref<Record<string, boolean>>({
   inbox: true,
@@ -165,8 +167,14 @@ function flattenFavoriteTree(group: FavoriteFolderGroup, nodes: FolderTreeNode[]
   });
 }
 
-function resetToInboxView() {
+/** Every row here opens a list; a search left running would hide it. */
+function leaveForList() {
+  listSearch.clear();
   emit('navigate');
+}
+
+function resetToInboxView() {
+  leaveForList();
   void router.push({ name: 'inbox' });
 }
 
@@ -188,7 +196,7 @@ function applyWorkflowSelection(accountId: string | null, workflowState: Workflo
 }
 
 function openRoute(name: string) {
-  emit('navigate');
+  leaveForList();
   void router.push({ name });
 }
 
@@ -199,7 +207,7 @@ function selectSection(section: SectionSpec, accountId: string | null = null) {
   }
   if (section.id === 'drafts') {
     if (accountId !== null) accounts.setActiveAccount(accountId);
-    emit('navigate');
+    leaveForList();
     void import('@/router/draftsDestination').then(({ showDrafts }) => showDrafts(router));
     return;
   }
@@ -211,7 +219,7 @@ function selectSection(section: SectionSpec, accountId: string | null = null) {
 }
 
 function selectFavoriteFolder(accountId: string, path: string) {
-  emit('navigate');
+  leaveForList();
   void import('@/router/draftsDestination').then(({ openFolder }) => openFolder(router, accountId, path));
 }
 

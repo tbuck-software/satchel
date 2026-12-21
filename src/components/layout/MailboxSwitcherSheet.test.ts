@@ -137,7 +137,7 @@ describe('MailboxSwitcherSheet', () => {
       wrapper.unmount();
     });
 
-    it('keeps the view and rescopes it on an account tap, with the sheet left open', async () => {
+    it('opens the account\'s Inbox on an account tap, with the sheet left open for a folder', async () => {
       const { wrapper, ui } = await mountSheet(true);
       const threads = useThreadsStore();
       const accounts = useAccountsStore();
@@ -147,11 +147,11 @@ describe('MailboxSwitcherSheet', () => {
       await row(wrapper, 'Personal').trigger('click');
 
       expect(accounts.activeAccountId).toBe('personal');
-      expect(threads.workflowFilter).toBe('later');
+      expect(threads.workflowFilter).toBe('all');
       expect(ui.mailboxSwitcherOpen).toBe(true);
       expect(row(wrapper, 'Personal').classes()).toContain('nav-item--scope');
       expect(row(wrapper, 'All accounts').classes()).not.toContain('nav-item--scope');
-      expect(strongMarks(wrapper)).toEqual([expect.stringMatching(/^Later/)]);
+      expect(strongMarks(wrapper)).toEqual([expect.stringMatching(/^Inbox/)]);
 
       // A view row still closes it.
       await row(wrapper, 'Done').trigger('click');

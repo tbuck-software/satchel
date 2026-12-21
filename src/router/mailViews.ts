@@ -2,7 +2,7 @@ import type { Router } from 'vue-router';
 import { useAccountsStore } from '@/stores/accounts';
 import { useThreadsStore } from '@/stores/threads';
 import type { WorkflowFilter } from '@/types/workflow';
-import { activeMailboxNavNode } from '@/utils/mailboxNav';
+import { useListSearchStore } from '@/stores/listSearch';
 import type { MailboxFilter } from '@/utils/threadList';
 
 /**
@@ -50,19 +50,14 @@ export function openView(router: Router, name: string) {
 }
 
 /**
- * Change the account scope. `redirect` shows Drafts again if they were on screen,
- * and the answer is then `true`: the view is settled.
+ * Open an account from the sidebar or the list's account picker: its Inbox,
+ * with no search, no filter and no category left over from before. Picking
+ * an account means "show me this account"; whoever wants its Trash opens
+ * that next. Picking the open account again is the way back to its Inbox.
  */
-export function scopeToAccount(router: Router, accountId: string, redirect: () => void): boolean {
-  const accounts = useAccountsStore();
-  const threads = useThreadsStore();
-  const onDrafts = activeMailboxNavNode({
-    routeName: String(router.currentRoute.value.name ?? ''),
-    workflowFilter: threads.workflowFilter,
-    mailboxFilter: threads.mailboxFilter,
-    activeAccountId: accounts.activeAccountId,
-  }) === 'section:drafts';
-  accounts.setActiveAccount(accountId);
-  if (onDrafts) redirect();
-  return onDrafts;
+export function openAccountInbox(router: Router, accountId: string) {
+  useAccountsStore().setActiveAccount(accountId);
+  useListSearchStore().clear();
+  showMailList('all', { kind: 'section', value: 'inbox' });
+  if (router.currentRoute.value.name !== 'inbox') void router.push({ name: 'inbox' });
 }
