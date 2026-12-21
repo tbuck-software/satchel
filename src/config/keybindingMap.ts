@@ -34,6 +34,7 @@ export const DEFAULT_KEYBINDINGS: Readonly<Record<string, string>> = Object.free
   fileTo: 'v',
   addToTopic: 't',
   copyLink: 'y',
+  copyMessage: 'mod+C',
   toggleMute: 'm',
   markSpam: '!',
   markNotSpam: 'I',

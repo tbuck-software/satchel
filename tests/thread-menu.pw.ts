@@ -1,22 +1,7 @@
+import type { Locator } from '@playwright/test';
 import { expect, test } from './mock-contract.fixture';
 
-// German labels are the longest; "E-Mails vom Absender aufräumen …" once
-// widened the menu's grid track past the menu and made it scroll sideways.
-// macOS shortcut glyphs (⇧E), because that is where the app ships.
-test('the thread toolbar menu fits its German labels without scrolling sideways', async ({ page }) => {
-  await page.addInitScript(() => {
-    Object.defineProperty(Navigator.prototype, 'platform', { configurable: true, get: () => 'MacIntel' });
-    localStorage.setItem('satchel.onboardingComplete', 'true');
-    localStorage.setItem('satchel.locale', 'de');
-  });
-  await page.goto('/');
-  const trigger = page.getByTitle('Weitere Aktionen');
-  await expect(trigger).toBeVisible({ timeout: 20_000 });
-  await trigger.click();
-
-  const menu = page.getByRole('menu', { name: 'Weitere Aktionen' });
-  await expect(menu.getByRole('group', { name: 'Textgröße' })).toBeVisible();
-  await expect(menu.getByRole('menuitem', { name: /E-Mails vom Absender aufräumen/ })).toContainText('⇧');
+async function expectFits(menu: Locator) {
   const geometry = await menu.evaluate((element) => {
     const bounds = element.getBoundingClientRect();
     const rows = Array.from(element.querySelectorAll<HTMLElement>('[role^="menuitem"], [role="group"]'));
@@ -34,6 +19,37 @@ test('the thread toolbar menu fits its German labels without scrolling sideways'
   expect(geometry.overflowing).toEqual([]);
   expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.clientWidth);
   expect(geometry.truncated).toEqual([]);
+}
+
+// German labels are the longest; "E-Mails vom Absender aufräumen …" once
+// widened the menu's grid track past the menu and made it scroll sideways.
+// macOS shortcut glyphs (⇧E), because that is where the app ships.
+test('the thread toolbar menu fits its German labels without scrolling sideways', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(Navigator.prototype, 'platform', { configurable: true, get: () => 'MacIntel' });
+    localStorage.setItem('satchel.onboardingComplete', 'true');
+    localStorage.setItem('satchel.locale', 'de');
+  });
+  await page.goto('/');
+  const trigger = page.getByTitle('Weitere Aktionen');
+  await expect(trigger).toBeVisible({ timeout: 20_000 });
+  await trigger.click();
+
+  const menu = page.getByRole('menu', { name: 'Weitere Aktionen' });
+  await expect(menu).toBeVisible();
+  await expectFits(menu);
+
+  // Every flyout, with the rows that once overflowed: the sweep row with its ⇧E, the text size.
+  for (const name of ['Kopieren', 'Drucken & exportieren', 'Absender', 'Mehr']) {
+    await menu.getByRole('menuitem', { name, exact: true }).hover();
+    const flyout = page.getByRole('menu', { name, exact: true });
+    await expect(flyout).toBeVisible();
+    if (name === 'Absender') {
+      await expect(flyout.getByRole('menuitem', { name: /E-Mails vom Absender aufräumen/ })).toContainText('⇧');
+    }
+    if (name === 'Mehr') await expect(flyout.getByRole('group', { name: 'Textgröße' })).toBeVisible();
+    await expectFits(flyout);
+  }
 });
 
 for (const width of [1440, 320]) {

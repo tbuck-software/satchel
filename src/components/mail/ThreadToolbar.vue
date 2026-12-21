@@ -2,10 +2,10 @@
 import { computed, ref, shallowRef } from 'vue';
 import { useI18n } from 'vue-i18n';
 import {
-  ALargeSmall, Ban, Bell, BellOff, Bookmark, BrushCleaning, Check, ChevronDown, ChevronLeft,
-  ChevronUp, Clock, Command, Copy, Download, Ellipsis, FolderInput, Forward, Globe, Inbox, Link,
+  ALargeSmall, Bell, BellOff, Bookmark, BrushCleaning, Check, ChevronDown, ChevronLeft,
+  ChevronUp, Clock, Command, Copy, Download, Ellipsis, FolderInput, Forward, Globe, Inbox,
   ListTodo, Mail, MailOpen, MessageSquare, Minus, Pin, PinOff, Plus, Printer, Reply, RotateCcw,
-  Send, Share, ShieldAlert, Trash2, User, UserPlus,
+  Send, ShieldAlert, Trash2, User, UserPlus, Users, type IconNode,
 } from 'lucide';
 import IconButton from '@/components/ui/IconButton.vue';
 import AppButton from '@/components/ui/AppButton.vue';
@@ -15,8 +15,15 @@ import MenuItem from '@/components/ui/MenuItem.vue';
 import PluginSlotHost from '@/components/plugins/PluginSlotHost.vue';
 import { useShortcutHints } from '@/composables/useShortcutHints';
 import type { AnchorBox } from '@/utils/popoverPlacement';
+import type { CopyFormat, CopyScope, CopyScopeSummary } from '@/utils/threadCopy';
+import ThreadCopyMenu from './ThreadCopyMenu.vue';
 
-type Submenu = 'block' | 'organize' | 'print' | 'markdown' | 'export';
+/*
+ * The menu's top level is what a reader does to this conversation; the rest
+ * waits one step away, grouped by what it is about: taking it elsewhere
+ * (copy, print, export), its sender, and the seldom ones.
+ */
+type Submenu = 'copy' | 'printExport' | 'sender' | 'more';
 type MessageScope = 'latest' | 'conversation';
 type ExportFormat = 'eml' | 'markdown' | 'text';
 
@@ -48,6 +55,11 @@ const props = withDefaults(
     /** Number of downloadable attachments across the thread. */
     attachmentCount?: number;
     readerZoom?: number;
+    /** The copy menu's chosen format and what each scope would take. */
+    copyFormat?: CopyFormat;
+    copyConversation?: CopyScopeSummary;
+    copyLatest?: CopyScopeSummary;
+    copySelection?: { excerpt: string; images: number } | null;
     /** Where this thread sits in the list behind it, 1-based. */
     position?: number;
     total?: number;
@@ -68,6 +80,10 @@ const props = withDefaults(
     canResend: true,
     attachmentCount: 0,
     readerZoom: 100,
+    copyFormat: 'rich',
+    copyConversation: () => ({ messages: 0, images: 0, first: null, last: null }),
+    copyLatest: () => ({ messages: 0, images: 0, first: null, last: null }),
+    copySelection: null,
     position: 0,
     total: 0,
   },
@@ -91,7 +107,10 @@ const emit = defineEmits<{
   sweep: [];
   addTask: [];
   print: [scope: MessageScope];
-  copyMarkdown: [scope: MessageScope];
+  copy: [scope: CopyScope, format: CopyFormat];
+  copyFormat: [format: CopyFormat];
+  /** The Copy flyout opened: the reader reads the mail's selection now. */
+  copyMenu: [];
   copyLink: [];
   export: [format: ExportFormat];
   saveAttachments: [];
@@ -117,12 +136,19 @@ const submenuFocusFirst = ref(false);
 const moreRef = ref<HTMLElement | null>(null);
 
 const SUBMENU_LABELS: Record<Submenu, string> = {
-  block: 'thread.actions.blockSender',
-  organize: 'thread.toolbar.organize',
-  print: 'thread.toolbar.print',
-  markdown: 'thread.toolbar.copyMarkdown',
-  export: 'thread.toolbar.exportTo',
+  copy: 'thread.copy.menu',
+  printExport: 'thread.more.printExport',
+  sender: 'thread.more.sender',
+  more: 'thread.more.more',
 };
+const FLYOUTS_SHARE: ReadonlyArray<{ id: Submenu; icon: IconNode }> = [
+  { id: 'copy', icon: Copy },
+  { id: 'printExport', icon: Printer },
+];
+const FLYOUTS_REST: ReadonlyArray<{ id: Submenu; icon: IconNode }> = [
+  { id: 'sender', icon: User },
+  { id: 'more', icon: Ellipsis },
+];
 const submenuLabel = computed(() => (activeSubmenu.value ? t(SUBMENU_LABELS[activeSubmenu.value]) : ''));
 
 function targetLabel(action: string): string {
@@ -161,11 +187,13 @@ function openSubmenu(submenu: Submenu, event: Event) {
   const trigger = element.getBoundingClientRect();
   submenuAnchor.value = { left: trigger.left, top: trigger.top - 7, right: trigger.right, bottom: trigger.bottom };
   submenuFocusFirst.value = event.type === 'click' && (event as MouseEvent).detail === 0;
+  if (submenu === 'copy' && activeSubmenu.value !== 'copy') emit('copyMenu');
   activeSubmenu.value = submenu;
 }
 
-function run(action: 'toggleRead' | 'togglePin' | 'setAside' | 'forward' | 'toggleMuted' | 'spam' | 'notSpam' | 'reply' | 'resend' | 'allActions' | 'copyLink' | 'fileTo') {
+function run(action: 'toggleRead' | 'togglePin' | 'setAside' | 'forward' | 'toggleMuted' | 'spam' | 'notSpam' | 'reply' | 'resend' | 'allActions' | 'copyLink' | 'fileTo' | 'addTask') {
   closeMenu();
+  if (action === 'addTask') emit('addTask');
   if (action === 'toggleRead') emit('toggleRead');
   if (action === 'togglePin') emit('togglePin');
   if (action === 'setAside') emit('setAside');
@@ -185,11 +213,6 @@ function runSweep() {
   emit('sweep');
 }
 
-function runAddTask() {
-  closeMenu();
-  emit('addTask');
-}
-
 function runBlock(scope: 'address' | 'domain') {
   closeMenu();
   emit('block', scope);
@@ -205,9 +228,9 @@ function runPrint(scope: MessageScope) {
   emit('print', scope);
 }
 
-function runCopyMarkdown(scope: MessageScope) {
+function runCopy(scope: CopyScope) {
   closeMenu();
-  emit('copyMarkdown', scope);
+  emit('copy', scope, props.copyFormat);
 }
 
 function runSaveAttachments() {
@@ -318,158 +341,203 @@ function runExport(format: ExportFormat) {
     :open="menuOpen"
     :anchor="menuAnchor"
     :label="$t('thread.toolbar.moreActions')"
-    :width="312"
+    :width="288"
     @close="closeMenu"
   >
-    <div v-if="canReply" class="menu-group" @mouseenter="closeSubmenu">
-      <MenuItem :label="$t('common.reply')" :aria-keyshortcuts="hint('reply')?.aria" @select="run('reply')">
-        <template #icon><AppIcon :icon="Reply" /></template>
-        <template v-if="hint('reply')" #trailing><kbd class="menu-shortcut" aria-hidden="true">{{ hint('reply')?.label }}</kbd></template>
-      </MenuItem>
-      <MenuItem v-if="canResend" :label="$t('thread.toolbar.resend')" @select="run('resend')">
-        <template #icon><AppIcon :icon="Send" /></template>
-      </MenuItem>
-      <MenuItem :label="$t('common.forward')" :aria-keyshortcuts="hint('forward')?.aria" @select="run('forward')">
-        <template #icon><AppIcon :icon="Forward" /></template>
-        <template v-if="hint('forward')" #trailing><kbd class="menu-shortcut" aria-hidden="true">{{ hint('forward')?.label }}</kbd></template>
-      </MenuItem>
-    </div>
+    <MenuItem
+      size="lg"
+      :label="targetLabel($t('thread.actions.fileTo'))"
+      :shortcut="hint('fileTo')"
+      @mouseenter="closeSubmenu"
+      @select="run('fileTo')"
+    >
+      <template #icon><AppIcon :icon="FolderInput" /></template>
+    </MenuItem>
+    <MenuItem
+      size="lg"
+      :label="targetLabel(isUnread ? $t('thread.actions.markRead') : $t('thread.actions.markUnread'))"
+      :shortcut="hint('toggleRead')"
+      @mouseenter="closeSubmenu"
+      @select="run('toggleRead')"
+    >
+      <template #icon><AppIcon :icon="isUnread ? MailOpen : Mail" /></template>
+    </MenuItem>
+    <MenuItem
+      size="lg"
+      :label="targetLabel(isStarred ? $t('thread.actions.unpin') : $t('thread.actions.pin'))"
+      :shortcut="hint('pin')"
+      @mouseenter="closeSubmenu"
+      @select="run('togglePin')"
+    >
+      <template #icon><AppIcon :icon="isStarred ? PinOff : Pin" /></template>
+    </MenuItem>
+    <MenuItem
+      size="lg"
+      :label="targetLabel(isAside ? $t('thread.actions.moveToInbox') : $t('thread.actions.setAside'))"
+      :shortcut="hint(isAside ? 'moveInbox' : 'setAside')"
+      @mouseenter="closeSubmenu"
+      @select="run('setAside')"
+    >
+      <template #icon><AppIcon :icon="isAside ? Inbox : Bookmark" /></template>
+    </MenuItem>
+    <MenuItem
+      size="lg"
+      :label="$t('thread.actions.addTask')"
+      :shortcut="hint('createTask')"
+      @mouseenter="closeSubmenu"
+      @select="run('addTask')"
+    >
+      <template #icon><AppIcon :icon="ListTodo" /></template>
+    </MenuItem>
+    <MenuItem
+      v-if="canMarkNotSpam"
+      size="lg"
+      :label="targetLabel($t('thread.actions.notSpam'))"
+      :shortcut="hint('markNotSpam')"
+      @mouseenter="closeSubmenu"
+      @select="run('notSpam')"
+    >
+      <template #icon><AppIcon :icon="Inbox" /></template>
+    </MenuItem>
 
-    <div class="menu-group">
-      <MenuItem
-        :label="targetLabel($t('thread.actions.fileTo'))"
-        :aria-keyshortcuts="hint('fileTo')?.aria"
-        @mouseenter="closeSubmenu"
-        @select="run('fileTo')"
-      >
-        <template #icon><AppIcon :icon="FolderInput" /></template>
-        <template v-if="hint('fileTo')" #trailing><kbd class="menu-shortcut" aria-hidden="true">{{ hint('fileTo')?.label }}</kbd></template>
-      </MenuItem>
-      <MenuItem
-        :label="targetLabel(isUnread ? $t('thread.actions.markRead') : $t('thread.actions.markUnread'))"
-        :aria-keyshortcuts="hint('toggleRead')?.aria"
-        @mouseenter="closeSubmenu"
-        @select="run('toggleRead')"
-      >
-        <template #icon><AppIcon :icon="isUnread ? MailOpen : Mail" /></template>
-        <template v-if="hint('toggleRead')" #trailing><kbd class="menu-shortcut" aria-hidden="true">{{ hint('toggleRead')?.label }}</kbd></template>
-      </MenuItem>
-      <MenuItem
-        :label="targetLabel(isStarred ? $t('thread.actions.unpin') : $t('thread.actions.pin'))"
-        :aria-keyshortcuts="hint('pin')?.aria"
-        @mouseenter="closeSubmenu"
-        @select="run('togglePin')"
-      >
-        <template #icon><AppIcon :icon="isStarred ? PinOff : Pin" /></template>
-        <template v-if="hint('pin')" #trailing><kbd class="menu-shortcut" aria-hidden="true">{{ hint('pin')?.label }}</kbd></template>
-      </MenuItem>
-      <MenuItem
-        :label="targetLabel(isAside ? $t('thread.actions.moveToInbox') : $t('thread.actions.setAside'))"
-        :aria-keyshortcuts="hint(isAside ? 'moveInbox' : 'setAside')?.aria"
-        @mouseenter="closeSubmenu"
-        @select="run('setAside')"
-      >
-        <template #icon><AppIcon :icon="isAside ? Inbox : Bookmark" /></template>
-        <template v-if="hint(isAside ? 'moveInbox' : 'setAside')" #trailing><kbd class="menu-shortcut" aria-hidden="true">{{ hint(isAside ? 'moveInbox' : 'setAside')?.label }}</kbd></template>
-      </MenuItem>
-      <MenuItem
-        :label="targetLabel(isMuted ? $t('thread.actions.unmute') : $t('thread.actions.mute'))"
-        :aria-keyshortcuts="hint('toggleMute')?.aria"
-        @mouseenter="closeSubmenu"
-        @select="run('toggleMuted')"
-      >
-        <template #icon><AppIcon :icon="isMuted ? Bell : BellOff" /></template>
-        <template v-if="hint('toggleMute')" #trailing><kbd class="menu-shortcut" aria-hidden="true">{{ hint('toggleMute')?.label }}</kbd></template>
-      </MenuItem>
-    </div>
+    <div class="menu-separator" role="separator" @mouseenter="closeSubmenu" />
 
-    <div class="menu-group">
+    <MenuItem
+      v-for="entry in FLYOUTS_SHARE"
+      :key="entry.id"
+      size="lg"
+      :label="$t(SUBMENU_LABELS[entry.id])"
+      submenu
+      :expanded="activeSubmenu === entry.id"
+      @mouseenter="openSubmenu(entry.id, $event)"
+      @select="openSubmenu(entry.id, $event)"
+    >
+      <template #icon><AppIcon :icon="entry.icon" /></template>
+    </MenuItem>
+
+    <div class="menu-separator" role="separator" @mouseenter="closeSubmenu" />
+
+    <MenuItem
+      v-for="entry in FLYOUTS_REST"
+      :key="entry.id"
+      size="lg"
+      :label="$t(SUBMENU_LABELS[entry.id])"
+      submenu
+      :expanded="activeSubmenu === entry.id"
+      @mouseenter="openSubmenu(entry.id, $event)"
+      @select="openSubmenu(entry.id, $event)"
+    >
+      <template #icon><AppIcon :icon="entry.icon" /></template>
+    </MenuItem>
+  </ContextMenu>
+
+  <ContextMenu
+    :open="menuOpen && activeSubmenu !== null"
+    :anchor="submenuAnchor"
+    :return-to="submenuTrigger"
+    :label="submenuLabel"
+    :width="336"
+    nested
+    :focus-first="submenuFocusFirst"
+    @close="closeSubmenu"
+  >
+    <ThreadCopyMenu
+      v-if="activeSubmenu === 'copy'"
+      :format="copyFormat"
+      :conversation="copyConversation"
+      :latest="copyLatest"
+      :selection="copySelection"
+      @format="emit('copyFormat', $event)"
+      @copy="runCopy"
+      @copy-link="run('copyLink')"
+    />
+
+    <template v-else-if="activeSubmenu === 'printExport'">
+      <p class="submenu-title">{{ $t('thread.toolbar.print') }}</p>
+      <MenuItem size="lg" :label="$t('thread.toolbar.latestMessageOnly')" @select="runPrint('latest')">
+        <template #icon><AppIcon :icon="Mail" /></template>
+      </MenuItem>
+      <MenuItem size="lg" :label="$t('thread.toolbar.wholeConversation')" :shortcut="hint('print')" @select="runPrint('conversation')">
+        <template #icon><AppIcon :icon="MessageSquare" /></template>
+      </MenuItem>
+
+      <div class="menu-separator" role="separator" />
+      <p class="submenu-title">{{ $t('thread.more.export') }}</p>
       <MenuItem
-        :label="$t('sweep.menuItem')"
-        :aria-keyshortcuts="hint('sweepSender')?.aria"
-        @mouseenter="closeSubmenu"
-        @select="runSweep"
+        v-if="props.attachmentCount > 0"
+        size="lg"
+        :label="$t('thread.toolbar.saveAllAttachments', { count: props.attachmentCount })"
+        @select="runSaveAttachments"
       >
+        <template #icon><AppIcon :icon="Download" /></template>
+      </MenuItem>
+      <MenuItem size="lg" :label="$t('thread.toolbar.latestMessage')" @select="runExport('eml')">
+        <template #icon><span class="format-icon">EML</span></template>
+      </MenuItem>
+      <MenuItem size="lg" :label="$t('thread.toolbar.conversationMarkdown')" @select="runExport('markdown')">
+        <template #icon><span class="format-icon">MD</span></template>
+      </MenuItem>
+      <MenuItem size="lg" :label="$t('thread.toolbar.conversationText')" @select="runExport('text')">
+        <template #icon><span class="format-icon">TXT</span></template>
+      </MenuItem>
+    </template>
+
+    <template v-else-if="activeSubmenu === 'sender'">
+      <MenuItem size="lg" :label="$t('sweep.menuItem')" :shortcut="hint('sweepSender')" @select="runSweep">
         <template #icon><AppIcon :icon="BrushCleaning" /></template>
-        <template v-if="hint('sweepSender')" #trailing><kbd class="menu-shortcut" aria-hidden="true">{{ hint('sweepSender')?.label }}</kbd></template>
       </MenuItem>
-      <MenuItem
-        :label="$t('thread.actions.addTask')"
-        :aria-keyshortcuts="hint('createTask')?.aria"
-        @mouseenter="closeSubmenu"
-        @select="runAddTask"
-      >
-        <template #icon><AppIcon :icon="ListTodo" /></template>
-        <template v-if="hint('createTask')" #trailing><kbd class="menu-shortcut" aria-hidden="true">{{ hint('createTask')?.label }}</kbd></template>
+
+      <div class="menu-separator" role="separator" />
+      <p class="submenu-title">{{ $t('thread.actions.blockSender') }}</p>
+      <MenuItem size="lg" :label="$t('thread.toolbar.blockAddress')" @select="runBlock('address')">
+        <template #icon><AppIcon :icon="User" /></template>
+        <span class="stacked-label"><strong>{{ $t('thread.toolbar.blockAddress') }}</strong><small>{{ senderAddress || $t('thread.toolbar.currentSender') }}</small></span>
       </MenuItem>
-      <MenuItem
-        :label="$t('common.block')"
-        submenu
-        :expanded="activeSubmenu === 'block'"
-        @mouseenter="openSubmenu('block', $event)"
-        @select="openSubmenu('block', $event)"
-      >
-        <template #icon><AppIcon :icon="Ban" /></template>
+      <MenuItem size="lg" :label="$t('thread.toolbar.blockDomain')" @select="runBlock('domain')">
+        <template #icon><AppIcon :icon="Globe" /></template>
       </MenuItem>
+
+      <div class="menu-separator" role="separator" />
       <MenuItem
-        :label="$t('thread.toolbar.organize')"
-        submenu
-        :expanded="activeSubmenu === 'organize'"
-        @mouseenter="openSubmenu('organize', $event)"
-        @select="openSubmenu('organize', $event)"
-      >
-        <template #icon><AppIcon :icon="UserPlus" /></template>
-      </MenuItem>
-      <MenuItem
-        v-if="canMarkNotSpam"
-        :label="targetLabel($t('thread.actions.notSpam'))"
-        :aria-keyshortcuts="hint('markNotSpam')?.aria"
-        @mouseenter="closeSubmenu"
-        @select="run('notSpam')"
-      >
-        <template #icon><AppIcon :icon="Inbox" /></template>
-        <template v-if="hint('markNotSpam')" #trailing><kbd class="menu-shortcut" aria-hidden="true">{{ hint('markNotSpam')?.label }}</kbd></template>
-      </MenuItem>
-      <MenuItem
+        size="lg"
         :label="targetLabel($t('thread.toolbar.markSpam'))"
         tone="danger"
-        :aria-keyshortcuts="hint('markSpam')?.aria"
-        @mouseenter="closeSubmenu"
+        :shortcut="hint('markSpam')"
         @select="run('spam')"
       >
         <template #icon><AppIcon :icon="ShieldAlert" /></template>
-        <template v-if="hint('markSpam')" #trailing><kbd class="menu-shortcut" aria-hidden="true">{{ hint('markSpam')?.label }}</kbd></template>
       </MenuItem>
-      <MenuItem
-        :label="$t('thread.toolbar.print')"
-        submenu
-        :expanded="activeSubmenu === 'print'"
-        @mouseenter="openSubmenu('print', $event)"
-        @select="openSubmenu('print', $event)"
-      >
-        <template #icon><AppIcon :icon="Printer" /></template>
-      </MenuItem>
-      <MenuItem
-        :label="$t('thread.link.copy')"
-        :aria-keyshortcuts="hint('copyLink')?.aria"
-        @mouseenter="closeSubmenu"
-        @select="run('copyLink')"
-      >
-        <template #icon><AppIcon :icon="Link" /></template>
-        <template v-if="hint('copyLink')" #trailing><kbd class="menu-shortcut" aria-hidden="true">{{ hint('copyLink')?.label }}</kbd></template>
-      </MenuItem>
-      <MenuItem
-        :label="$t('thread.toolbar.copyMarkdown')"
-        submenu
-        :expanded="activeSubmenu === 'markdown'"
-        @mouseenter="openSubmenu('markdown', $event)"
-        @select="openSubmenu('markdown', $event)"
-      >
-        <template #icon><AppIcon :icon="Copy" /></template>
-      </MenuItem>
-    </div>
+    </template>
 
-    <div class="menu-group" @mouseenter="closeSubmenu">
+    <template v-else-if="activeSubmenu === 'more'">
+      <template v-if="canReply">
+        <MenuItem size="lg" :label="$t('common.reply')" :shortcut="hint('reply')" @select="run('reply')">
+          <template #icon><AppIcon :icon="Reply" /></template>
+        </MenuItem>
+        <MenuItem v-if="canResend" size="lg" :label="$t('thread.toolbar.resend')" @select="run('resend')">
+          <template #icon><AppIcon :icon="Send" /></template>
+        </MenuItem>
+        <MenuItem size="lg" :label="$t('common.forward')" :shortcut="hint('forward')" @select="run('forward')">
+          <template #icon><AppIcon :icon="Forward" /></template>
+        </MenuItem>
+        <div class="menu-separator" role="separator" />
+      </template>
+      <MenuItem
+        size="lg"
+        :label="targetLabel(isMuted ? $t('thread.actions.unmute') : $t('thread.actions.mute'))"
+        :shortcut="hint('toggleMute')"
+        @select="run('toggleMuted')"
+      >
+        <template #icon><AppIcon :icon="isMuted ? Bell : BellOff" /></template>
+      </MenuItem>
+      <MenuItem size="lg" :label="$t('thread.toolbar.changeAssignee')" @select="runOrganize('assignee')">
+        <template #icon><AppIcon :icon="UserPlus" /></template>
+      </MenuItem>
+      <MenuItem size="lg" :label="$t('thread.toolbar.changeSharing')" @select="runOrganize('sharing')">
+        <template #icon><AppIcon :icon="Users" /></template>
+      </MenuItem>
+
+      <div class="menu-separator" role="separator" />
       <div class="zoom-row" role="group" :aria-label="$t('thread.toolbar.textSize')">
         <AppIcon :icon="ALargeSmall" class="zoom-row__icon" />
         <span>{{ $t('thread.toolbar.textSize') }}</span>
@@ -498,87 +566,10 @@ function runExport(format: ExportFormat) {
           ><AppIcon :icon="RotateCcw" /></IconButton>
         </span>
       </div>
-    </div>
 
-    <div class="menu-group">
-      <MenuItem
-        v-if="props.attachmentCount > 0"
-        :label="$t('thread.toolbar.saveAllAttachments', { count: props.attachmentCount })"
-        @mouseenter="closeSubmenu"
-        @select="runSaveAttachments"
-      >
-        <template #icon><AppIcon :icon="Download" /></template>
-      </MenuItem>
-      <MenuItem
-        :label="$t('thread.toolbar.exportTo')"
-        submenu
-        :expanded="activeSubmenu === 'export'"
-        @mouseenter="openSubmenu('export', $event)"
-        @select="openSubmenu('export', $event)"
-      >
-        <template #icon><AppIcon :icon="Share" /></template>
-      </MenuItem>
-      <MenuItem :label="$t('thread.toolbar.allActions')" :aria-keyshortcuts="hint('openCommandPalette')?.aria" @mouseenter="closeSubmenu" @select="run('allActions')">
+      <div class="menu-separator" role="separator" />
+      <MenuItem size="lg" :label="$t('thread.toolbar.allActions')" :shortcut="hint('openCommandPalette')" @select="run('allActions')">
         <template #icon><AppIcon :icon="Command" /></template>
-        <template v-if="hint('openCommandPalette')" #trailing><kbd class="menu-shortcut" aria-hidden="true">{{ hint('openCommandPalette')?.label }}</kbd></template>
-      </MenuItem>
-    </div>
-  </ContextMenu>
-
-  <ContextMenu
-    :open="menuOpen && activeSubmenu !== null"
-    :anchor="submenuAnchor"
-    :return-to="submenuTrigger"
-    :label="submenuLabel"
-    :width="268"
-    nested
-    :focus-first="submenuFocusFirst"
-    @close="closeSubmenu"
-  >
-    <template v-if="activeSubmenu === 'organize'">
-      <MenuItem :label="$t('thread.toolbar.changeAssignee')" @select="runOrganize('assignee')" />
-      <MenuItem :label="$t('thread.toolbar.changeSharing')" @select="runOrganize('sharing')" />
-    </template>
-
-    <template v-else-if="activeSubmenu === 'block'">
-      <p class="submenu-title">{{ $t('thread.actions.blockSender') }}</p>
-      <MenuItem :label="$t('thread.toolbar.blockAddress')" @select="runBlock('address')">
-        <template #icon><AppIcon :icon="User" /></template>
-        <span class="stacked-label"><strong>{{ $t('thread.toolbar.blockAddress') }}</strong><small>{{ senderAddress || $t('thread.toolbar.currentSender') }}</small></span>
-      </MenuItem>
-      <MenuItem :label="$t('thread.toolbar.blockDomain')" @select="runBlock('domain')">
-        <template #icon><AppIcon :icon="Globe" /></template>
-      </MenuItem>
-    </template>
-
-    <template v-else-if="activeSubmenu === 'print'">
-      <MenuItem :label="$t('thread.toolbar.latestMessageOnly')" @select="runPrint('latest')">
-        <template #icon><AppIcon :icon="Mail" /></template>
-      </MenuItem>
-      <MenuItem :label="$t('thread.toolbar.wholeConversation')" :aria-keyshortcuts="hint('print')?.aria" @select="runPrint('conversation')">
-        <template #icon><AppIcon :icon="MessageSquare" /></template>
-        <template v-if="hint('print')" #trailing><kbd class="menu-shortcut" aria-hidden="true">{{ hint('print')?.label }}</kbd></template>
-      </MenuItem>
-    </template>
-
-    <template v-else-if="activeSubmenu === 'markdown'">
-      <MenuItem :label="$t('thread.toolbar.copyLatest')" @select="runCopyMarkdown('latest')">
-        <template #icon><AppIcon :icon="Mail" /></template>
-      </MenuItem>
-      <MenuItem :label="$t('thread.toolbar.copyConversation')" @select="runCopyMarkdown('conversation')">
-        <template #icon><AppIcon :icon="MessageSquare" /></template>
-      </MenuItem>
-    </template>
-
-    <template v-else-if="activeSubmenu === 'export'">
-      <MenuItem :label="$t('thread.toolbar.latestMessage')" @select="runExport('eml')">
-        <template #icon><span class="format-icon">EML</span></template>
-      </MenuItem>
-      <MenuItem :label="$t('thread.toolbar.conversationMarkdown')" @select="runExport('markdown')">
-        <template #icon><span class="format-icon">MD</span></template>
-      </MenuItem>
-      <MenuItem :label="$t('thread.toolbar.conversationText')" @select="runExport('text')">
-        <template #icon><span class="format-icon">TXT</span></template>
       </MenuItem>
     </template>
   </ContextMenu>
@@ -588,10 +579,11 @@ function runExport(format: ExportFormat) {
 .zoom-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 7px 10px;
+  gap: var(--space-md);
+  min-height: 36px;
+  padding: var(--space-xs) var(--space-2-5);
   color: var(--text-secondary);
-  font-size: var(--font-size-sm);
+  font-size: var(--font-size-md);
   cursor: default;
 }
 
@@ -610,8 +602,8 @@ function runExport(format: ExportFormat) {
   border: 1px solid var(--border-color);
   border-radius: var(--radius-xs);
   background: transparent;
-  width: 22px;
-  height: 22px;
+  width: 26px;
+  height: 26px;
   color: var(--text-secondary);
   font: inherit;
   font-size: var(--font-size-sm);
@@ -670,14 +662,12 @@ function runExport(format: ExportFormat) {
   background: var(--border-color);
 }
 
-.menu-shortcut {
-  min-width: 22px;
-  color: inherit;
-  font-family: var(--font-mono);
-  font-size: var(--font-size-3xs);
-  font-weight: var(--weight-semibold);
-  opacity: .58;
-  text-align: center;
+/* Rules between the menu's groups: at this row height, air alone left the
+   groups running into each other. */
+.menu-separator {
+  height: 1px;
+  margin: var(--space-xs) var(--space-2-5);
+  background: var(--border-color-muted);
 }
 
 .submenu-title {

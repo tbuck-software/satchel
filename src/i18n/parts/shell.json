@@ -311,6 +311,10 @@
           "keywords": "link url share",
           "label": "Copy link to this email"
         },
+        "copyMessage": {
+          "keywords": "copy clipboard images markdown text",
+          "label": "Copy the latest email"
+        },
         "forward": {
           "keywords": "forward",
           "label": "Forward"
@@ -819,6 +823,10 @@
         "copyLink": {
           "keywords": "link url teilen",
           "label": "Link zu dieser E-Mail kopieren"
+        },
+        "copyMessage": {
+          "keywords": "kopieren zwischenablage bilder markdown text",
+          "label": "Letzte E-Mail kopieren"
         },
         "forward": {
           "keywords": "forward weiterleiten",

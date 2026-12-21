@@ -80,6 +80,7 @@ const KEYBINDING_SPEC_BASES: readonly KeybindingSpecBase[] = [
   { action: 'fileTo', context: 'mail' },
   { action: 'addToTopic', context: 'mail', aliasOf: 'fileTo' },
   { action: 'copyLink', context: 'mail' },
+  { action: 'copyMessage', context: 'mail' },
   { action: 'toggleMute', context: 'mail' },
   { action: 'markSpam', context: 'mail' },
   { action: 'markNotSpam', context: 'mail' },

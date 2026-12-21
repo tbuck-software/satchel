@@ -3,7 +3,7 @@ import CardButton from '@/components/ui/CardButton.vue';
 import { computed, defineAsyncComponent, inject, onBeforeUnmount, provide, ref, shallowRef, watch, watchEffect } from 'vue';
 import { useI18n } from 'vue-i18n';
 import {
-  ChevronsDownUp, ChevronsUpDown, Code, Ellipsis, Forward, Layers, Moon, Paperclip,
+  ChevronsDownUp, ChevronsUpDown, Code, Copy, Ellipsis, Forward, Image as ImageIcon, Layers, Moon, Paperclip,
   PanelsTopLeft, Reply, TextAlignStart, TriangleAlert, type IconNode,
 } from 'lucide';
 import type {
@@ -57,6 +57,8 @@ import MessageBodyViewSwitch from './MessageBodyViewSwitch.vue';
 import { useToast } from '@/composables/useToast';
 import { writeClipboardText } from '@/services/clipboard';
 import { emailBodyForExport } from '@/utils/emailExport';
+import { useMessageCopy } from '@/composables/useMessageCopy';
+import { messageImageCount, type CopyFormat } from '@/utils/threadCopy';
 import { BODY_VIEW_SWITCH } from './bodyViewSwitch';
 import { BODY_VIEW_STATE, type BodyViewState } from './bodyViewState';
 import {
@@ -329,6 +331,35 @@ const headerBodyView = computed(() => (
     ? bodyView.value
     : null
 ));
+/*
+ * Copy, per message: the same three formats as the reader's Copy flyout,
+ * for exactly this one. Only in the thread reader, which has loaded it.
+ */
+const copyMenuAnchor = ref<AnchorBox | null>(null);
+const copyMenuUsed = ref(false);
+watch(copyMenuAnchor, (anchor) => { if (anchor) copyMenuUsed.value = true; });
+const messageCopy = useMessageCopy();
+const copyImageCount = computed(() => messageImageCount(props.message));
+const COPY_ROWS: ReadonlyArray<{ format: CopyFormat; label: string }> = [
+  { format: 'rich', label: 'thread.copy.messageRich' },
+  { format: 'markdown', label: 'thread.copy.messageMarkdown' },
+  { format: 'text', label: 'thread.copy.messageText' },
+];
+
+function toggleCopyMenu(event: MouseEvent) {
+  if (copyMenuAnchor.value) {
+    copyMenuAnchor.value = null;
+    return;
+  }
+  const trigger = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  copyMenuAnchor.value = { left: trigger.right, top: trigger.bottom + 4, right: trigger.right, bottom: trigger.top };
+}
+
+function copyThisMessage(format: CopyFormat) {
+  copyMenuAnchor.value = null;
+  void messageCopy.copyMessages(props.message.subject, props.message.threadId, [props.message], format);
+}
+
 const viewMenuAnchor = ref<AnchorBox | null>(null);
 const viewMenuUsed = ref(false);
 watch(viewMenuAnchor, (anchor) => { if (anchor) viewMenuUsed.value = true; });
@@ -675,7 +706,7 @@ function openSenderDetails() {
         <div
           v-if="!ui.isMobile"
           class="message-hover-actions"
-          :class="{ 'message-hover-actions--held': viewMenuAnchor !== null }"
+          :class="{ 'message-hover-actions--held': viewMenuAnchor !== null || copyMenuAnchor !== null }"
         >
           <template v-if="!props.collapsed">
             <template v-if="props.canReply">
@@ -705,6 +736,17 @@ function openSenderDetails() {
               @click="attachToDraft"
             >
               <AppIcon :icon="Paperclip" size="sm" />
+            </IconButton>
+            <IconButton
+              v-if="threadMenu && !props.message.isDraft"
+              size="sm"
+              :title="$t('thread.copy.message')"
+              aria-haspopup="menu"
+              :aria-expanded="copyMenuAnchor !== null"
+              :active="copyMenuAnchor !== null"
+              @click.stop="toggleCopyMenu"
+            >
+              <AppIcon :icon="Copy" size="sm" />
             </IconButton>
             <IconButton size="sm" :title="$t('mail.message.showSource')" @click="sourceDialogOpen = true">
               <AppIcon :icon="Code" size="sm" />
@@ -924,6 +966,29 @@ function openSenderDetails() {
         :email="props.message.from.email"
         @close="senderMenuAnchor = null"
       />
+    </ContextMenu>
+
+    <ContextMenu
+      v-if="copyMenuUsed"
+      :open="copyMenuAnchor !== null"
+      :anchor="copyMenuAnchor"
+      :label="$t('thread.copy.message')"
+      :width="248"
+      @close="copyMenuAnchor = null"
+    >
+      <MenuItem
+        v-for="row in COPY_ROWS"
+        :key="row.format"
+        size="lg"
+        :label="$t(row.label)"
+        :description="row.format !== 'text' && copyImageCount > 0 ? $t('thread.copy.count.images', { count: copyImageCount }) : ''"
+        @select="copyThisMessage(row.format)"
+      >
+        <template #icon>
+          <AppIcon v-if="row.format === 'rich'" :icon="ImageIcon" />
+          <span v-else class="copy-format-icon">{{ row.format === 'markdown' ? 'MD' : 'TXT' }}</span>
+        </template>
+      </MenuItem>
     </ContextMenu>
 
     <ContextMenu
@@ -1364,5 +1429,17 @@ function openSenderDetails() {
 
 @media (prefers-reduced-motion: reduce) {
   .message-body-skeleton { animation: none; }
+}
+
+/* The copy menu's formats, lettered like the reader's Export rows. */
+.copy-format-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  color: inherit;
+  font-size: var(--font-size-3xs);
+  font-weight: var(--weight-bold);
+  letter-spacing: -0.04em;
+  line-height: 1;
 }
 </style>

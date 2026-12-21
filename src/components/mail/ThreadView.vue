@@ -23,7 +23,6 @@ import { useAttachmentActions } from '@/composables/useAttachmentActions';
 import { perfStart } from '@/utils/perf';
 import { scheduleIdleWork } from '@/utils/idleWork';
 import { saveTextExport } from '@/utils/saveTextExport';
-import { writeClipboardText } from '@/services/clipboard';
 import { showInFolderAction } from '@/utils/showInFolderAction';
 import ErrorState from '@/components/ui/ErrorState.vue';
 import AppBanner from '@/components/ui/AppBanner.vue';
@@ -50,7 +49,6 @@ import { formatListTime, formatMessageTimestamp } from '@/utils/listTime';
 import { draftPreviewText } from '@/utils/draftPreview';
 import {
   buildThreadExportDescriptor,
-  renderThreadMarkdown,
   selectThreadExportMessages,
 } from '@/utils/threadExport';
 import { registerThreadMessageKeyboardNavigation } from '@/composables/useThreadMessageKeyboardNavigation';
@@ -68,6 +66,8 @@ import type { Message } from '@/types/mail';
 import { inlineMessageMenuIds, THREAD_MESSAGE_MENU, type MessageMenu } from './threadMessageMenu';
 import { defineAsyncSurface } from '@/composables/useFocusReturn';
 import { anchorFromEvent } from '@/utils/eventAnchor';
+import { chooseCopyFormat, copyFormat, readCopySelection, useMessageCopy, type CopySelection } from '@/composables/useMessageCopy';
+import { copyScopeMessages, summarizeCopyScope, type CopyFormat, type CopyScope } from '@/utils/threadCopy';
 
 const ThreadMenuSheet = defineAsyncSurface(() => import('./ThreadMenuSheet.vue'));
 
@@ -1018,6 +1018,7 @@ onBeforeUnmount(registerThreadReaderCommands({
   closeFind,
   print: printThread,
   exportThread,
+  copy: (scope) => copyThread(scope, copyFormat.value),
 }));
 
 function threadMessages(): readonly Message[] {
@@ -1107,20 +1108,32 @@ function threadExportOptions() {
   };
 }
 
-async function copyMarkdown(scope: 'latest' | 'conversation') {
+/*
+ * Copy from the More menu. Each scope row says what it takes, so the counts
+ * come from the same messages the copy will: sent ones, drafts left out. The
+ * mail's selection is read as the Copy flyout opens; clicking into the menu
+ * leaves it in place.
+ */
+const messageCopy = useMessageCopy();
+const copySelection = shallowRef<CopySelection | null>(null);
+const copyConversation = computed(() => summarizeCopyScope(threadMessages(), 'conversation'));
+const copyLatest = computed(() => summarizeCopyScope(threadMessages(), 'latest'));
+
+function readCopyMenuSelection() {
+  copySelection.value = readCopySelection();
+}
+
+async function copyThread(scope: CopyScope, format: CopyFormat) {
   const currentThread = thread.value;
   if (!currentThread) return;
-  try {
-    const selected = selectedMessages(scope);
-    const complete = await messagesStore.messagesForExport(currentThread.id, selected.map(message => message.id));
-    const content = renderThreadMarkdown(currentThread.subject, complete, 'conversation', threadExportOptions());
-    await writeClipboardText(content);
-    toast.success(scope === 'latest'
-      ? t('thread.export.copiedLatest')
-      : t('thread.export.copiedConversation'));
-  } catch (error) {
-    toast.error(t('thread.export.copyFailed', { error: backendErrorLabel(error) }));
+  chooseCopyFormat(format);
+  if (scope === 'selection') {
+    if (copySelection.value) await messageCopy.copySelection(copySelection.value, format);
+    return;
   }
+  const messages = copyScopeMessages(threadMessages(), scope);
+  if (messages.length === 0) return;
+  await messageCopy.copyMessages(currentThread.subject, currentThread.id, messages, format);
 }
 
 const downloadableAttachments = computed(() =>
@@ -1237,7 +1250,13 @@ function showEntireThread() {
         :reader-zoom="settings.readerZoom"
         @zoom="(delta) => settings.setReaderZoom(delta === 0 ? 100 : settings.readerZoom + delta)"
         @save-attachments="void saveAllAttachments()"
-        @copy-markdown="copyMarkdown"
+        :copy-format="copyFormat"
+        :copy-conversation="copyConversation"
+        :copy-latest="copyLatest"
+        :copy-selection="copySelection"
+        @copy-menu="readCopyMenuSelection"
+        @copy-format="chooseCopyFormat"
+        @copy="(scope, format) => void copyThread(scope, format)"
         @copy-link="void messageLinks.copy(thread.id)"
         @export="exportThread"
         @reply="replyThread"

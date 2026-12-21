@@ -4482,6 +4482,10 @@
         "keywords": "link url teilen",
         "label": "Link zu dieser E-Mail kopieren"
       },
+      "copyMessage": {
+        "keywords": "kopieren zwischenablage bilder markdown text",
+        "label": "Letzte E-Mail kopieren"
+      },
       "createTask": {
         "keywords": "aufgabe todo",
         "label": "E-Mail als Aufgabe anlegen"
@@ -4891,6 +4895,51 @@
       "ciProject": "{project} · CI",
       "label": "{count} Mail gebündelt | {count} Mails gebündelt"
     },
+    "copy": {
+      "command": {
+        "conversation": "Unterhaltung kopieren",
+        "latest": "Letzte E-Mail kopieren"
+      },
+      "count": {
+        "images": "1 Bild | {count} Bilder",
+        "mails": "1 E-Mail | {count} E-Mails"
+      },
+      "detail": {
+        "latest": "{sender} · {time}",
+        "quote": "„{text}“",
+        "since": "{mails} seit {date}"
+      },
+      "failed": "Kopieren fehlgeschlagen: {error}",
+      "format": {
+        "markdown": "Markdown",
+        "rich": "Mit Bildern",
+        "text": "Nur Text"
+      },
+      "formatHint": {
+        "markdown": "Markdown-Text. Die Bilder kommen als Dateien mit.",
+        "rich": "Text und Formatierung mit allen Bildern. Apps, die Dateien annehmen, bekommen die Bilder als Anhänge.",
+        "text": "Nur die Wörter, keine Bilder."
+      },
+      "formatLabel": "Kopieren als",
+      "menu": "Kopieren",
+      "message": "Diese E-Mail kopieren",
+      "messageMarkdown": "Als Markdown kopieren",
+      "messageRich": "Mit Bildern kopieren",
+      "messageText": "Als Text kopieren",
+      "scope": {
+        "conversation": "Ganze Unterhaltung",
+        "latest": "Letzte E-Mail",
+        "message": "Diese E-Mail",
+        "selection": "Auswahl"
+      },
+      "toast": {
+        "markdown": "{what} als Markdown kopiert",
+        "rich": "{what} kopiert",
+        "skipped": "1 Bild ausgelassen | {count} Bilder ausgelassen",
+        "text": "{what} als Text kopiert",
+        "withoutImages": "{what} ohne Bilder kopiert"
+      }
+    },
     "detail": {
       "backToInbox": "Zurück zur Inbox",
       "unavailable": "Diese Unterhaltung ist nicht mehr verfügbar."
@@ -4903,9 +4952,6 @@
       "to": "An {name}"
     },
     "export": {
-      "copiedConversation": "Unterhaltung als Markdown kopiert.",
-      "copiedLatest": "Letzte E-Mail als Markdown kopiert.",
-      "copyFailed": "Kopieren fehlgeschlagen: {error}",
       "exported": "{filename} exportiert.",
       "failed": "Export fehlgeschlagen: {error}",
       "filenameFallback": "E-Mail"
@@ -4964,6 +5010,12 @@
       "showAllPriority": "Alle Prioritäts-E-Mails anzeigen",
       "smartGroups": "Smart Inbox Gruppen",
       "unreadCount": "{count} ungelesen"
+    },
+    "more": {
+      "export": "Exportieren",
+      "more": "Mehr",
+      "printExport": "Drucken & exportieren",
+      "sender": "Absender"
     },
     "move": {
       "failed": "Verschieben fehlgeschlagen: {error}",
@@ -5083,12 +5135,8 @@
       "changeSharing": "Freigaben ändern",
       "conversationMarkdown": "Unterhaltung als Markdown",
       "conversationText": "Unterhaltung als Text",
-      "copyConversation": "Unterhaltung kopieren",
-      "copyLatest": "Letzte E-Mail kopieren",
-      "copyMarkdown": "Als Markdown kopieren",
       "currentSender": "Aktueller Absender",
       "decreaseText": "Text verkleinern",
-      "exportTo": "Exportieren nach",
       "increaseText": "Text vergrößern",
       "larger": "Größer",
       "latestMessage": "Letzte E-Mail",
@@ -5096,7 +5144,6 @@
       "markSpam": "Als Spam markieren",
       "moreActions": "Weitere Aktionen",
       "next": "Nächste Unterhaltung",
-      "organize": "Zuweisen und teilen",
       "position": "{position} von {total}",
       "previous": "Vorige Unterhaltung",
       "print": "Drucken",

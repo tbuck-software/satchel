@@ -36,6 +36,8 @@ export interface Toast {
   count?: number;
   /** Recompute the visible copy when grouped toast counts change. */
   groupMessage?: (count: number) => string;
+  /** Small pictures beside the message (`data:` or `blob:`): what a copy put on the clipboard. */
+  thumbnails?: string[];
   /**
    * When the toast disappears. Held explicitly rather than derived from the id
    * so it can be pushed back while someone is reading — an undo action is
@@ -124,6 +126,7 @@ function push(message: string, tone: ToastTone, options: Partial<Toast> = {}) {
     groupKey: options.groupKey,
     count: options.count,
     groupMessage: options.groupMessage,
+    thumbnails: options.thumbnails,
     expiresAt: Date.now() + timeout,
     pausedAt: null,
   };

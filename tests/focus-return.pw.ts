@@ -54,9 +54,9 @@ test('the thread toolbar menu and its flyouts return to their rows', async ({ pa
   await dismiss(page, actions, more);
 
   await more.click();
-  const print = actions.getByRole('menuitem', { name: 'Print' });
+  const print = actions.getByRole('menuitem', { name: 'Print & export' });
   await print.click();
-  const flyout = menu(page, 'Print');
+  const flyout = menu(page, 'Print & export');
   await dismissFlyout(page, flyout, print);
   await dismiss(page, actions, more);
 });
@@ -65,19 +65,19 @@ test('a flyout opened by hover or ArrowRight returns to its row', async ({ page 
   await openThread(page);
   await page.getByRole('button', { name: 'More actions', exact: true }).first().click();
   const actions = menu(page, 'More actions');
-  const print = actions.getByRole('menuitem', { name: 'Print' });
+  const print = actions.getByRole('menuitem', { name: 'Print & export' });
   await print.hover();
-  const flyout = menu(page, 'Print');
+  const flyout = menu(page, 'Print & export');
   await expect(flyout).toBeVisible();
   await flyout.getByRole('menuitem').first().focus();
   await dismiss(page, flyout, print);
 
-  const exportRow = actions.getByRole('menuitem', { name: 'Export to' });
-  await exportRow.focus();
+  const senderRow = actions.getByRole('menuitem', { name: 'Sender', exact: true });
+  await senderRow.focus();
   await page.keyboard.press('ArrowRight');
-  const exports = menu(page, 'Export to');
-  await expect(exports).toBeVisible();
-  await dismiss(page, exports, exportRow);
+  const sender = menu(page, 'Sender');
+  await expect(sender).toBeVisible();
+  await dismiss(page, sender, senderRow);
 });
 
 test('the selection toolbar menu returns to its button', async ({ page }) => {
@@ -408,10 +408,10 @@ test('closing a whole menu stack returns to the menu button', async ({ page }) =
   const more = page.getByRole('button', { name: 'More actions', exact: true }).first();
   await more.focus();
   await page.keyboard.press('Enter');
-  const markdown = menu(page, 'More actions').getByRole('menuitem', { name: 'Copy as Markdown' });
-  await markdown.focus();
+  const copy = menu(page, 'More actions').getByRole('menuitem', { name: 'Copy', exact: true });
+  await copy.focus();
   await page.keyboard.press('Enter');
-  const latest = menu(page, 'Copy as Markdown').getByRole('menuitem', { name: 'Copy latest email' });
+  const latest = menu(page, 'Copy').getByRole('menuitem', { name: /^Latest email/ });
   await latest.focus();
   await page.keyboard.press('Enter');
   // Both leave transitions are over, so nothing is left to lose focus with.

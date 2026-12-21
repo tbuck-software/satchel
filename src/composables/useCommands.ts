@@ -184,6 +184,23 @@ export function useCommands(): { commands: ComputedRef<OmniCommand[]> } {
         run: () => reader.print('latest'),
       },
       {
+        id: 'thread:copy-conversation',
+        icon: 'copy',
+        title: t('thread.copy.command.conversation'),
+        context: 'mail',
+        keywords: t('commands.keywords.export'),
+        run: () => reader.copy('conversation'),
+      },
+      {
+        id: 'thread:copy-latest',
+        icon: 'copy',
+        title: t('thread.copy.command.latest'),
+        context: 'mail',
+        shortcut: hint('copyMessage'),
+        keywords: t('commands.keywords.export'),
+        run: () => reader.copy('latest'),
+      },
+      {
         id: 'thread:export-eml',
         icon: 'export',
         title: t('commands.exportEml'),

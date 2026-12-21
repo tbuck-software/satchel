@@ -1,5 +1,18 @@
+export interface EmailExportOptions {
+  /**
+   * What an `<img>` becomes, already in the output format; null keeps the
+   * default, its description. A copy with pictures names the file here.
+   */
+  image?: (image: Element) => string | null;
+}
+
 /** Export the whole body, independently of reader modes, quote folding and previews. */
-export function emailBodyForExport(html: string | undefined, text: string, format: 'markdown' | 'text'): string {
+export function emailBodyForExport(
+  html: string | undefined,
+  text: string,
+  format: 'markdown' | 'text',
+  options: EmailExportOptions = {},
+): string {
   if (!html?.trim()) return text;
   const doc = new DOMParser().parseFromString(html, 'text/html');
   doc.querySelectorAll('script, style, head, template').forEach((node) => node.remove());
@@ -24,7 +37,7 @@ export function emailBodyForExport(html: string | undefined, text: string, forma
     if (tag === 'br') return '\n';
     if (tag === 'hr') return markdown ? '\n\n---\n\n' : '\n\n';
     // Keep image descriptions without fetching remote images or exporting inline image bytes.
-    if (tag === 'img') return escape(element.getAttribute('alt') ?? '');
+    if (tag === 'img') return options.image?.(element) ?? escape(element.getAttribute('alt') ?? '');
     const content = children(element);
     if (tag === 'a') {
       const href = element.getAttribute('href') ?? '';

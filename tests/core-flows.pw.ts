@@ -374,9 +374,9 @@ test('works the More menu from the keyboard', async ({ page }) => {
 
   const menu = page.getByRole('menu', { name: 'More actions' });
   await expect(menu).toBeVisible();
-  await expect(menu.getByRole('menuitem', { name: 'Reply' })).toBeFocused();
+  await expect(menu.getByRole('menuitem', { name: 'File…' })).toBeFocused();
   await page.keyboard.press('ArrowDown');
-  await expect(menu.getByRole('menuitem', { name: 'Send again' })).toBeFocused();
+  await expect(menu.getByRole('menuitem', { name: /^Mark as (un)?read$/ })).toBeFocused();
 
   await page.keyboard.press('Escape');
   await expect(menu).toHaveCount(0);

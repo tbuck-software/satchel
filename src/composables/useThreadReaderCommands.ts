@@ -21,6 +21,8 @@ export interface ThreadReaderCommands {
   closeFind: () => boolean;
   print: (scope: ReaderMessageScope) => unknown;
   exportThread: (format: ReaderExportFormat) => unknown;
+  /** Copies in the format the copy menu last used. */
+  copy: (scope: ReaderMessageScope) => unknown;
 }
 
 const activeReader = shallowRef<ThreadReaderCommands | null>(null);
