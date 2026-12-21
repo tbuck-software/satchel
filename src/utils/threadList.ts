@@ -1332,6 +1332,19 @@ export function offersNotSpam(thread: Thread, filter: MailboxFilter | null | und
     || (thread.mailboxNames ?? []).some((name) => SPAM_FOLDER_NAME.test(name.split('/').at(-1)?.trim() ?? ''));
 }
 
+/**
+ * Sections whose folder says everything: a draft, a sent mail, mail in Trash
+ * or Spam belongs there whatever its conversation's workflow state. A new
+ * mail is Done as soon as it is sent, and a draft written into a finished
+ * conversation stays a draft — hiding those emptied Sent and Drafts. The
+ * backend lists these sections by folder alone, too.
+ */
+const FOLDER_ONLY_SECTIONS = new Set<MailboxFilter['value']>(['drafts', 'sent', 'trash', 'spam']);
+
+function isFolderOnlySection(filter: MailboxFilter): boolean {
+  return filter.kind === 'section' && FOLDER_ONLY_SECTIONS.has(filter.value);
+}
+
 export function matchesMailboxFilter(thread: Thread, filter: MailboxFilter): boolean {
   if (filter.kind === 'all' || !filter.value) {
     return true;
@@ -1360,9 +1373,11 @@ export function matchesMailboxFilter(thread: Thread, filter: MailboxFilter): boo
   }
 
   if (
-    thread.workflowState === 'done'
-    || thread.workflowState === 'snoozed'
-    || thread.workflowState === 'aside'
+    !isFolderOnlySection(filter) && (
+      thread.workflowState === 'done'
+      || thread.workflowState === 'snoozed'
+      || thread.workflowState === 'aside'
+    )
   ) {
     return false;
   }
@@ -1389,6 +1404,8 @@ export function isVisibleInCurrentScope(
   if (mailbox.kind === 'section' && mailbox.value === 'inbox') {
     return thread.workflowState === 'inbox' || thread.workflowState === 'todo';
   }
+
+  if (isFolderOnlySection(mailbox)) return true;
 
   return (
     thread.workflowState !== 'done'

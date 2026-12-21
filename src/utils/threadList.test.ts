@@ -14,6 +14,7 @@ import {
   PHONE_PRIORITY_CARD_MAX_THREADS,
   compareLaterThreads,
   isNewSenderThread,
+  isVisibleInCurrentScope,
   matchesMailboxFilter,
   PRIORITY_CARD_MAX_THREADS,
   threadSentParticipants,
@@ -494,5 +495,36 @@ describe('the Feeds list', () => {
 
     expect(matchesMailboxFilter(article, feeds)).toBe(true);
     expect(matchesMailboxFilter({ ...article, workflowState: 'done' }, feeds)).toBe(false);
+  });
+});
+
+describe('the folder-only sections', () => {
+  const states = ['inbox', 'todo', 'done', 'snoozed', 'aside', 'waiting'] as const;
+
+  it.each([
+    ['drafts', 'Drafts'],
+    ['sent', 'Sent'],
+    ['trash', 'Trash'],
+    ['spam', 'Spam'],
+  ] as const)('list every thread in %s, whatever its workflow state', (section, folder) => {
+    const filter = { kind: 'section', value: section } as const;
+    for (const workflowState of states) {
+      const row = thread({ id: workflowState, participants: [], mailboxNames: ['INBOX', folder], workflowState });
+      expect(matchesMailboxFilter(row, filter), workflowState).toBe(true);
+      expect(isVisibleInCurrentScope(row, 'all', filter), workflowState).toBe(true);
+    }
+    expect(matchesMailboxFilter(thread({ id: 'elsewhere', participants: [], mailboxNames: ['INBOX'] }), filter)).toBe(false);
+  });
+
+  it('keep finished and deferred conversations out of the Inbox and other folders', () => {
+    const inbox = { kind: 'section', value: 'inbox' } as const;
+    const notifications = { kind: 'section', value: 'notifications' } as const;
+    const folder = { kind: 'folder', value: 'Projects' } as const;
+    for (const workflowState of ['done', 'snoozed', 'aside'] as const) {
+      const row = thread({ id: workflowState, participants: [], mailboxNames: ['INBOX', 'Updates', 'Projects'], workflowState });
+      expect(isVisibleInCurrentScope(row, 'all', inbox), workflowState).toBe(false);
+      expect(matchesMailboxFilter(row, notifications), workflowState).toBe(false);
+      expect(isVisibleInCurrentScope(row, 'all', folder), workflowState).toBe(false);
+    }
   });
 });
