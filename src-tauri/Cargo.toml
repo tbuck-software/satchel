@@ -123,7 +123,7 @@ libc = "0.2"
 notify-rust = "4.18"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Globalization"] }
+windows-sys = { version = "0.101", features = ["Win32_Globalization"] }
 
 [dev-dependencies]
 satchel-core = { path = "../crates/satchel-core", features = ["test-support", "test-hooks"] }
