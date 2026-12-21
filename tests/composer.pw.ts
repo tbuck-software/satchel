@@ -416,7 +416,7 @@ test.describe('touch format bar', () => {
     const composer = page.getByRole('dialog', { name: 'Compose email' });
     const editor = composer.locator('.ProseMirror').first();
     const footer = composer.locator('.footer');
-    const bar = page.getByRole('toolbar', { name: 'Formatting' });
+    const bar = page.getByRole('toolbar', { name: 'Writing tools' });
     // Focus alone, without a keyboard (a hardware one, or not up yet): no bar
     // stuck under Send.
     await editor.tap();
@@ -441,6 +441,16 @@ test.describe('touch format bar', () => {
     }
     await page.screenshot({ path: testInfo.outputPath('keyboard-up.png') });
 
+    // The footer's tools come along; the formats wait behind "Aa".
+    await expect(bar.getByRole('button', { name: 'Attach file' })).toBeVisible();
+    await expect(bar.getByRole('button', { name: 'More options' })).toBeVisible();
+    await expect(bar.getByRole('button', { name: 'Bold' })).toHaveCount(0);
+    const formats = bar.getByRole('button', { name: 'Format text' });
+    await formats.tap();
+    await expect(formats).toHaveAttribute('aria-pressed', 'true');
+    await expect(bar.getByRole('button', { name: 'Attach file' })).toHaveCount(0);
+    await expect(editor).toBeFocused();
+
     // A tap formats without taking the focus, so the keyboard stays.
     await bar.getByRole('button', { name: 'Bold' }).tap();
     await expect(editor).toBeFocused();
@@ -464,6 +474,14 @@ test.describe('touch format bar', () => {
     await page.setViewportSize({ width: 393, height: 516 });
     await expect(bar).toBeVisible();
     await expect(footer).toBeHidden();
+
+    // More leaves the text: the keyboard goes and the options open over the
+    // footer that comes back.
+    await bar.getByRole('button', { name: 'More options' }).tap();
+    await page.setViewportSize({ width: 393, height: 852 });
+    await expect(bar).toHaveCount(0);
+    await expect(footer).toBeVisible();
+    await expect(footer.locator('.advanced-panel')).toBeVisible();
   });
 
   test('stays down for fields that are not the editor', async ({ page }) => {
@@ -474,7 +492,7 @@ test.describe('touch format bar', () => {
     await page.setViewportSize({ width: 393, height: 516 });
     // The keyboard is up, so the tab bar would step aside; the send row stays.
     await expect(page.locator('html')).not.toHaveClass(/is-writing/);
-    await expect(page.getByRole('toolbar', { name: 'Formatting' })).toHaveCount(0);
+    await expect(page.getByRole('toolbar', { name: 'Writing tools' })).toHaveCount(0);
     await expect(composer.locator('.footer')).toBeVisible();
   });
 });
@@ -490,7 +508,7 @@ test('a mouse formats from the bubble over a selection, never from a bar', async
   await page.setViewportSize({ width: 1440, height: 500 });
   await page.keyboard.press('ControlOrMeta+A');
   await expect(composer.locator('.selection-toolbar')).toBeVisible();
-  await expect(page.getByRole('toolbar', { name: 'Formatting' })).toHaveCount(0);
+  await expect(page.getByRole('toolbar', { name: 'Writing tools' })).toHaveCount(0);
 });
 
 test('phone composer options stay reachable above the keyboard on a short screen', async ({ page }) => {

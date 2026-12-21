@@ -5,6 +5,7 @@ import { registerComposerChords, runComposerChord } from '@/composables/composer
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
 import { COMPOSER_CHROME_SLOT } from '@/components/mail/composerChrome';
 import ComposerSenderField from '@/components/mail/ComposerSenderField.vue';
+import ComposerTouchTools from '@/components/mail/ComposerTouchTools.vue';
 import { isValidRecipient, recipientChipLabel } from '@/utils/recipients';
 import type { AnchorBox } from '@/utils/popoverPlacement';
 import { attachmentBytes, encodeBase64 } from '@/utils/attachmentBytes';
@@ -355,6 +356,18 @@ const composeRef = ref<HTMLElement | null>(null);
 const footerRef = ref<HTMLElement | null>(null);
 const optionsSpace = ref<{ height: number; width: number }>();
 useToastClearance(footerRef);
+
+/**
+ * More, from the bar on the keyboard. The options are a panel above the
+ * footer, which stands aside while the keyboard is up: leaving the editor
+ * puts the keyboard and that bar away, and the panel opens once the footer is
+ * back.
+ */
+async function openOptionsFromKeyboard() {
+  (document.activeElement as HTMLElement | null)?.blur();
+  await nextTick();
+  moreSettingsRef.value?.open();
+}
 
 function measureOptionsSpace() {
   const section = composeRef.value;
@@ -1823,7 +1836,18 @@ defineExpose({
         @image-to-attachment="composerInlineAttachments.onImageToAttachment"
         @paste-files="addPastedFiles"
         @submit="send"
-      />
+      >
+        <template #touch-tools>
+          <ComposerTouchTools
+            :attach-title="attachTitle"
+            :attach-count="attachments.length"
+            :templates="supportsBackend"
+            @attach="attachmentZoneRef?.openPicker()"
+            @template="showTemplatePicker = true"
+            @more="openOptionsFromKeyboard"
+          />
+        </template>
+      </RichTextEditor>
       <ComposerSignature
         v-if="supportsBackend && availableSignatures.length > 0"
         ref="signatureRef"
@@ -1895,7 +1919,18 @@ defineExpose({
           @image-to-attachment="composerInlineAttachments.onImageToAttachment"
           @paste-files="addPastedFiles"
           @submit="send"
-        />
+        >
+          <template #touch-tools>
+            <ComposerTouchTools
+              :attach-title="attachTitle"
+              :attach-count="attachments.length"
+              :templates="supportsBackend"
+              @attach="attachmentZoneRef?.openPicker()"
+              @template="showTemplatePicker = true"
+              @more="openOptionsFromKeyboard"
+            />
+          </template>
+        </RichTextEditor>
         </div>
       </div>
       <ComposerThreadContext v-if="contextThreadId && !quoteHoldsWholeThread" :thread-id="contextThreadId" />

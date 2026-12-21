@@ -1342,6 +1342,7 @@
       "customColorLabel": "Custom colour",
       "defaultColor": "Default colour",
       "formatBar": "Formatting",
+      "formatToggle": "Format text",
       "heading1": "Heading 1",
       "heading2": "Heading 2",
       "heading3": "Heading 3",
@@ -1362,6 +1363,7 @@
         "widthPx": "{width} px"
       },
       "italic": "Italic (⌘I)",
+      "keyboardBar": "Writing tools",
       "link": "Link",
       "linkDialog": {
         "insert": "Insert",

@@ -1342,6 +1342,7 @@
       "customColorLabel": "Eigene Farbe",
       "defaultColor": "Standardfarbe",
       "formatBar": "Formatierung",
+      "formatToggle": "Text formatieren",
       "heading1": "Überschrift 1",
       "heading2": "Überschrift 2",
       "heading3": "Überschrift 3",
@@ -1362,6 +1363,7 @@
         "widthPx": "{width} px"
       },
       "italic": "Kursiv (⌘I)",
+      "keyboardBar": "Schreibwerkzeuge",
       "link": "Link",
       "linkDialog": {
         "insert": "Einfügen",

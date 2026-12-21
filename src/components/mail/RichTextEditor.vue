@@ -846,7 +846,10 @@ defineExpose({ focusEditor, openLinkDialog, insertHtml, insertAttachmentImage, r
       :style="{ minHeight: props.minHeight }"
     />
     <Teleport to="body">
-      <TouchFormatBar v-if="ed && formatBarShown" :editor="ed" @link="openLinkDialog" />
+      <TouchFormatBar v-if="ed && formatBarShown" :editor="ed" @link="openLinkDialog">
+        <!-- Tools of the host whose bottom bar gives way to this one. -->
+        <template v-if="$slots['touch-tools']" #tools><slot name="touch-tools" /></template>
+      </TouchFormatBar>
     </Teleport>
     <ModalShell
       v-if="showLinkDialog"
