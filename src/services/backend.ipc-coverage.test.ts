@@ -86,7 +86,7 @@ function appSources(skip?: (path: string) => boolean): string {
 /** Command names registered in `tauri::generate_handler![...]`. */
 function registeredCommands(): string[] {
   const source = read('../../src-tauri/src/lib.rs');
-  const block = source.match(/invoke_handler\(tauri::generate_handler!\[([\s\S]*?)\]\)/);
+  const block = source.match(/tauri::generate_handler!\[([\s\S]*?)\]\)/);
   if (!block) throw new Error('could not locate generate_handler! block in lib.rs');
   return block[1]!
     .split(',')

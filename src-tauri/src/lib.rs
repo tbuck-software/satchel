@@ -23,6 +23,7 @@ mod connection_state;
 #[cfg(target_os = "android")]
 pub mod notification_actions;
 pub mod plugins;
+mod startup_gate;
 pub mod sync;
 pub mod utils;
 
@@ -120,6 +121,9 @@ pub fn run() {
     // Before the builder: plugins and `setup` reach for the runtime.
     async_threads::install_for_tauri();
     commands::notifications::notification_session_started_at();
+    // Commands that come before `setup` has managed the pool wait for it.
+    let gate = Arc::new(startup_gate::StartupGate::default());
+    let commands_gate = gate.clone();
     #[cfg(debug_assertions)]
     let _ = dotenvy::dotenv();
 
@@ -183,7 +187,7 @@ pub fn run() {
         .on_menu_event(utils::mac_app_menu::on_event);
 
     builder
-        .setup(|app| {
+        .setup(move |app| {
             let main_config = &app.config().app.windows[0];
             utils::navigation::guard(
                 tauri::WebviewWindowBuilder::from_config(app, main_config)?, app.handle(),
@@ -726,6 +730,8 @@ pub fn run() {
             let argv: Vec<String> = std::env::args().collect();
             handle_open_with_args(&app_handle, &argv);
 
+            // Every state is managed: run what the window asked for meanwhile.
+            gate.open();
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -757,7 +763,7 @@ pub fn run() {
             #[cfg(mobile)]
             let _ = (window, event);
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(startup_gate::hold_until_open(commands_gate, tauri::generate_handler![
             commands::app_update::check_app_update,
             commands::app_update::get_app_update_preferences,
             commands::app_update::set_app_update_channel,
@@ -1108,7 +1114,7 @@ pub fn run() {
             commands::mobile_notifications::mobile_notification_response_handled,
             commands::share_target::take_pending_share,
             commands::share_target::ack_pending_share,
-        ])
+        ]))
         .build(tauri::generate_context!())
         .expect("failed to build satchel tauri app")
         .run(|app, event| {
