@@ -69,9 +69,6 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Audit JavaScript dependencies
-        run: pnpm audit --audit-level=moderate
-
       # Catches hard-coded UI copy: every user-visible string goes through t().
       - name: i18n
         run: pnpm run i18n:check

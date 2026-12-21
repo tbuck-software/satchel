@@ -546,11 +546,12 @@ in the root `Cargo.toml`. A patched path is invisible to `cargo update`, so
 before cutting a release, check that the fork is still current:
 
 ```sh
-SATCHEL_VENDOR_UPSTREAM_CHECK=1 cargo test -p satchel-core --test vendor_lettre
+node scripts/advisories.mjs report
 ```
 
-The same test runs every Monday in the `Security audit` workflow and fails when
-crates.io has a newer stable release. See `vendor/lettre/SATCHEL_PATCH.md` for
+A row of kind `fork behind upstream` means crates.io has a newer stable release.
+The `Security audit` workflow lists the same rows every Monday in the
+`dependency-advisories` issue. See `vendor/lettre/SATCHEL_PATCH.md` for
 the current patch and the conditions for removing the fork.
 
 ## Frontend bundle
