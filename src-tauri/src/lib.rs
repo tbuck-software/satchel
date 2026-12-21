@@ -17,6 +17,7 @@
 // resolving from the command handlers.
 pub use satchel_core::{db, email, events, providers, runtime_capabilities, workflow};
 
+pub mod async_threads;
 pub mod commands;
 mod connection_state;
 #[cfg(target_os = "android")]
@@ -116,6 +117,8 @@ impl AppState {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Before the builder: plugins and `setup` reach for the runtime.
+    async_threads::install_for_tauri();
     commands::notifications::notification_session_started_at();
     #[cfg(debug_assertions)]
     let _ = dotenvy::dotenv();
