@@ -5,9 +5,9 @@
 //! fixes. Address parsing and header encoding are exactly where such fixes land,
 //! so something has to notice when upstream moves on.
 //!
-//! Two halves: the local invariants run always, the upstream comparison runs
-//! where a network call is expected (the weekly audit job sets
-//! `SATCHEL_VENDOR_UPSTREAM_CHECK=1`).
+//! These are the local invariants. The upstream comparison lives in
+//! `scripts/advisories.mjs`, which lists a newer release in the weekly
+//! dependency-advisories issue.
 
 use std::path::{Path, PathBuf};
 
@@ -43,23 +43,6 @@ fn documented_version() -> String {
         .nth(1)
         .map(|word| word.trim_end_matches(['.', ',']).to_string())
         .expect("SATCHEL_PATCH.md names the vendored version")
-}
-
-/// `left` is behind `right`, comparing the numeric release parts.
-///
-/// Deliberately not a semver dependency: this is one comparison, and a version
-/// that does not parse has to be loud rather than silently equal.
-fn is_behind(left: &str, right: &str) -> bool {
-    fn parts(version: &str) -> Vec<u64> {
-        version
-            .split('-')
-            .next()
-            .unwrap_or_default()
-            .split('.')
-            .map(|part| part.parse().unwrap_or_else(|_| panic!("version {version}")))
-            .collect()
-    }
-    parts(left) < parts(right)
 }
 
 /// The documentation and the manifest have to name the same release, or the
@@ -100,66 +83,5 @@ fn the_workspace_still_patches_lettre_to_the_vendor_tree() {
     assert!(
         manifest.contains(r#"lettre = { path = "vendor/lettre" }"#),
         "[patch.crates-io] no longer points at vendor/lettre"
-    );
-}
-
-#[test]
-fn the_version_comparison_notices_a_newer_release() {
-    assert!(is_behind("0.11.18", "0.11.19"));
-    assert!(is_behind("0.11.19", "0.12.0"));
-    assert!(!is_behind("0.11.19", "0.11.19"));
-    // A pre-release is not a reason to move.
-    assert!(!is_behind("0.11.19", "0.11.19-rc.1"));
-}
-
-/// Newest stable lettre on crates.io, or `None` when the network is not there.
-fn latest_release() -> Option<String> {
-    let output = std::process::Command::new("curl")
-        .args([
-            "--silent",
-            "--show-error",
-            "--fail",
-            "--max-time",
-            "20",
-            "--user-agent",
-            "satchel-vendor-check (https://github.com/tbuck/satchel)",
-            "https://crates.io/api/v1/crates/lettre",
-        ])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        eprintln!(
-            "crates.io unreachable: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        return None;
-    }
-    let body = String::from_utf8_lossy(&output.stdout);
-    // Hand-picked out of the response rather than pulling in a JSON parser for
-    // one field: `"max_stable_version":"0.11.19"`.
-    let key = "\"max_stable_version\":\"";
-    let start = body.find(key)? + key.len();
-    let end = start + body[start..].find('"')?;
-    Some(body[start..end].to_string())
-}
-
-/// Upstream has not released past the pinned version.
-///
-/// Gated: a new release must turn the weekly audit red, not every pull request
-/// on a laptop without a network.
-#[test]
-fn upstream_has_no_newer_release() {
-    if std::env::var("SATCHEL_VENDOR_UPSTREAM_CHECK").as_deref() != Ok("1") {
-        eprintln!("skipped: set SATCHEL_VENDOR_UPSTREAM_CHECK=1 to query crates.io");
-        return;
-    }
-    let Some(latest) = latest_release() else {
-        panic!("upstream check requested, but crates.io did not answer");
-    };
-    let pinned = pinned_version();
-    assert!(
-        !is_behind(&pinned, &latest),
-        "lettre {latest} is out and the fork is still on {pinned}. Review the \
-         new release and update the fork and vendor/lettre/SATCHEL_PATCH.md."
     );
 }
