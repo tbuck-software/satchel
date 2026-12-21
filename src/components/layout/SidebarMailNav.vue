@@ -68,6 +68,7 @@ onBeforeUnmount(() => { if (reloadTimer) clearTimeout(reloadTimer); });
 
 /** `null` is every feed; an id narrows the list to that feed. */
 function openFeeds(id: string | null) {
+  listSearch.clear();
   emit('navigate');
   selectMailListView('feeds', { account: id ?? '' });
   void router.push({ name: 'inbox' });

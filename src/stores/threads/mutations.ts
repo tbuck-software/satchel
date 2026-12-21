@@ -1,5 +1,6 @@
 import type { Ref } from 'vue';
 import {
+  backendBlockSender,
   backendCommandsAvailable,
   backendDismissMobileNotifications,
   backendMarkThreadsNotSpam,
@@ -13,6 +14,7 @@ import {
   backendTrashThreads,
   backendUndoThreadsRead,
   backendUpdateThreadOrganization,
+  type BackendBlockedSender,
   type BackendListThreadsInput,
   type BackendNotSpamReceipt,
   type BackendReadUndoReceipt,
@@ -436,6 +438,40 @@ export function createThreadMutations({
     return receipt;
   }
 
+  /**
+   * Block a sender (`a@b.test` or `*@b.test`). The backend files every thread
+   * with mail from it as Done and queues the move to Spam; the list drops the
+   * rows it can tell are that sender's at once and puts them back if the
+   * block is refused. The caller's ids cover rows the sender heuristic misses.
+   */
+  async function blockSender(input: {
+    pattern: string;
+    accountId?: string | null;
+    threadIds?: readonly string[];
+  }): Promise<BackendBlockedSender> {
+    const pattern = input.pattern.trim().toLowerCase();
+    const domain = pattern.startsWith('*@') ? pattern.slice(2) : '';
+    const targets = new Set((input.threadIds ?? []).map((id) => id.trim()).filter(Boolean));
+    for (const thread of threads.value) {
+      if (input.accountId && thread.accountId !== input.accountId) continue;
+      const sender = primarySenderEmail(thread);
+      if (sender && (domain ? sender.endsWith(`@${domain}`) : sender === pattern)) targets.add(thread.id);
+    }
+    const ids = [...targets];
+    return serializeMutation(async () => {
+      const rollback = ids.length > 0 ? removeOptimistically(targets) : () => {};
+      try {
+        return await trackListWrite(
+          () => backendBlockSender({ pattern: input.pattern, accountId: input.accountId }),
+          ids,
+        );
+      } catch (error) {
+        rollback();
+        throw error;
+      }
+    });
+  }
+
   /*
    * The organization command writes the whole row. Serialized, each write
    * reads the row only after the previous one committed or rolled back, so a
@@ -485,6 +521,7 @@ export function createThreadMutations({
     setThreadsRead,
     undoThreadsRead,
     trashThreads,
+    blockSender,
     setAssignee,
     setSharedWith,
   };

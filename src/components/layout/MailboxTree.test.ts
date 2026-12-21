@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAccountsStore } from '@/stores/accounts';
 import { useMailboxesStore } from '@/stores/mailboxes';
+import { useListSearchStore } from '@/stores/listSearch';
 import type { Account } from '@/types/mail';
 import MailboxTree from './MailboxTree.vue';
 
@@ -60,5 +61,30 @@ describe('the Drafts row', () => {
   it('opens the Drafts view across accounts when none has server folders', async () => {
     useAccountsStore().accounts = [account('pop', 'pop3')];
     expect(await openDrafts('')).toEqual({ name: 'drafts' });
+  });
+});
+
+describe('picking a list in the sidebar', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    router.push.mockClear();
+    useAccountsStore().accounts = [account('imap', 'imap')];
+    useMailboxesStore().mailboxes = ['drafts', 'trash'].map((type) => ({
+      id: `imap:${type}`, account_id: 'imap', account_email: 'imap@example.test',
+      name: type, mailbox_type: type, thread_count: 0, unread_count: 0,
+    }));
+  });
+
+  it.each(['Inbox', 'Later', 'Drafts', 'Trash'])('ends a running search: %s', async (label) => {
+    const search = useListSearchStore();
+    search.open('invoice', 'all');
+    const wrapper = mount(MailboxTree);
+    const row = wrapper.findAll('button').find((button) => button.text().startsWith(label));
+    expect(row, label).toBeDefined();
+    await row!.trigger('click');
+    await vi.dynamicImportSettled();
+    expect(search.active).toBe(false);
+    expect(search.scope).toBe('mailbox');
+    wrapper.unmount();
   });
 });

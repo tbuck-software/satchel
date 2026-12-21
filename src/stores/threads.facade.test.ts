@@ -17,7 +17,7 @@ const STORE_KEYS = [
   'activeSmartBucket', 'activeSmartBucketId', 'activeThread', 'activeThreadId', 'activeThreadLeftList',
   'adoptListedThreads', 'allContactSummaries', 'applyWorkflowStates', 'beginThreadLeave',
   'categoryFilter', 'clearSelection', 'closeReader', 'closeSimilarGroup', 'closeSmartBucket',
-  'contactSummaries', 'deselectThreads', 'discardThread', 'endThreadLeave', 'ensureThreadLoaded', 'ensureThreadsLoaded', 'find',
+  'blockSender', 'contactSummaries', 'deselectThreads', 'discardThread', 'endThreadLeave', 'ensureThreadLoaded', 'ensureThreadsLoaded', 'find',
   'focusNeighborThread', 'frequentContactSummaries', 'getSenderPreference', 'hasPreviousThreads', 'hasMoreThreads', 'leavingThreadIds',
   'leavingThreadStates', 'listEntries', 'listedEntries', 'listedThreadOrder', 'load', 'loadPrevious', 'loadPreviousFailed', 'loadMore', 'loadMoreFailed', 'loadingMoreThreads',
   'mailboxFilter', 'markThreadsNotSpam', 'markThreadsSpam', 'newSenderStack', 'nextThread', 'openContact',

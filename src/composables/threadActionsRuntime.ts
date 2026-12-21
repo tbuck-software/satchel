@@ -4,7 +4,6 @@ import { focusListThread } from './useListKeyboardNavigation';
 import type { RouteLocationNormalizedLoaded, Router } from 'vue-router';
 import type { WorkflowState } from '@/types/workflow';
 import {
-  backendBlockSender,
   backendMoveThreadsToFolder,
   backendUndoNotSpam,
   backendUndoTrash,
@@ -375,23 +374,22 @@ export function createThreadActionsRuntime(context: ThreadActionsContext) {
     return archive(threadIds);
   }
 
-  /** Block a sender; the backend atomically files matching threads remotely and locally. */
+  /**
+   * Block a sender; the backend atomically files matching threads remotely
+   * and locally. The rows leave the list at once — the store puts them back
+   * if the block is refused.
+   */
   async function blockSender(input: {
     pattern: string;
     accountId?: string | null;
     threadIds?: string[];
   }): Promise<void> {
-    await backendBlockSender({ pattern: input.pattern, accountId: input.accountId });
-
     const threadIds = Array.from(
       new Set((input.threadIds ?? []).map((id) => id.trim()).filter(Boolean)),
     );
-    if (threadIds.length === 0) return;
-
-    // Blocking is remote-first: do not move the local focus until the backend
-    // has durably queued the provider move and committed its local projection.
-    threads.focusNeighborThread(threadIds);
-    await refreshLists();
+    if (threadIds.length > 0) threads.focusNeighborThread(threadIds);
+    await threads.blockSender({ pattern: input.pattern, accountId: input.accountId, threadIds });
+    refreshListsInBackground();
   }
 
   /** The Undo of any receipt-backed move: trash, spam or a move to a folder. */

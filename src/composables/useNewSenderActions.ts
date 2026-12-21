@@ -67,6 +67,7 @@ export function useNewSenderActions() {
       await threadActions.blockSender({
         pattern: sender.senderEmail,
         accountId: sender.accountId,
+        threadIds: sender.threadIds,
       });
     } catch {
       toast.error(t('newSenders.blockFailed', { email: sender.senderEmail }));

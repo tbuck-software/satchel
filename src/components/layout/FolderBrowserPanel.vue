@@ -11,6 +11,7 @@ import { useI18n } from 'vue-i18n';
 import { useAccountsStore } from '@/stores/accounts';
 import { useMailboxesStore, type FolderTreeNode } from '@/stores/mailboxes';
 import { useThreadsStore } from '@/stores/threads';
+import { useListSearchStore } from '@/stores/listSearch';
 import { useToast } from '@/composables/useToast';
 import { useConfirm } from '@/composables/useConfirm';
 import { useFocusReturn } from '@/composables/useFocusReturn';
@@ -43,6 +44,7 @@ const router = useRouter();
 const accounts = useAccountsStore();
 const mailboxes = useMailboxesStore();
 const threads = useThreadsStore();
+const listSearch = useListSearchStore();
 
 const toast = useToast();
 const { ask } = useConfirm();
@@ -159,6 +161,7 @@ function toggleOpen(accountId: string, path: string) {
 }
 
 function selectFolder(accountId: string, path: string) {
+  listSearch.clear();
   goToDestination();
   emit('navigate');
   void openFolder(router, accountId, path);
