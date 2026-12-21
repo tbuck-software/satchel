@@ -4898,9 +4898,10 @@
     "draft": {
       "continueEditing": "Weiter bearbeiten",
       "empty": "Noch kein Text",
+      "noRecipients": "Noch keine Empfänger",
       "open": "Entwurf an {name} weiter bearbeiten",
-      "saved": "Zuletzt gespeichert: {time}",
-      "to": "An {name}"
+      "openUnaddressed": "Entwurf weiter bearbeiten",
+      "saved": "Zuletzt gespeichert: {time}"
     },
     "export": {
       "copiedConversation": "Unterhaltung als Markdown kopiert.",

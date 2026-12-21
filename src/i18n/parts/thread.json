@@ -77,9 +77,10 @@
       "draft": {
         "continueEditing": "Continue editing",
         "empty": "No text yet",
+        "noRecipients": "No recipients yet",
         "open": "Continue your draft to {name}",
-        "saved": "Last saved {time}",
-        "to": "To {name}"
+        "openUnaddressed": "Continue your draft",
+        "saved": "Last saved {time}"
       },
       "export": {
         "copiedConversation": "Conversation copied as Markdown.",
@@ -371,9 +372,10 @@
       "draft": {
         "continueEditing": "Weiter bearbeiten",
         "empty": "Noch kein Text",
+        "noRecipients": "Noch keine Empfänger",
         "open": "Entwurf an {name} weiter bearbeiten",
-        "saved": "Zuletzt gespeichert: {time}",
-        "to": "An {name}"
+        "openUnaddressed": "Entwurf weiter bearbeiten",
+        "saved": "Zuletzt gespeichert: {time}"
       },
       "export": {
         "copiedConversation": "Unterhaltung als Markdown kopiert.",

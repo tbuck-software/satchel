@@ -27,6 +27,8 @@ const messages = computed(() => messagesStore.getByThread(props.threadId));
 
 // The conversation's messages, not the unsent draft lying at its end.
 const sentCount = computed(() => messages.value.filter((message) => !message.isDraft).length);
+// A new mail's draft has a thread of its own, with nothing in it to show.
+const nothingToShow = computed(() => messages.value.length > 0 && sentCount.value === 0);
 
 const toggleLabel = computed(() =>
   expanded.value
@@ -67,7 +69,7 @@ function senderLabel(message: (typeof messages.value)[number]) {
 </script>
 
 <template>
-  <div class="thread-context" data-composer-context>
+  <div v-if="!nothingToShow" class="thread-context" data-composer-context>
     <AppButton
       class="context-toggle"
       :aria-expanded="expanded"

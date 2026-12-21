@@ -208,14 +208,15 @@ describe('thread message keyboard navigation', () => {
     await flushPromises();
 
     // Two earlier messages sit in the column folded, not behind a button. The
-    // draft is the reply foot, not a card in the column.
-    expect(wrapper.findAll('[data-thread-message-id]')).toHaveLength(3);
-    expect(wrapper.find('[data-draft="true"]').exists()).toBe(false);
+    // draft ends the column as its card; there is no reply foot beside it.
+    expect(wrapper.findAll('[data-thread-message-id]')).toHaveLength(4);
+    expect(wrapper.find('[data-draft="true"]').exists()).toBe(true);
+    expect(wrapper.find('.reply-bar').exists()).toBe(false);
     expect(wrapper.findAll('[data-collapsed="true"]')).toHaveLength(2);
     expect(moveThreadMessageFocus(-1)).toBe(true);
     await nextTick();
 
-    expect(wrapper.findAll('[data-thread-message-id]')).toHaveLength(3);
+    expect(wrapper.findAll('[data-thread-message-id]')).toHaveLength(4);
     expect(wrapper.get('[data-thread-message-id="first"]').attributes('data-keyboard-focused')).toBe('true');
     // Moving does not open: the earlier messages arrive folded.
     expect(wrapper.get('[data-thread-message-id="first"]').attributes('data-collapsed')).toBe('true');
