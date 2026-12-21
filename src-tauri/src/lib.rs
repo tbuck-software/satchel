@@ -821,6 +821,7 @@ pub fn run() {
             commands::diagnostics::record_frontend_diagnostic,
             commands::external_links::open_external_url,
             commands::reveal::show_in_folder,
+            commands::rich_clipboard::write_rich_clipboard,
             commands::threads::list_cached_threads,
             commands::threads::list_threads,
             commands::threads::list_smart_inbox_summary,

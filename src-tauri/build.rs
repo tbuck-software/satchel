@@ -96,6 +96,7 @@ const COMMANDS: &[&str] = &[
     "record_frontend_diagnostic",
     "open_external_url",
     "show_in_folder",
+    "write_rich_clipboard",
     "list_cached_threads",
     "list_threads",
     "list_smart_inbox_summary",

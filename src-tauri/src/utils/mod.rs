@@ -11,6 +11,8 @@ pub mod mac_dock_menu;
 #[cfg(target_os = "macos")]
 pub mod mac_notify;
 #[cfg(target_os = "macos")]
+pub mod mac_pasteboard;
+#[cfg(target_os = "macos")]
 pub mod mac_quick_look;
 #[cfg(target_os = "macos")]
 pub mod mac_terminate;
