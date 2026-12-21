@@ -4027,6 +4027,11 @@ pub fn mail_tls_client_config(
             format!("failed to configure the mobile platform TLS verifier: {err}")
         })?,
     );
+    // The Android check runs Java on the calling thread's stack; see
+    // `OwnThreadVerifier` for why it gets a thread of its own.
+    #[cfg(target_os = "android")]
+    let platform: Arc<dyn rustls::client::danger::ServerCertVerifier> =
+        Arc::new(crate::utils::platform_tls::OwnThreadVerifier::new(platform));
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let platform: Arc<dyn rustls::client::danger::ServerCertVerifier> =

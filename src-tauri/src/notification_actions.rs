@@ -59,17 +59,14 @@ pub extern "system" fn Java_de_tbuck_satchel_background_NotificationActionNative
         let event_id = java_string(&mut env, &event_id)?;
         let action_id = java_string(&mut env, &action_id)?;
         let thread_id = java_string(&mut env, &thread_id)?;
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .map_err(|error| error.to_string())?;
-        runtime.block_on(execute_notification_action_inner(
-            Path::new(&database_path),
-            &event_id,
-            &action_id,
-            &thread_id,
-        ))
+        crate::async_threads::block_on_large_stack(2, || {
+            execute_notification_action_inner(
+                Path::new(&database_path),
+                &event_id,
+                &action_id,
+                &thread_id,
+            )
+        })?
     })();
 
     let outcome = result.unwrap_or_else(NotificationActionOutcome::not_applied);
@@ -147,15 +144,9 @@ pub extern "system" fn Java_de_tbuck_satchel_background_NotificationActionNative
         let database_path = java_string(&mut env, &database_path)?;
         let request: ReplyRequest = serde_json::from_str(&java_string(&mut env, &request_json)?)
             .map_err(|error| error.to_string())?;
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .map_err(|error| error.to_string())?;
-        runtime.block_on(execute_notification_reply(
-            Path::new(&database_path),
-            request,
-        ))
+        crate::async_threads::block_on_large_stack(2, || {
+            execute_notification_reply(Path::new(&database_path), request)
+        })?
     })();
 
     let json = result
@@ -305,15 +296,9 @@ pub extern "system" fn Java_de_tbuck_satchel_background_BackgroundMailSyncNative
         let active_event_ids: Vec<String> =
             serde_json::from_str(&java_string(&mut env, &active_event_ids_json)?)
                 .map_err(|error| error.to_string())?;
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .map_err(|error| error.to_string())?;
-        runtime.block_on(execute_background_mail_sync_inner(
-            Path::new(&database_path),
-            &active_event_ids,
-        ))
+        crate::async_threads::block_on_large_stack(2, || {
+            execute_background_mail_sync_inner(Path::new(&database_path), &active_event_ids)
+        })?
     })();
 
     let response = match result {
@@ -347,15 +332,9 @@ pub extern "system" fn Java_de_tbuck_satchel_background_BackgroundMailSyncNative
         let event_ids_json = java_string(&mut env, &event_ids_json)?;
         let acknowledgements: Vec<serde_json::Value> =
             serde_json::from_str(&event_ids_json).map_err(|error| error.to_string())?;
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .map_err(|error| error.to_string())?;
-        runtime.block_on(acknowledge_background_mail_notifications(
-            Path::new(&database_path),
-            &acknowledgements,
-        ))
+        crate::async_threads::block_on_large_stack(2, || {
+            acknowledge_background_mail_notifications(Path::new(&database_path), &acknowledgements)
+        })?
     })();
 
     match result {
