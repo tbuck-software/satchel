@@ -61,6 +61,7 @@ const threadState = {
   refreshThreads: refreshThreadsMock,
   // Owns the optimistic removal and its rollback.
   trashThreads: (...args: unknown[]) => trashMock(...args),
+  blockSender: (...args: unknown[]) => blockMock(...args),
   markThreadsSpam: (...args: unknown[]) => spamMock(...args),
   markThreadsNotSpam: (...args: unknown[]) => notSpamMock(...args),
   setThreadsRead: (...args: unknown[]) => readMock(...args),
@@ -93,7 +94,6 @@ const toasts: Array<{
 }> = [];
 
 vi.mock('@/services/backend', () => ({
-  backendBlockSender: (...args: unknown[]) => blockMock(...args),
   backendMoveThreadsToFolder: (...args: unknown[]) => moveMock(...args),
   backendUndoTrash: (...args: unknown[]) => undoTrashMock(...args),
   backendUndoNotSpam: (...args: unknown[]) => undoNotSpamMock(...args),
@@ -743,11 +743,11 @@ describe('useThreadActions', () => {
     expect(undoTrashMock).toHaveBeenCalledWith('partial-receipt');
   });
 
-  it('blocks a sender before focusing and refreshing its originating threads', async () => {
+  it('moves focus off the sender\'s threads, hands them to the store\'s optimistic block and refreshes', async () => {
     const events: string[] = [];
     blockMock.mockImplementationOnce(async (input: unknown) => {
       events.push('block');
-      expect(input).toEqual({ pattern: 'sender@example.com', accountId: 'acc-1' });
+      expect(input).toEqual({ pattern: 'sender@example.com', accountId: 'acc-1', threadIds: ['thread-1'] });
     });
     threadState.focusNeighborThread.mockImplementation((threadIds: string[]) => {
       events.push(`focus:${threadIds.join(',')}`);
@@ -759,13 +759,13 @@ describe('useThreadActions', () => {
       accountId: 'acc-1',
       threadIds: ['thread-1', 'thread-1'],
     });
+    await vi.waitFor(() => expect(refreshHeadMock).toHaveBeenCalledOnce());
 
-    expect(events).toEqual(['block', 'focus:thread-1']);
-    expect(refreshHeadMock).toHaveBeenCalledOnce();
+    expect(events).toEqual(['focus:thread-1', 'block']);
     expect(loadMailboxesMock).toHaveBeenCalledOnce();
   });
 
-  it('propagates a failed sender block without changing local thread state', async () => {
+  it('propagates a failed sender block', async () => {
     blockMock.mockRejectedValueOnce(new Error('offline'));
     const actions = useThreadActions();
 
@@ -775,7 +775,7 @@ describe('useThreadActions', () => {
       threadIds: ['thread-1'],
     })).rejects.toThrow('offline');
 
-    expect(threadState.focusNeighborThread).not.toHaveBeenCalled();
+    expect(refreshHeadMock).not.toHaveBeenCalled();
   });
 
   it('uses the backend receipt even when no inbox folder is loaded', async () => {

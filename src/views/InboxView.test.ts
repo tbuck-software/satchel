@@ -459,6 +459,7 @@ describe('InboxView', () => {
     expect(harness.blockSender).toHaveBeenCalledWith({
       pattern: 'ada@example.org',
       accountId: 'account-1',
+      threadIds: ['thread-1'],
     });
     expect(harness.settings!.setDismissedNewSender).not.toHaveBeenCalled();
     expect(harness.threads!.load).not.toHaveBeenCalled();

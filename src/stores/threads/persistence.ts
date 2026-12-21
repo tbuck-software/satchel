@@ -13,6 +13,7 @@ import {
   type BackendThreadCursor,
   type BackendThreadPage,
   type BackendTrashReceipt,
+  type BackendBlockedSender,
   type BackendNotSpamReceipt,
   type BackendReadUndoReceipt,
 } from '@/services/backend';
@@ -145,6 +146,7 @@ export interface ThreadPersistenceSurface {
   /** Run a write that moves or removes rows; list reads wait for it and re-read if one overlapped. */
   trackListWrite<T>(write: () => Promise<T>, threadIds: readonly string[]): Promise<T>;
   trashThreads(threadIds: string[]): Promise<BackendTrashReceipt>;
+  blockSender(input: { pattern: string; accountId?: string | null; threadIds?: readonly string[] }): Promise<BackendBlockedSender>;
   setAssignee(threadId: string, assignee?: string): Promise<void>;
   setSharedWith(threadId: string, sharedWith: string[]): Promise<void>;
   load(): Promise<void>;
@@ -534,6 +536,9 @@ export function createThreadPersistence({
   }
   function trashThreads(threadIds: string[]) {
     return withMutations((m) => m.trashThreads(threadIds), threadIds);
+  }
+  function blockSender(input: { pattern: string; accountId?: string | null; threadIds?: readonly string[] }) {
+    return withMutations((m) => m.blockSender(input), input.threadIds ?? []);
   }
   function setAssignee(threadId: string, assignee?: string) {
     return withMutations((m) => m.setAssignee(threadId, assignee), [threadId]);
@@ -1033,6 +1038,7 @@ export function createThreadPersistence({
       undoThreadsRead,
       trackListWrite,
       trashThreads,
+      blockSender,
       setAssignee,
       setSharedWith,
       load,

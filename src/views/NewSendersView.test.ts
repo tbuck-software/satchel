@@ -270,6 +270,7 @@ describe('NewSendersView', () => {
     expect(harness.blockSender).toHaveBeenCalledWith({
       pattern: 'blocked@example.org',
       accountId: 'account-9',
+      threadIds: ['thread-1'],
     });
     // The block has to be durable before the sender leaves the review list.
     expect(harness.blockSender.mock.invocationCallOrder[0]).toBeLessThan(
