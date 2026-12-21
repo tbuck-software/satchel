@@ -337,6 +337,10 @@
         "keywords": "select toggle",
         "label": "Toggle selection"
       },
+      "toggleSidebar": {
+        "keywords": "sidebar panel collapse hide show",
+        "label": "Show or hide the sidebar"
+      },
       "trash": {
         "keywords": "delete trash",
         "label": "Delete"

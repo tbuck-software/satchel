@@ -165,6 +165,53 @@ test('blends sender canvas backgrounds into the dark reader while retaining colo
   expect(await mail.locator('.banner').evaluate((element) => getComputedStyle(element).backgroundColor)).toBe('rgb(23, 76, 112)');
 });
 
+/**
+ * The adapted document lies on whatever surface holds it. It used to paint a
+ * copy of --bg-surface, and on a tinted card (a draft, a keyboard-focused
+ * message, a quote panel) that drew a darker block with straight edges.
+ * Pixels, not computed styles: the frame's backdrop is the engine's to paint.
+ */
+test('shows the tint of the card it lies on through the dark document, without a seam', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('satchel.theme', 'dark'));
+  await renderMail(page, '<p><strong>Hallo</strong></p><p>Second paragraph.</p>');
+  await expect(page.locator('.html-document-shell--auto-dark')).toBeVisible();
+  await page.locator('.render-shell').evaluate((element) => {
+    (element as HTMLElement).style.background = 'rgb(38, 56, 60)';
+    (element as HTMLElement).style.paddingBottom = '48px';
+  });
+  const frame = (await page.locator('iframe.satchel-email-document').boundingBox())!;
+  const inside = await page.screenshot({
+    clip: { x: frame.x + frame.width - 24, y: frame.y + frame.height / 2, width: 8, height: 8 },
+  });
+  const outside = await page.screenshot({
+    clip: { x: frame.x + frame.width - 24, y: frame.y + frame.height + 24, width: 8, height: 8 },
+  });
+  expect(inside.equals(outside)).toBe(true);
+});
+
+/**
+ * A newsletter page with pictures keeps its light page in the dark reader: a
+ * rounded sheet, not a darkened copy with white photo blocks in it.
+ */
+test('opens a pictured newsletter page on a light sheet in the dark reader, and adapts it on request', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('satchel.theme', 'dark'));
+  const mail = await renderMail(page, `
+    <table width="600" bgcolor="#ffffff" style="width:600px"><tr><td style="padding:16px">
+      <img src="https://img.example.test/coffee.jpg" width="268" height="160" alt="Coffee">
+      <p style="color:#333333">Coffee, whole bean</p>
+    </td></tr></table>
+  `);
+  const shell = page.locator('.html-document-shell');
+  await expect(page.getByRole('button', { name: 'Original', pressed: true })).toBeVisible();
+  await expect(shell).not.toHaveClass(/html-document-shell--auto-dark/);
+  await expect(shell).toHaveCSS('border-top-left-radius', '12px');
+  await expect(shell).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  await expect(mail.locator('p')).toHaveCSS('color', 'rgb(51, 51, 51)');
+
+  await page.getByRole('button', { name: 'Auto-dark' }).click();
+  await expect(shell).toHaveClass(/html-document-shell--auto-dark/);
+});
+
 test('retains neutral button fills and readable labels on the dark canvas', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('satchel.theme', 'dark'));
   const mail = await renderMail(page, `

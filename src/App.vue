@@ -3,6 +3,11 @@ import { computed, defineAsyncComponent, provide, ref, watch } from 'vue';
 import { RouterView, useRoute } from 'vue-router';
 import Sidebar from '@/components/layout/Sidebar.vue';
 import PaneResizeHandle from '@/components/ui/PaneResizeHandle.vue';
+import IconButton from '@/components/ui/IconButton.vue';
+import AppIcon from '@/components/ui/AppIcon.vue';
+import SyncButton from '@/components/layout/SyncButton.vue';
+import { PanelLeftOpen } from 'lucide';
+import { useShortcutHints } from '@/composables/useShortcutHints';
 import { useToast } from '@/composables/useToast';
 import { useConfirm } from '@/composables/useConfirm';
 import { usePrompt } from '@/composables/usePrompt';
@@ -33,6 +38,7 @@ const signals = useShellSignalsStore();
 const settingsStore = useSettingsStore();
 const ui = useUiStore();
 const toast = useToast();
+const { hint } = useShortcutHints();
 const toastMounted = ref(false);
 watch(() => toast.state.toasts.length, (count) => { if (count > 0) toastMounted.value = true; }, { immediate: true });
 const { state: confirmState, answer: answerConfirm } = useConfirm();
@@ -42,6 +48,8 @@ const { state: taskEditorState, close: closeTaskEditor } = useTaskEditor();
 const standaloneCompose = computed(() =>
   route.name === 'compose' && route.query.standalone === '1',
 );
+/** The desktop sidebar is folded away; the strip above the main pane brings it back. */
+const sidebarFolded = computed(() => !ui.isMobile && !standaloneCompose.value && ui.sidebarCollapsed);
 // Steps aside while the keyboard is up: it holds no focus, so hiding it cannot
 // blur the field being typed in, and the field gets the height back.
 const tabBarVisible = computed(() =>
@@ -149,13 +157,20 @@ if (standaloneCompose.value) {
 
 <template>
   <div
-    :class="['shell', { 'shell--mobile': ui.isMobile, 'shell--tab-bar': tabBarVisible, 'shell--composer-standalone': standaloneCompose }]"
-    :style="!ui.isMobile ? { '--sidebar-w': `${ui.sidebarWidth}px` } : undefined"
+    :class="['shell', {
+      'shell--mobile': ui.isMobile,
+      'shell--tab-bar': tabBarVisible,
+      'shell--composer-standalone': standaloneCompose,
+      'shell--sidebar-folded': sidebarFolded,
+    }]"
+    :style="!ui.isMobile ? { '--sidebar-w': `${ui.sidebarInset}px` } : undefined"
   >
-    <!-- Desktop: sidebar + resize handle -->
+    <!-- Desktop: sidebar + resize handle. Folded, the sidebar stays mounted:
+         its connection notice hosts the certificate dialog. -->
     <template v-if="!ui.isMobile && !standaloneCompose">
-      <Sidebar />
+      <Sidebar v-show="!sidebarFolded" />
       <PaneResizeHandle
+        v-if="!sidebarFolded"
         :label="$t('ui.resizeSidebar')"
         :value="ui.sidebarWidth"
         :min="SIDEBAR_WIDTH_LIMITS.min"
@@ -165,11 +180,26 @@ if (standaloneCompose.value) {
     </template>
 
     <div class="main-shell">
+      <!-- Folded, the strip shows everywhere: it is the way back to the
+           sidebar and keeps the sync state in sight. -->
       <div
         v-if="!standaloneCompose"
-        class="window-drag-strip desktop-window-chrome"
+        :class="['window-drag-strip', sidebarFolded ? 'window-drag-strip--folded' : 'desktop-window-chrome']"
         data-tauri-drag-region
-      />
+      >
+        <template v-if="sidebarFolded">
+          <IconButton
+            size="sm"
+            data-sidebar-expand
+            :title="$t('nav.expandSidebar')"
+            :shortcut="hint('toggleSidebar')"
+            @click="ui.toggleSidebar()"
+          >
+            <AppIcon :icon="PanelLeftOpen" />
+          </IconButton>
+          <SyncButton />
+        </template>
+      </div>
 
       <!-- No status bands above the page: the desktop shows these notices as
            cards in the sidebar footer, the phone as a chip on the list's
@@ -323,6 +353,26 @@ main:focus {
   flex-shrink: 0;
   background: var(--bg-base);
   -webkit-app-region: drag;
+}
+
+.shell--sidebar-folded {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.window-drag-strip--folded {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  padding: 0 var(--space-md);
+}
+
+.window-drag-strip--folded :deep(button) {
+  -webkit-app-region: no-drag;
+}
+
+/* The traffic lights move into this row once the sidebar is gone. */
+:global(html[data-runtime-platform='macos'][data-window-chrome='true'] .window-drag-strip--folded) {
+  padding-left: var(--satchel-traffic-light-inset);
 }
 
 /* Phone with the tab bar: it sits on the bottom safe area and pads itself,

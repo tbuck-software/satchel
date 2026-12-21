@@ -74,12 +74,16 @@ export const useUiStore = defineStore('ui', () => {
   const settingsDetailOpen = ref(false);
   const accountSetupOpen = ref(false);
   const sidebarWidth = ref(clampSidebarWidth(uiPersistence.sidebarWidth.read()));
+  /** The desktop sidebar is folded away; the main pane's top strip brings it back. */
+  const sidebarCollapsed = ref(uiPersistence.sidebarCollapsed.read());
+  /** What the sidebar takes from the window: nothing while it is collapsed. */
+  const sidebarInset = computed(() => (sidebarCollapsed.value ? 0 : sidebarWidth.value));
   const threadListWidth = ref(clampThreadListWidth(uiPersistence.threadListWidth.read()));
   /** The new-sender review in the inbox: a one-line banner, or its sender rows. */
   const newSendersExpanded = ref(uiPersistence.newSendersExpanded.read());
   const initialLayout = layoutModeForWidth(
     typeof window !== 'undefined' ? window.innerWidth : SINGLE_PANE_BREAKPOINT + 1,
-    sidebarWidth.value,
+    sidebarInset.value,
     threadListWidth.value,
   );
   const isMobile = ref(initialLayout.isMobile);
@@ -100,7 +104,7 @@ export const useUiStore = defineStore('ui', () => {
 
   function updateLayout() {
     if (typeof window !== 'undefined') {
-      const layout = layoutModeForWidth(window.innerWidth, sidebarWidth.value, threadListWidth.value);
+      const layout = layoutModeForWidth(window.innerWidth, sidebarInset.value, threadListWidth.value);
       isMobile.value = layout.isMobile;
       isSinglePane.value = layout.isSinglePane;
       isTablet.value = layout.isTablet;
@@ -113,7 +117,7 @@ export const useUiStore = defineStore('ui', () => {
     window.addEventListener('resize', updateLayout);
     onScopeDispose(() => window.removeEventListener('resize', updateLayout));
   }
-  watch([sidebarWidth, threadListWidth], updateLayout, { flush: 'sync' });
+  watch([sidebarInset, threadListWidth], updateLayout, { flush: 'sync' });
 
   function openOmni() {
     omniMode.value = 'default';
@@ -378,6 +382,14 @@ export const useUiStore = defineStore('ui', () => {
     sidebarWidth.value = clampSidebarWidth(width);
   }
 
+  function setSidebarCollapsed(collapsed: boolean) {
+    sidebarCollapsed.value = collapsed;
+  }
+
+  function toggleSidebar() {
+    sidebarCollapsed.value = !sidebarCollapsed.value;
+  }
+
   function setThreadListWidth(width: number) {
     threadListWidth.value = clampThreadListWidth(width);
   }
@@ -395,6 +407,10 @@ export const useUiStore = defineStore('ui', () => {
     uiPersistence.threadListWidth.write(value);
   });
 
+  watch(sidebarCollapsed, (value) => {
+    uiPersistence.sidebarCollapsed.write(value);
+  });
+
   return {
     inputMode,
     omniOpen,
@@ -408,6 +424,8 @@ export const useUiStore = defineStore('ui', () => {
     settingsAccount,
     accountSetupOpen,
     sidebarWidth,
+    sidebarCollapsed,
+    sidebarInset,
     threadListWidth,
     newSendersExpanded,
     openOmni,
@@ -440,6 +458,8 @@ export const useUiStore = defineStore('ui', () => {
     mailboxSwitcherOpen,
     drawerAttention,
     setSidebarWidth,
+    setSidebarCollapsed,
+    toggleSidebar,
     toggleNewSendersExpanded,
     setThreadListWidth,
     openMailboxSwitcher,

@@ -112,38 +112,39 @@ describe('SyncButton', () => {
     expect(backendRunImapSync).toHaveBeenCalledTimes(2);
   });
 
-  it('spins for a run that lasts, but not for a moment of queue work or a history import', async () => {
+  it('stays still and keeps its colour while automatic runs come and go', async () => {
     vi.useFakeTimers();
     const connection = useConnectionStore();
     const wrapper = mountSyncButton();
     const spinning = () => wrapper.get('svg').classes().includes('sync-button__icon--spinning');
     try {
       connection.syncing = true;
-      await vi.advanceTimersByTimeAsync(500);
+      await vi.advanceTimersByTimeAsync(5000);
       expect(spinning()).toBe(false);
+      expect(wrapper.get('button').classes()).toContain('icon-button--default');
       connection.syncing = false;
       await vi.advanceTimersByTimeAsync(2000);
-      expect(spinning()).toBe(false);
-
-      connection.syncing = true;
-      await vi.advanceTimersByTimeAsync(1000);
-      expect(spinning()).toBe(true);
-      connection.syncing = false;
-      await wrapper.vm.$nextTick();
-      // The turn in progress finishes first.
-      expect(spinning()).toBe(true);
-      await wrapper.get('svg').trigger('animationiteration');
-      expect(spinning()).toBe(false);
-
-      connection.syncProgress = [{ account_id: 'work', account_name: 'Work', email: 'me@example.test', phase: 'folder',
-        folder: 'Archive', folder_index: 1, folder_total: 3, backfill_total: 1000, backfill_remaining: 200,
-        updated_at: '2026-11-12T12:00:00Z' }];
-      connection.syncing = true;
-      await vi.advanceTimersByTimeAsync(5000);
       expect(spinning()).toBe(false);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('answers a click until its run ends, the turn in progress first', async () => {
+    let finish!: (result: typeof summary) => void;
+    vi.mocked(backendRunImapSync).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const wrapper = mountSyncButton();
+    const spinning = () => wrapper.get('svg').classes().includes('sync-button__icon--spinning');
+    await wrapper.get('button').trigger('click');
+    expect(spinning()).toBe(true);
+    // Still running: the next turn starts.
+    await wrapper.get('svg').trigger('animationiteration');
+    expect(spinning()).toBe(true);
+    finish(summary);
+    await flushPromises();
+    expect(spinning()).toBe(true);
+    await wrapper.get('svg').trigger('animationiteration');
+    expect(spinning()).toBe(false);
   });
 
   it('spins at once on a click and stops without animation events', async () => {

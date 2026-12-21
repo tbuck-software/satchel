@@ -50,6 +50,38 @@ describe('responsive layout modes', () => {
   });
 });
 
+describe('folded sidebar', () => {
+  it('gives its width to the panes and remembers the choice', async () => {
+    const previousWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', { value: 1120, configurable: true });
+    const ui = useUiStore();
+    try {
+      ui.setSidebarWidth(420);
+      ui.setThreadListWidth(408);
+      await nextTick();
+      expect(ui.isSinglePane).toBe(true);
+      expect(ui.sidebarInset).toBe(420);
+
+      ui.toggleSidebar();
+      await nextTick();
+      expect(ui.sidebarCollapsed).toBe(true);
+      expect(ui.sidebarInset).toBe(0);
+      // The width is kept for when it comes back.
+      expect(ui.sidebarWidth).toBe(420);
+      expect(ui.isSinglePane).toBe(false);
+      expect(window.localStorage.getItem('satchel.ui.sidebarCollapsed')).toBe('true');
+
+      ui.toggleSidebar();
+      await nextTick();
+      expect(ui.isSinglePane).toBe(true);
+      expect(window.localStorage.getItem('satchel.ui.sidebarCollapsed')).toBe('false');
+    } finally {
+      ui.$dispose();
+      Object.defineProperty(window, 'innerWidth', { value: previousWidth, configurable: true });
+    }
+  });
+});
+
 describe('layout persistence', () => {
   it('uses the stable defaults when no widths are stored', () => {
     const ui = useUiStore();

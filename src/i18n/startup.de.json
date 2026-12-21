@@ -320,6 +320,7 @@
       "title": "Heute"
     },
     "calendar": "Kalender",
+    "collapseSidebar": "Seitenleiste ausblenden",
     "commandPalette": "Suche & Befehle",
     "composeMessage": "Neue Nachricht schreiben",
     "composeNewWindow": "Neue E-Mail (Shift+Klick für eigenes Fenster)",
@@ -327,6 +328,7 @@
     "contactPinned": "Angeheftet",
     "contactSummary": "{name} <{email}> · eine Unterhaltung | {name} <{email}> · {count} Unterhaltungen",
     "contacts": "Kontakte",
+    "expandSidebar": "Seitenleiste einblenden",
     "folders": {
       "all": "Alle Ordner",
       "aside": "Beiseitegelegt",

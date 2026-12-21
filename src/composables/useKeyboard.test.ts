@@ -14,6 +14,8 @@ const harness = vi.hoisted(() => ({
     showKeySequenceHint: vi.fn(),
     clearKeySequenceHint: vi.fn(),
     openReminder: vi.fn(),
+    isMobile: false,
+    toggleSidebar: vi.fn(),
   },
   threads: {
     selectedThreadIds: [] as string[],
@@ -168,6 +170,21 @@ describe('single-key shortcut switch', () => {
     expect(harness.actions.toggleDone).toHaveBeenCalledTimes(2);
     expect(harness.actions.toggleDone).toHaveBeenCalledWith(['thread-1']);
     harness.settings.keybindings = {};
+  });
+
+  it('folds the sidebar on Cmd/Ctrl+B, with the single-key switch off as well, but not on a phone', () => {
+    harness.settings.singleKeyShortcuts = false;
+    mountKeyboard();
+
+    press('b', { metaKey: true });
+    press('b', { ctrlKey: true });
+    expect(harness.ui.toggleSidebar).toHaveBeenCalledTimes(2);
+    expect(harness.actions.setAside).not.toHaveBeenCalled();
+
+    harness.ui.isMobile = true;
+    press('b', { metaKey: true });
+    expect(harness.ui.toggleSidebar).toHaveBeenCalledTimes(2);
+    harness.ui.isMobile = false;
   });
 
   it('still refuses to steal a system combo', () => {

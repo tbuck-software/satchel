@@ -2472,6 +2472,7 @@
       "title": "Today"
     },
     "calendar": "Calendar",
+    "collapseSidebar": "Hide sidebar",
     "commandPalette": "Search & commands",
     "composeMessage": "Write a new message",
     "composeNewWindow": "New email (Shift-click for a separate window)",
@@ -2479,6 +2480,7 @@
     "contactPinned": "Pinned",
     "contactSummary": "{name} <{email}> · one conversation | {name} <{email}> · {count} conversations",
     "contacts": "Contacts",
+    "expandSidebar": "Show sidebar",
     "folderBrowser": {
       "addFavorite": "Add to favourites",
       "close": "Close folder picker",
@@ -4605,6 +4607,10 @@
       "toggleSelection": {
         "keywords": "select toggle",
         "label": "Toggle selection"
+      },
+      "toggleSidebar": {
+        "keywords": "sidebar panel collapse hide show",
+        "label": "Show or hide the sidebar"
       },
       "trash": {
         "keywords": "delete trash",
