@@ -94,14 +94,12 @@ jobs:
       - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-deny@0.20.2
-      - run: pnpm audit --audit-level=moderate
       - run: python3 scripts/check-rust-audit-exceptions.py
       - run: node scripts/check-release-features.mjs
-      - name: Audit Rust lockfiles
-        run: |
-          for lockfile in Cargo.lock fuzz/Cargo.lock; do
-            cargo audit --file "$lockfile"
-          done
+      # Only what ships: default-feature crates per release target and production
+      # npm packages. Everything else is tracked in the advisories issue.
+      - name: Audit shipped dependencies
+        run: node scripts/advisories.mjs release
       - run: cargo deny --locked check licenses sources
 
   # CI runs on every push to main. Its result on the exact source commit decides:

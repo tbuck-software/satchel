@@ -1,9 +1,26 @@
 # Rust dependency audit
 
-CI runs `cargo audit` on dependency changes and every Monday. It scans the root
-and fuzzing lockfiles, including platform and plugin
-build dependencies. New RustSec vulnerabilities fail the workflow. Dependabot
-also checks both workspaces against GitHub's advisory database.
+`scripts/advisories.mjs` runs `cargo audit` on the root and fuzzing lockfiles,
+including platform and plugin build dependencies, and `pnpm audit` (moderate and
+up) on the frontend. What fails depends on who is asking:
+
+- A pull request that changes dependencies fails only on advisories it adds
+  against its base (`gate`, security-audit.yml; `make ci-local` runs it against
+  `origin/main`). An advisory published against code already on `main` is a
+  warning there, not a failure.
+- A release fails on vulnerabilities in what it ships (`release`, release.yml):
+  crates in the default-feature graph of a release target (macOS, Linux,
+  Windows, Android, iOS) and production npm packages. The `plugins` feature,
+  the fuzz workspace and npm dev dependencies do not ship.
+- Every Monday and after each dependency change on `main`, `report --issue`
+  keeps one open issue labelled `dependency-advisories` current: every
+  vulnerability and unsound advisory, where it ships, and a comment for each
+  new one. The issue closes itself once the list is empty.
+
+The RustSec exceptions in `.cargo/audit.toml` apply in all three. Their review deadlines
+(`scripts/check-rust-audit-exceptions.py`) still fail the weekly run and
+releases once they lapse. Dependabot security updates open fix PRs for
+GitHub's advisories; vendored crates have to be updated by hand.
 
 OpenSSL 0.10.81 replaces the old 0.10.73 pin in the core,
 and both lockfiles use it. This includes the buffer-sizing fixes through
