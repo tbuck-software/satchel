@@ -3,12 +3,12 @@ import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import AppIcon from '@/components/ui/AppIcon.vue';
 import { ChevronLeft, Maximize2, Minimize2, SquareArrowOutUpRight, X } from 'lucide';
 import IconButton from '@/components/ui/IconButton.vue';
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue';
+import { COMPOSER_CHROME_SLOT } from '@/components/mail/composerChrome';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import ComposeView from '@/views/ComposeView.vue';
 import {
-  composerModeTitleKey,
   holdsOnlyCopy,
   useComposerStore,
   type ComposerReplaceOutcome,
@@ -43,6 +43,9 @@ const composer = useComposerStore();
 const toast = useToast();
 const confirm = useConfirm();
 const ui = useUiStore();
+/** The phone bar's end, filled by ComposeView with the sender and Send. */
+const chromeSlotRef = ref<HTMLElement | null>(null);
+provide(COMPOSER_CHROME_SLOT, chromeSlotRef);
 const router = useRouter();
 const composeWindow = useComposeWindow(router);
 const layerRef = ref<HTMLElement | null>(null);
@@ -89,11 +92,8 @@ const trap = useFocusTrap(windowRef, {
   isOpen: () => composer.isOpen,
   moveFocusIn: () => false,
 });
-// The desktop window carries the subject, as a window title would; the phone's
-// navigation bar keeps saying what the screen is.
-const composerHeading = computed(() => (ui.isMobile
-  ? t(composerModeTitleKey(request.value?.mode ?? 'new'))
-  : composer.title));
+// The desktop window carries the subject, as a window title would.
+const composerHeading = computed(() => composer.title);
 const windowStyle = computed(() => {
   if (maximized.value || ui.isMobile) {
     return {
@@ -439,7 +439,7 @@ onBeforeUnmount(() => {
         :aria-label="$t('compose.window.ariaLabel')"
         @keydown.tab="trap.onTab"
       >
-        <header class="composer-chrome" @pointerdown="beginDrag" @dblclick="toggleMaximize">
+        <header class="composer-chrome" @pointerdown="beginDrag" @dblclick="!ui.isMobile && toggleMaximize()">
           <!-- On a phone the composer fills the screen, so leaving it is going
                back, not closing a window. The X stays for the desktop, where it
                really is one. -->
@@ -451,7 +451,12 @@ onBeforeUnmount(() => {
            :title="$t('common.back')">
             <AppIcon :icon="ChevronLeft" size="lg" />
           </IconButton>
-          <div class="composer-heading">
+          <!-- The phone's bar trades the title for the sender, which is a
+               choice, and puts Send where the thumb finds it with the
+               keyboard up: the footer steps aside while the format bar rides
+               on the keyboard. The dialog's label still names the screen. -->
+          <div v-if="ui.isMobile" ref="chromeSlotRef" class="composer-chrome-slot" />
+          <div v-else class="composer-heading">
             <strong>{{ composerHeading }}</strong>
           </div>
           <div v-if="!ui.isMobile" class="composer-window-actions">
@@ -605,6 +610,14 @@ onBeforeUnmount(() => {
 
 .composer-window--maximized .composer-chrome:has(.composer-back) .composer-heading strong {
   font-size: var(--font-size-lg);
+}
+
+.composer-chrome-slot {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
 }
 
 .composer-heading { min-width: 0; }

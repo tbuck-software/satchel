@@ -367,8 +367,12 @@ test('phone composer scrolls fields and body as one column and keeps the typed l
   await page.locator('.fab').click();
   const composer = page.getByRole('dialog', { name: 'Compose email' });
   await expect(composer).toBeVisible();
-  // From folds under To with Cc and Bcc.
-  const summary = composer.getByRole('button', { name: 'Cc/Bcc, From: tom@satchel.dev' });
+  // Cc and Bcc fold under To; From sits in the navigation bar beside Send.
+  const summary = composer.getByRole('button', { name: 'Cc/Bcc', exact: true });
+  const bar = composer.locator('.composer-chrome');
+  await expect(bar.getByRole('combobox', { name: 'Sender' })).toHaveValue(/tom@satchel\.dev$/);
+  await expect(bar.getByRole('button', { name: 'Send', exact: true })).toBeVisible();
+  await expect(composer.locator('.footer').getByRole('button', { name: 'Send', exact: true })).toHaveCount(0);
   await expect(summary).toBeVisible();
   const fold = composer.getByTestId('compose-fold');
   expect((await fold.boundingBox())?.height).toBe(0);
@@ -399,8 +403,112 @@ test('phone composer scrolls fields and body as one column and keeps the typed l
   await expect(composer.locator('.recipient-row')).toBeInViewport();
   await summary.click();
   await expect(composer.getByRole('combobox', { name: 'Cc', exact: true })).toBeFocused();
-  await expect.poll(async () => (await fold.boundingBox())?.height ?? 0).toBeGreaterThan(100);
-  await expect(composer.getByRole('combobox', { name: 'Sender' })).toBeInViewport();
+  await expect.poll(async () => (await fold.boundingBox())?.height ?? 0).toBeGreaterThan(50);
+  await expect(composer.getByRole('combobox', { name: 'Bcc', exact: true })).toBeInViewport();
+});
+
+test.describe('touch format bar', () => {
+  test.use({ isMobile: true, hasTouch: true, viewport: { width: 393, height: 852 } });
+
+  test('rides on the keyboard only while it is up and moves the send row aside', async ({ page }, testInfo) => {
+    await page.goto('/?mockSignatures=1&mockOutbox=0');
+    await page.locator('.fab').tap();
+    const composer = page.getByRole('dialog', { name: 'Compose email' });
+    const editor = composer.locator('.ProseMirror').first();
+    const footer = composer.locator('.footer');
+    const bar = page.getByRole('toolbar', { name: 'Writing tools' });
+    // Focus alone, without a keyboard (a hardware one, or not up yet): no bar
+    // stuck under Send.
+    await editor.tap();
+    await expect(editor).toBeFocused();
+    await expect(bar).toHaveCount(0);
+    await expect(footer).toBeVisible();
+
+    // Android shrinks the page for the keyboard (interactive-widget=resizes-content).
+    await page.setViewportSize({ width: 393, height: 516 });
+    await expect(bar).toBeVisible();
+    await expect(footer).toBeHidden();
+    // Send stays in reach: it lives in the navigation bar, not the footer.
+    await expect(composer.locator('.composer-chrome').getByRole('button', { name: 'Send', exact: true })).toBeInViewport();
+    const barBox = (await bar.boundingBox())!;
+    // On the keyboard's top edge. Headless WebKit lays a fixed bottom: 0 out
+    // a few pixels short of a viewport it was just resized to.
+    expect(516 - (barBox.y + barBox.height)).toBeGreaterThanOrEqual(0);
+    expect(516 - (barBox.y + barBox.height)).toBeLessThanOrEqual(8);
+    for (const button of await bar.getByRole('button').all()) {
+      const box = (await button.boundingBox())!;
+      expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+    }
+    await page.screenshot({ path: testInfo.outputPath('keyboard-up.png') });
+
+    // The footer's tools come along; the formats wait behind "Aa".
+    await expect(bar.getByRole('button', { name: 'Attach file' })).toBeVisible();
+    await expect(bar.getByRole('button', { name: 'More options' })).toBeVisible();
+    await expect(bar.getByRole('button', { name: 'Bold' })).toHaveCount(0);
+    const formats = bar.getByRole('button', { name: 'Format text' });
+    await formats.tap();
+    await expect(formats).toHaveAttribute('aria-pressed', 'true');
+    await expect(bar.getByRole('button', { name: 'Attach file' })).toHaveCount(0);
+    await expect(editor).toBeFocused();
+
+    // A tap formats without taking the focus, so the keyboard stays.
+    await bar.getByRole('button', { name: 'Bold' }).tap();
+    await expect(editor).toBeFocused();
+    await page.keyboard.type('Ship it');
+    await expect(editor.locator('strong')).toHaveText('Ship it');
+    await expect(bar.getByRole('button', { name: 'Bold' })).toHaveAttribute('aria-pressed', 'true');
+    // The line being typed stays clear of the bar.
+    await expect.poll(async () => {
+      const line = (await editor.locator('p').first().boundingBox())!;
+      return line.y + line.height <= barBox.y;
+    }).toBe(true);
+
+    // Back gesture: the keyboard goes, the focus stays.
+    await page.setViewportSize({ width: 393, height: 852 });
+    await expect(bar).toHaveCount(0);
+    await expect(footer).toBeVisible();
+    await expect(editor).toBeFocused();
+    await page.screenshot({ path: testInfo.outputPath('keyboard-down.png') });
+
+    // Tapping into the text brings the keyboard and the bar back.
+    await page.setViewportSize({ width: 393, height: 516 });
+    await expect(bar).toBeVisible();
+    await expect(footer).toBeHidden();
+
+    // More leaves the text: the keyboard goes and the options open over the
+    // footer that comes back.
+    await bar.getByRole('button', { name: 'More options' }).tap();
+    await page.setViewportSize({ width: 393, height: 852 });
+    await expect(bar).toHaveCount(0);
+    await expect(footer).toBeVisible();
+    await expect(footer.locator('.advanced-panel')).toBeVisible();
+  });
+
+  test('stays down for fields that are not the editor', async ({ page }) => {
+    await page.goto('/?mockSignatures=1&mockOutbox=0');
+    await page.locator('.fab').tap();
+    const composer = page.getByRole('dialog', { name: 'Compose email' });
+    await composer.getByRole('textbox', { name: 'Subject', exact: true }).tap();
+    await page.setViewportSize({ width: 393, height: 516 });
+    // The keyboard is up, so the tab bar would step aside; the send row stays.
+    await expect(page.locator('html')).not.toHaveClass(/is-writing/);
+    await expect(page.getByRole('toolbar', { name: 'Writing tools' })).toHaveCount(0);
+    await expect(composer.locator('.footer')).toBeVisible();
+  });
+});
+
+test('a mouse formats from the bubble over a selection, never from a bar', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/?mockSignatures=1');
+  await page.getByRole('button', { name: 'New message', exact: true }).click();
+  const composer = page.getByRole('dialog', { name: 'Compose email' });
+  const editor = composer.locator('.ProseMirror').first();
+  await editor.click();
+  await page.keyboard.type('Select me');
+  await page.setViewportSize({ width: 1440, height: 500 });
+  await page.keyboard.press('ControlOrMeta+A');
+  await expect(composer.locator('.selection-toolbar')).toBeVisible();
+  await expect(page.getByRole('toolbar', { name: 'Writing tools' })).toHaveCount(0);
 });
 
 test('phone composer options stay reachable above the keyboard on a short screen', async ({ page }) => {

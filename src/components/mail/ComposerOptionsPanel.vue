@@ -72,6 +72,9 @@ defineExpose({
   close() {
     if (detailsRef.value) detailsRef.value.open = false;
   },
+  open() {
+    if (detailsRef.value) detailsRef.value.open = true;
+  },
   /** Where the panel hangs from, for the space it may take above the footer. */
   getBoundingClientRect: () => detailsRef.value?.getBoundingClientRect() ?? null,
 });

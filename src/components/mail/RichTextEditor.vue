@@ -37,6 +37,8 @@ import { ComposerParagraph, composerTextSlice } from '@/utils/composerParagraph'
 import { ComposerImage, IMAGE_WIDTHS, parseImageAlignment, type ImageAlignment } from '@/utils/composerImage';
 import { ariaKeyshortcuts, bindingKeycaps, formatBinding } from '@/config/keybindings';
 import type { ShortcutHint } from '@/types/shortcuts';
+import TouchFormatBar from '@/components/mail/TouchFormatBar.vue';
+import { useTouchFormatBar } from '@/mobile/writingChrome';
 
 const { t } = useI18n();
 const trackEdit = useComposerPendingEdit();
@@ -137,6 +139,15 @@ const linkText = ref('');
 const colorPickerOpen = ref(false);
 const tableToolbarRef = ref<HTMLElement | null>(null);
 const tableToolbarFocused = ref(false);
+const editorFocused = ref(false);
+const { touch: touchInput, shown: formatBarShown } = useTouchFormatBar(editorFocused, () => props.disabled);
+
+/**
+ * How close the caret may come to the edges before ProseMirror scrolls. On a
+ * touch device the format bar lies over the bottom edge of whatever scrolls
+ * the editor, so the caret keeps a bar's height and some air clear of it.
+ */
+const TOUCH_SCROLL_MARGIN = { top: 5, right: 5, bottom: 72, left: 5 };
 
 // Back and Escape close the link dialog before they close the composer.
 useDismissable(() => showLinkDialog.value, () => { showLinkDialog.value = false; });
@@ -168,6 +179,7 @@ editor.value = new Editor({
     ...composerTableExtensions({ onToolbarRequest: focusTableToolbar }),
   ],
   editorProps: {
+    ...(touchInput ? { scrollMargin: TOUCH_SCROLL_MARGIN, scrollThreshold: TOUCH_SCROLL_MARGIN } : {}),
     clipboardTextParser: (text, $context) => composerTextSlice(text, $context),
     handleKeyDown: (view, event) => {
       if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
@@ -233,6 +245,12 @@ editor.value = new Editor({
   // Moving the caret ends the colour decision it was opened for.
   onSelectionUpdate: () => {
     colorPickerOpen.value = false;
+  },
+  onFocus: () => {
+    editorFocused.value = true;
+  },
+  onBlur: () => {
+    editorFocused.value = false;
   },
 });
 
@@ -413,7 +431,9 @@ function shouldShowTextMenu({
   from: number;
   to: number;
 }) {
-  return from !== to && !menuEditor.isActive('image');
+  // A finger formats from the bar on the keyboard; over a selection the
+  // system's own menu (copy, paste, look up) already takes the spot.
+  return !touchInput && from !== to && !menuEditor.isActive('image');
 }
 
 function setSelectedImageWidth(width: number | null) {
@@ -825,6 +845,12 @@ defineExpose({ focusEditor, openLinkDialog, insertHtml, insertAttachmentImage, r
       class="content"
       :style="{ minHeight: props.minHeight }"
     />
+    <Teleport to="body">
+      <TouchFormatBar v-if="ed && formatBarShown" :editor="ed" @link="openLinkDialog">
+        <!-- Tools of the host whose bottom bar gives way to this one. -->
+        <template v-if="$slots['touch-tools']" #tools><slot name="touch-tools" /></template>
+      </TouchFormatBar>
+    </Teleport>
     <ModalShell
       v-if="showLinkDialog"
       :label="$t('compose.editor.linkDialog.title')"

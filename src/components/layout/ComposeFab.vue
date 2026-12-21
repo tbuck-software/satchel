@@ -20,7 +20,7 @@ function compose() {
 </script>
 
 <template>
-  <IconButton class="fab" :aria-label="$t('nav.composeMessage')" @click="compose" :title="$t('nav.composeMessage')">
+  <IconButton class="fab" data-fab :aria-label="$t('nav.composeMessage')" @click="compose" :title="$t('nav.composeMessage')">
     <AppIcon :icon="SquarePen" size="lg" />
   </IconButton>
 </template>

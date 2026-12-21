@@ -32,7 +32,7 @@ const emit = defineEmits<{
        menu (ThreadMenuSheet.vue): the conversation, its newest message and
        that message's image choices. It sits here, under the thumb, rather
        than as a ⋯ in the nav bar's far corner. -->
-  <div v-if="props.visible" class="mobile-bar">
+  <div v-if="props.visible" class="mobile-bar" data-bottom-bar>
     <div class="mobile-bar-actions">
       <ToolbarCell
         class="bar-btn"

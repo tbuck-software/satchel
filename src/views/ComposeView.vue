@@ -2,7 +2,10 @@
 import { useActionClock } from '@/composables/useActionClock';
 import { useResizeObserver, useTextareaAutosize } from '@vueuse/core';
 import { registerComposerChords, runComposerChord } from '@/composables/composerChords';
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue';
+import { COMPOSER_CHROME_SLOT } from '@/components/mail/composerChrome';
+import ComposerSenderField from '@/components/mail/ComposerSenderField.vue';
+import ComposerTouchTools from '@/components/mail/ComposerTouchTools.vue';
 import { isValidRecipient, recipientChipLabel } from '@/utils/recipients';
 import type { AnchorBox } from '@/utils/popoverPlacement';
 import { attachmentBytes, encodeBase64 } from '@/utils/attachmentBytes';
@@ -144,6 +147,13 @@ const ui = useUiStore();
  * scroll away with the body instead of staying pinned over the keyboard.
  */
 const isPhone = computed(() => ui.isMobile);
+/**
+ * The phone's navigation bar, when a ComposerHost holds this view: sender and
+ * Send live there, so Send stays in reach while the footer steps aside for
+ * the format bar on the keyboard.
+ */
+const chromeSlot = inject(COMPOSER_CHROME_SLOT, null);
+const phoneChrome = computed(() => isPhone.value ? chromeSlot?.value ?? null : null);
 const templatesStore = useTemplatesStore();
 const draftsStore = useDraftsStore();
 const threadsStore = useThreadsStore();
@@ -222,7 +232,9 @@ function openSendLater(event: MouseEvent | KeyboardEvent) {
   const trigger = event.currentTarget as HTMLElement;
   trigger.focus({ preventScroll: true });
   const rect = trigger.getBoundingClientRect();
-  sendLaterAnchor.value = { left: rect.right, right: rect.right, top: rect.top, bottom: rect.top };
+  // Opens below the button (the phone's bar) or above it (the footer), never
+  // over it: placeMenu starts a downward menu at `top` and ends an upward one at `bottom`.
+  sendLaterAnchor.value = { left: rect.right, right: rect.right, top: rect.bottom, bottom: rect.top };
   showSendLater.value = true;
 }
 const priority = ref<'high' | 'normal' | 'low'>('normal');
@@ -344,6 +356,18 @@ const composeRef = ref<HTMLElement | null>(null);
 const footerRef = ref<HTMLElement | null>(null);
 const optionsSpace = ref<{ height: number; width: number }>();
 useToastClearance(footerRef);
+
+/**
+ * More, from the bar on the keyboard. The options are a panel above the
+ * footer, which stands aside while the keyboard is up: leaving the editor
+ * puts the keyboard and that bar away, and the panel opens once the footer is
+ * back.
+ */
+async function openOptionsFromKeyboard() {
+  (document.activeElement as HTMLElement | null)?.blur();
+  await nextTick();
+  moreSettingsRef.value?.open();
+}
 
 function measureOptionsSpace() {
   const section = composeRef.value;
@@ -1750,6 +1774,7 @@ defineExpose({
       v-model:subject="subject"
       :folded="addressingFolded"
       :is-phone="isPhone"
+      :sender-in-chrome="phoneChrome !== null"
       :phone-fold-closed="phoneFoldClosed"
       :from-address="fromAddress"
       :summarize="recipientSummary"
@@ -1811,7 +1836,18 @@ defineExpose({
         @image-to-attachment="composerInlineAttachments.onImageToAttachment"
         @paste-files="addPastedFiles"
         @submit="send"
-      />
+      >
+        <template #touch-tools>
+          <ComposerTouchTools
+            :attach-title="attachTitle"
+            :attach-count="attachments.length"
+            :templates="supportsBackend"
+            @attach="attachmentZoneRef?.openPicker()"
+            @template="showTemplatePicker = true"
+            @more="openOptionsFromKeyboard"
+          />
+        </template>
+      </RichTextEditor>
       <ComposerSignature
         v-if="supportsBackend && availableSignatures.length > 0"
         ref="signatureRef"
@@ -1883,7 +1919,18 @@ defineExpose({
           @image-to-attachment="composerInlineAttachments.onImageToAttachment"
           @paste-files="addPastedFiles"
           @submit="send"
-        />
+        >
+          <template #touch-tools>
+            <ComposerTouchTools
+              :attach-title="attachTitle"
+              :attach-count="attachments.length"
+              :templates="supportsBackend"
+              @attach="attachmentZoneRef?.openPicker()"
+              @template="showTemplatePicker = true"
+              @more="openOptionsFromKeyboard"
+            />
+          </template>
+        </RichTextEditor>
         </div>
       </div>
       <ComposerThreadContext v-if="contextThreadId && !quoteHoldsWholeThread" :thread-id="contextThreadId" />
@@ -1894,6 +1941,7 @@ defineExpose({
     <footer
       ref="footerRef"
       class="footer"
+      data-bottom-bar
       :style="optionsSpace ? {
         '--compose-options-height': optionsSpace.height + 'px',
         '--compose-options-width': optionsSpace.width + 'px',
@@ -1948,6 +1996,7 @@ defineExpose({
           @discard="discardDraft()"
         />
         <ComposerSendControls
+          v-if="!phoneChrome"
           :is-phone="isPhone"
           :embedded="props.embedded"
           :supports-backend="supportsBackend"
@@ -1971,6 +2020,40 @@ defineExpose({
         />
       </div>
     </footer>
+
+    <Teleport v-if="phoneChrome" :to="phoneChrome">
+      <ComposerSenderField
+        :id="senderFieldId"
+        class="chrome-sender"
+        :choices="identityChoices"
+        :value="currentIdentityKey"
+        :needs-selection="missingBackupSender !== null"
+        :disabled="sending"
+        @change="onIdentitySelected"
+      />
+      <ComposerSendControls
+        :is-phone="isPhone"
+        :embedded="props.embedded"
+        :supports-backend="supportsBackend"
+        :sending="sending"
+        :discarding="discarding"
+        :sender-field-id="senderFieldId"
+        :identity-choices="identityChoices"
+        :current-identity-key="currentIdentityKey"
+        :needs-sender-selection="missingBackupSender !== null"
+        :can-send="canSend"
+        :secondary-disabled="!canSend && sendBlocker?.reason !== 'invalidSchedule'"
+        :send-blocked-hint="sendBlockedHint"
+        :send-hint-id="sendHintId"
+        :shortcut="sendShortcut"
+        :send-later-open="showSendLater"
+        :scheduled-for="scheduledFor"
+        @identity-selected="onIdentitySelected"
+        @save="persistDraft({})"
+        @send="send"
+        @open-send-later="openSendLater"
+      />
+    </Teleport>
 
     </template>
 
@@ -2383,6 +2466,38 @@ textarea:focus {
   /* Room inside the clip for the body's focus edge, given back outside. */
   padding-inline: var(--space-md);
   margin-inline: calc(-1 * var(--space-md));
+}
+
+/* While the format bar rides on the keyboard the footer steps aside (base.css)
+   and the column ends above the bar, so the caret it follows stays in view. */
+.compose--phone .compose-scroll {
+  margin-bottom: var(--satchel-format-bar-inset, 0px);
+}
+
+/* The phone's navigation bar: the sender as a pill beside Back, so the account
+   a mail goes out from is in view before anything is typed; Send at the far
+   end (ComposerSendControls brings its own spacer). */
+/* With Send in the bar the footer holds the tools alone, from the left edge
+   as in a toolbar, not pushed after a spacer that has nothing to its right. */
+.compose--phone .footer-actions:not(:has(.send-wrap)) {
+  justify-content: flex-start;
+}
+
+.chrome-sender {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.chrome-sender :deep(.sender-select) {
+  min-height: 40px;
+  /* Just clear of the chevron: a narrow phone has little room beside Send. */
+  padding: 0 var(--space-xl) 0 var(--space-md);
+  border-radius: var(--radius-full);
+  background: var(--bg-raised);
+  color: var(--text-primary);
+  font-size: var(--font-size-sm);
+  white-space: nowrap;
+  overflow: hidden;
 }
 
 /* The options panel hangs from the toolbar's left edge, not from its button. */

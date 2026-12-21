@@ -36,7 +36,7 @@ function onClick(id: string) {
 </script>
 
 <template>
-  <nav class="tab-bar" :aria-label="label" :style="{ '--tab-count': items.length }">
+  <nav class="tab-bar" data-bottom-bar :aria-label="label" :style="{ '--tab-count': items.length }">
     <button
       v-for="item in items"
       :key="item.id"
