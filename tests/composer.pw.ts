@@ -367,8 +367,12 @@ test('phone composer scrolls fields and body as one column and keeps the typed l
   await page.locator('.fab').click();
   const composer = page.getByRole('dialog', { name: 'Compose email' });
   await expect(composer).toBeVisible();
-  // From folds under To with Cc and Bcc.
-  const summary = composer.getByRole('button', { name: 'Cc/Bcc, From: tom@satchel.dev' });
+  // Cc and Bcc fold under To; From sits in the navigation bar beside Send.
+  const summary = composer.getByRole('button', { name: 'Cc/Bcc', exact: true });
+  const bar = composer.locator('.composer-chrome');
+  await expect(bar.getByRole('combobox', { name: 'Sender' })).toHaveValue(/tom@satchel\.dev$/);
+  await expect(bar.getByRole('button', { name: 'Send', exact: true })).toBeVisible();
+  await expect(composer.locator('.footer').getByRole('button', { name: 'Send', exact: true })).toHaveCount(0);
   await expect(summary).toBeVisible();
   const fold = composer.getByTestId('compose-fold');
   expect((await fold.boundingBox())?.height).toBe(0);
@@ -399,8 +403,8 @@ test('phone composer scrolls fields and body as one column and keeps the typed l
   await expect(composer.locator('.recipient-row')).toBeInViewport();
   await summary.click();
   await expect(composer.getByRole('combobox', { name: 'Cc', exact: true })).toBeFocused();
-  await expect.poll(async () => (await fold.boundingBox())?.height ?? 0).toBeGreaterThan(100);
-  await expect(composer.getByRole('combobox', { name: 'Sender' })).toBeInViewport();
+  await expect.poll(async () => (await fold.boundingBox())?.height ?? 0).toBeGreaterThan(50);
+  await expect(composer.getByRole('combobox', { name: 'Bcc', exact: true })).toBeInViewport();
 });
 
 test.describe('touch format bar', () => {
@@ -424,6 +428,8 @@ test.describe('touch format bar', () => {
     await page.setViewportSize({ width: 393, height: 516 });
     await expect(bar).toBeVisible();
     await expect(footer).toBeHidden();
+    // Send stays in reach: it lives in the navigation bar, not the footer.
+    await expect(composer.locator('.composer-chrome').getByRole('button', { name: 'Send', exact: true })).toBeInViewport();
     const barBox = (await bar.boundingBox())!;
     // On the keyboard's top edge. Headless WebKit lays a fixed bottom: 0 out
     // a few pixels short of a viewport it was just resized to.

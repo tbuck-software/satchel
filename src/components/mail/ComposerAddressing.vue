@@ -16,6 +16,8 @@ const props = defineProps<{
   isPhone: boolean;
   /** Phone: Cc, Bcc and From wait behind one row until it is tapped. */
   phoneFoldClosed: boolean;
+  /** Phone: From sits in the navigation bar, so the fold holds Cc and Bcc alone. */
+  senderInChrome: boolean;
   fromAddress: string;
   /** Names for the folded line. */
   summarize: (tokens: readonly string[]) => string;
@@ -127,7 +129,8 @@ defineExpose({ focusTo: () => toFieldRef.value?.focus() });
     @click="openPhoneFold"
   >
     <!-- One line, so the name reads "Cc/Bcc, From: address". -->
-    <span class="label">{{ $t('compose.recipients.ccBccFrom') }}</span> <span class="compose-fold-from">{{ fromAddress }}</span>
+    <span v-if="senderInChrome" class="label">{{ $t('compose.recipients.ccBcc') }}</span>
+    <template v-else><span class="label">{{ $t('compose.recipients.ccBccFrom') }}</span> <span class="compose-fold-from">{{ fromAddress }}</span></template>
     <!-- Says the row opens; as bare text it read like a caption. -->
     <AppIcon :icon="ChevronDown" class="compose-fold-chevron" />
   </AppButton>
@@ -172,7 +175,7 @@ defineExpose({ focusTo: () => toFieldRef.value?.focus() });
         @move-from="(field: RecipientField, addresses: string[]) => emit('removeRecipients', field, addresses)"
       />
     </div>
-    <div v-if="isPhone" class="row sender-row">
+    <div v-if="isPhone && !senderInChrome" class="row sender-row">
       <label class="label" :for="ids.sender">{{ $t('common.from') }}</label>
       <ComposerSenderField
         :id="ids.sender"
