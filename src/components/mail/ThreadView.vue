@@ -1506,6 +1506,12 @@ function showEntireThread() {
     -webkit-user-select: text;
     user-select: text;
   }
+
+  /* An unsent draft is not part of the conversation Select All copies. */
+  .thread-reader :deep(.draft-card [data-reader-body]) {
+    -webkit-user-select: none;
+    user-select: none;
+  }
 }
 
 .thread-spam-banner {
