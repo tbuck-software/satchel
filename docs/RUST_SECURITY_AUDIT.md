@@ -14,8 +14,9 @@ up) on the frontend. What fails depends on who is asking:
   the fuzz workspace and npm dev dependencies do not ship.
 - Every Monday and after each dependency change on `main`, `report --issue`
   keeps one open issue labelled `dependency-advisories` current: every
-  vulnerability and unsound advisory, where it ships, and a comment for each
-  new one. The issue closes itself once the list is empty.
+  vulnerability and unsound advisory, where it ships, vendored forks with a
+  newer upstream release (`TRACKED_FORKS`), and a comment for each new row.
+  The issue closes itself once the list is empty.
 
 The RustSec exceptions in `.cargo/audit.toml` apply in all three. Their review deadlines
 (`scripts/check-rust-audit-exceptions.py`) still fail the weekly run and
@@ -237,7 +238,8 @@ accepts `libsqlite3-sys` 0.39 yet, sqlx 0.9.0 included. See
 
 The lettre fork tracks 0.11.24, which fixes the Android verifier build and
 includes the upstream SMTP security fixes. The release-drift exception was
-retired. A newer release fails the weekly comparison. See
+retired. A newer release appears in the weekly `dependency-advisories` issue
+as a `fork behind upstream` row. See
 `vendor/lettre/SATCHEL_PATCH.md` for the remaining local changes.
 
 `cargo deny --locked check licenses sources` checks all platforms and development

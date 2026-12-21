@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   findingKey,
+  forkFinding,
+  isBehind,
   issueIds,
   newFindings,
+  packageVersion,
   parseCargoAudit,
   parseCargoTree,
   parsePnpmAudit,
@@ -114,5 +117,29 @@ describe('tracking issue', () => {
   it('treats an issue body without keys as knowing nothing', () => {
     expect(issueIds('edited by hand')).toEqual([]);
     expect(planIssue({ number: 7, body: 'edited by hand' }, findings).added).toHaveLength(2);
+  });
+});
+
+describe('vendored forks', () => {
+  it('reads the [package] version, not a dependency version', () => {
+    const manifest = '[package]\nname = "lettre"\nversion = "0.11.24"\n\n[dependencies.base64]\nversion = "0.22"\n';
+    expect(packageVersion(manifest)).toBe('0.11.24');
+    expect(() => packageVersion('[dependencies]\nversion = "1"\n')).toThrow();
+  });
+
+  it('compares numeric release parts and ignores pre-releases', () => {
+    expect(isBehind('0.11.24', '0.11.26')).toBe(true);
+    expect(isBehind('0.11.24', '0.12.0')).toBe(true);
+    expect(isBehind('0.11.24', '0.11.24')).toBe(false);
+    expect(isBehind('0.11.24', '0.11.24-rc.1')).toBe(false);
+    expect(isBehind('0.12.0', '0.11.26')).toBe(false);
+    expect(() => isBehind('0.11.x', '0.11.26')).toThrow();
+  });
+
+  it('becomes an issue row keyed by the upstream release', () => {
+    expect(forkFinding('lettre', 'vendor/lettre/Cargo.toml', '0.11.24', '0.11.24')).toBeNull();
+    const row = forkFinding('lettre', 'vendor/lettre/Cargo.toml', '0.11.24', '0.11.26');
+    expect(row && findingKey(row)).toBe('vendor/lettre|lettre|upstream 0.11.26');
+    expect(row?.title).toContain('vendor/lettre/SATCHEL_PATCH.md');
   });
 });

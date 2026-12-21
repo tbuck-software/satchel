@@ -13,7 +13,6 @@ on:
       - 'vendor/lettre/**'
       - 'vendor/wasmtime-internal-cache/**'
       - 'vendor/sqlx-sqlite/**'
-      - crates/satchel-core/tests/vendor_lettre.rs
       - .github/workflows/security-audit.yml
       - scripts/check-rust-audit-exceptions.py
       - scripts/advisories.mjs
@@ -30,7 +29,6 @@ on:
       - 'vendor/lettre/**'
       - 'vendor/wasmtime-internal-cache/**'
       - 'vendor/sqlx-sqlite/**'
-      - crates/satchel-core/tests/vendor_lettre.rs
       - .github/workflows/security-audit.yml
       - scripts/check-rust-audit-exceptions.py
       - scripts/advisories.mjs
@@ -118,28 +116,6 @@ jobs:
       # A lapsed deadline is a decision that is due, so it stays red.
       - name: Check advisory exception deadlines
         run: python3 scripts/check-rust-audit-exceptions.py
-
-  vendor-lettre:
-    name: vendored lettre against upstream
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install the pinned Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
-        with:
-          cache: false
-          build-warnings: ''
-
-      # `cargo audit` reports advisories; it says nothing about correctness
-      # fixes, and `cargo update` never touches a patched path. This is the only
-      # thing that notices a new lettre release.
-      - name: Compare the vendored fork against crates.io
-        env:
-          SATCHEL_VENDOR_UPSTREAM_CHECK: "1"
-        run: cargo test -p satchel-core --test vendor_lettre -- --nocapture
 
   cargo-deny:
     name: Dependency licenses and sources

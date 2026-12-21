@@ -2,9 +2,10 @@
 // Dependency advisories, three ways (docs/RUST_SECURITY_AUDIT.md):
 //   gate --base <ref>   fail only on advisories this change adds against <ref>
 //   release             fail on vulnerabilities in what a release ships
-//   report [--issue]    list everything; with --issue keep one tracking issue current
+//   report [--issue]    list everything, including vendored forks behind upstream;
+//                       with --issue keep one tracking issue current
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -24,6 +25,11 @@ export const RELEASE_TARGETS = {
   'aarch64-linux-android': 'Android',
   'aarch64-apple-ios': 'iOS',
 };
+
+// Forks under [patch.crates-io], which `cargo update` never moves. lettre
+// carries SMTP parsing and encoding fixes upstream, so a new release is listed.
+/** @type {Record<string, string>} */
+export const TRACKED_FORKS = { lettre: 'vendor/lettre/Cargo.toml' };
 
 export const ISSUE_LABEL = 'dependency-advisories';
 export const ISSUE_TITLE = 'Dependency advisories';
@@ -139,6 +145,55 @@ export function shippedTargets(findings, packagesByTarget) {
   return shipped;
 }
 
+/**
+ * `version` from the `[package]` section of a manifest.
+ * @param {string} manifest
+ */
+export function packageVersion(manifest) {
+  const section = manifest.split(/^\[package\]\s*$/m)[1]?.split(/^\[/m)[0] ?? '';
+  const match = /^version\s*=\s*"([^"]+)"/m.exec(section);
+  if (!match) throw new Error('manifest has no [package] version');
+  return match[1];
+}
+
+/**
+ * Numeric release parts only; a pre-release is no reason to move.
+ * @param {string} left @param {string} right
+ */
+export function isBehind(left, right) {
+  /** @param {string} version */
+  const parts = (version) => version.split('-')[0].split('.').map((part) => {
+    const n = Number(part);
+    if (!Number.isInteger(n)) throw new Error(`unparseable version ${version}`);
+    return n;
+  });
+  const [a, b] = [parts(left), parts(right)];
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+    if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) < (b[i] ?? 0);
+  }
+  return false;
+}
+
+/**
+ * A fork that upstream has released past, as an issue row.
+ * @param {string} name @param {string} manifestPath @param {string} pinned @param {string} latest
+ * @returns {Finding | null}
+ */
+export function forkFinding(name, manifestPath, pinned, latest) {
+  if (!isBehind(pinned, latest)) return null;
+  return {
+    source: dirname(manifestPath),
+    package: name,
+    version: pinned,
+    id: `upstream ${latest}`,
+    aliases: [],
+    title: `Review the release, then update the fork and ${dirname(manifestPath)}/SATCHEL_PATCH.md`,
+    kind: 'fork behind upstream',
+    patched: latest,
+    url: `https://crates.io/crates/${name}/versions`,
+  };
+}
+
 /** @param {string} body */
 export function issueIds(body) {
   const match = IDS_MARKER.exec(body ?? '');
@@ -171,6 +226,7 @@ export function renderIssue(findings, shipped) {
     '',
     'Nothing here fails a build. PRs fail only on advisories they add, releases only on vulnerabilities in what they ship.',
     'Fix by updating the parent dependency, or document a dated exception in `.cargo/audit.toml` and `docs/RUST_SECURITY_AUDIT.md`.',
+    'Rows of kind "fork behind upstream" are vendored forks with a newer upstream release.',
     '',
     '| Package | Lockfile | Advisory | Kind | Fixed in | Ships in | Title |',
     '| --- | --- | --- | --- | --- | --- | --- |',
@@ -250,6 +306,25 @@ function materialize(ref) {
   return { dir, present };
 }
 
+/** @param {string} name */
+async function latestRelease(name) {
+  const response = await fetch(`https://crates.io/api/v1/crates/${name}`, {
+    headers: { 'User-Agent': 'satchel-advisories (https://github.com/tbuck-software/satchel)' },
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!response.ok) throw new Error(`crates.io answered ${response.status} for ${name}`);
+  return (await response.json()).crate.max_stable_version;
+}
+
+async function forksBehind() {
+  const rows = [];
+  for (const [name, manifest] of Object.entries(TRACKED_FORKS)) {
+    const row = forkFinding(name, manifest, packageVersion(readFileSync(manifest, 'utf8')), await latestRelease(name));
+    if (row) rows.push(row);
+  }
+  return rows;
+}
+
 function releasePackages() {
   /** @type {Record<string, Set<string>>} */
   const byTarget = {};
@@ -302,10 +377,13 @@ function gh(args, input) {
 }
 
 /** @param {boolean} toIssue */
-function report(toIssue) {
-  const findings = collect('.', () => true);
-  const shipped = shippedTargets(findings.filter((f) => f.source === 'Cargo.lock'), releasePackages());
+async function report(toIssue) {
+  const advisories = collect('.', () => true);
+  const shipped = shippedTargets(advisories.filter((f) => f.source === 'Cargo.lock'), releasePackages());
   for (const f of pnpmAudit('.', true)) shipped.set(findingKey(f), ['frontend']);
+  const forks = await forksBehind();
+  for (const f of forks) shipped.set(findingKey(f), ['all']);
+  const findings = [...advisories, ...forks];
   const body = renderIssue(findings, shipped);
   if (!toIssue) {
     console.log(body);
@@ -335,7 +413,7 @@ function report(toIssue) {
   return true;
 }
 
-function main() {
+async function main() {
   const [mode, ...rest] = process.argv.slice(2);
   let ok;
   if (mode === 'gate') {
@@ -345,11 +423,11 @@ function main() {
   } else if (mode === 'release') {
     ok = release();
   } else if (mode === 'report') {
-    ok = report(rest.includes('--issue'));
+    ok = await report(rest.includes('--issue'));
   } else {
     throw new Error('usage: advisories.mjs gate --base <ref> | release | report [--issue]');
   }
   if (!ok) process.exit(1);
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) main();
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) await main();
