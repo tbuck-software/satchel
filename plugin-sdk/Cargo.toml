@@ -10,4 +10,4 @@ name = "satchel_plugin_sdk"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-wit-bindgen = "0.53.1"
+wit-bindgen = "0.56.0"
