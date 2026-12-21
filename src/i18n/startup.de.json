@@ -7,7 +7,7 @@
     "accounts": "Konten",
     "openAccount": "{account} öffnen, auch ruhende Mails",
     "resting": "Ruht",
-    "restingHint": "{account} ruht: keine Zähler, keine Mitteilungen. Klick schaut hinein, Rechtsklick blendet es bis Mitternacht ein.",
+    "restingHint": "{account} ruht: keine Zähler, keine Mitteilungen außer Einmalcodes. Klick schaut hinein, Rechtsklick blendet es bis Mitternacht ein.",
     "scopeResting": "{accounts} ruht | {accounts} ruhen",
     "statePeek": "Bis Mitternacht eingeblendet"
   },

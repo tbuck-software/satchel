@@ -27,6 +27,9 @@ pub enum AppEvent {
         /// preferences only decide whether the user is interrupted.
         declined: Option<String>,
     },
+    /// New mail that gets no banner because its account is resting. Only the
+    /// lists refresh, so the account has it the moment it is opened.
+    QuietMail(Vec<String>),
     ConnectionState {
         online: bool,
         syncing: bool,

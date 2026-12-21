@@ -246,6 +246,20 @@ describe('mail event coalescing', () => {
     wrapper.unmount();
   });
 
+  it('refreshes the list for quiet mail from a resting account', async () => {
+    const { wrapper, refreshHead, loadMailboxes } = await bootApp();
+    const onMailIncoming = mailIncomingHandler() as (event: unknown) => void;
+    vi.useFakeTimers();
+
+    // No banner was shown for it; the backend only asks the lists to catch up.
+    onMailIncoming({ payload: { reason: 'account_resting', thread_ids: ['t-resting'] } });
+    await vi.advanceTimersByTimeAsync(400);
+
+    expect(refreshHead).toHaveBeenCalledTimes(1);
+    expect(loadMailboxes).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
+  });
+
   it('runs a single event immediately and only once', async () => {
     const { wrapper, refreshHead } = await bootApp();
     const onMailIncoming = mailIncomingHandler();
