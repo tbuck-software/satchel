@@ -122,6 +122,7 @@ function render() {
     global: {
       stubs: {
         MessageBubble: true,
+        EmailRenderer: true,
         ThreadToolbar: true,
         ThreadPaneSkeleton: true,
         ThreadMobileActions: true,
@@ -187,23 +188,23 @@ describe('thread reply foot', () => {
   });
 
   /*
-   * One draft object: the foot. It stays in sight however far up the thread
-   * is read, so the draft is never a scroll to the end away.
+   * One draft object: the card, with the whole draft in it. A reply bar under
+   * it would offer the same draft a second time.
    */
-  it('turns into the draft, which it resumes, and takes the card out of the thread', async () => {
+  it('gives way to the draft card, which resumes the draft', async () => {
     harness.messages = [message('first'), { ...draft, bodyText: 'Hi Sarah,\nthe fix is live.' }];
     const wrapper = render();
     await flushPromises();
 
-    expect(wrapper.find('.draft-card').exists()).toBe(false);
-    expect(wrapper.find('.reply-bar__frame--draft').exists()).toBe(true);
-    const field = wrapper.get('.reply-bar__field');
-    // One line of what is written, and who it goes to for a screen reader.
-    expect(field.text()).toContain('Hi Sarah, the fix is live.');
-    expect(field.attributes('aria-label')).toBe('Continue your draft to Sarah Kim');
+    expect(wrapper.find('.reply-bar').exists()).toBe(false);
+    expect(wrapper.find('.thread-reply-foot').exists()).toBe(false);
+    const card = wrapper.get('.draft-card');
+    // The thread knows the addressee by name even when the draft does not.
+    expect(card.get('.draft-card__recipients').text()).toBe('Sarah Kim');
+    expect(card.get('.draft-card__envelope').attributes('aria-label')).toBe('Continue your draft to Sarah Kim');
     expect(wrapper.findComponent({ name: 'ThreadToolbar' }).props('replyInReader')).toBe(true);
 
-    await field.trigger('click');
+    await card.get('.draft-card__envelope').trigger('click');
     expect(harness.openDraft).toHaveBeenCalledWith('draft-1');
     expect(harness.openReply).not.toHaveBeenCalled();
     wrapper.unmount();
@@ -214,19 +215,31 @@ describe('thread reply foot', () => {
     const wrapper = render();
     await flushPromises();
 
-    await wrapper.get('.reply-bar button[aria-label="Discard this draft"]').trigger('click');
+    await wrapper.get('.draft-card button[title="Discard this draft"]').trigger('click');
     expect(harness.discard).toHaveBeenCalledWith('draft-1');
     wrapper.unmount();
   });
 
-  it('leaves an older draft its card', async () => {
+  it('shows every draft as a card', async () => {
     harness.messages = [message('first'), { ...draft, id: 'draft-0' }, draft];
     const wrapper = render();
     await flushPromises();
 
-    const cards = wrapper.findAll('.draft-card');
-    expect(cards).toHaveLength(1);
-    expect(cards[0]!.attributes('data-thread-message-id')).toBe('draft-0');
+    expect(wrapper.findAll('.draft-card').map((card) => card.attributes('data-thread-message-id')))
+      .toEqual(['draft-0', 'draft-1']);
+    wrapper.unmount();
+  });
+
+  it('shows a new mail\'s draft, the whole thread, as its card alone', async () => {
+    harness.messages = [{ ...draft, subject: 'Offer', bodyText: 'First line\nSecond line\nThird line\nFourth line' }];
+    const wrapper = render();
+    await flushPromises();
+
+    expect(wrapper.find('.reply-bar').exists()).toBe(false);
+    const card = wrapper.get('.draft-card');
+    expect(card.get('.draft-card__subject').text()).toBe('Offer');
+    const body = card.findComponent({ name: 'EmailRenderer' });
+    expect(body.props('text')).toBe('First line\nSecond line\nThird line\nFourth line');
     wrapper.unmount();
   });
 
@@ -238,9 +251,8 @@ describe('thread reply foot', () => {
 
     expect(wrapper.find('.reply-bar').exists()).toBe(false);
     const card = wrapper.get('.draft-card');
-    // The thread knows the addressee by name even when the draft does not.
-    expect(card.text()).toContain('To Sarah Kim');
-    await card.get('.draft-card__body').trigger('click');
+    expect(card.get('.draft-card__recipients').text()).toBe('Sarah Kim');
+    await card.get('.draft-card__envelope').trigger('click');
     expect(harness.openDraft).toHaveBeenCalledWith('draft-1');
     wrapper.unmount();
   });

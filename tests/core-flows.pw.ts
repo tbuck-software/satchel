@@ -13,10 +13,10 @@ test('renders the inbox and opens a thread', async ({ page }) => {
   await expect(page.getByText('Your configured billing threshold for Project Atlas has been reached.').first()).toBeVisible();
 });
 
-/** The active conversation carries an unsent draft, shown in the reply bar; a fresh reply needs it gone. */
+/** The active conversation carries an unsent draft, shown as its card; a fresh reply needs it gone. */
 async function discardActiveDraft(page: Page) {
-  await page.locator('.reply-bar').getByRole('button', { name: 'Discard this draft', exact: true }).click();
-  await expect(page.locator('.reply-bar__frame--draft')).toHaveCount(0);
+  await page.locator('.draft-card').getByRole('button', { name: 'Discard', exact: true }).click();
+  await expect(page.locator('.draft-card')).toHaveCount(0);
   await expect(page.locator('.reply-bar')).toBeVisible();
 }
 
@@ -514,7 +514,7 @@ async function isUncovered(locator: Locator) {
  * send). The stack sat in the corner where the reply bar and the composer's
  * send row end, and at 900x700 it took the click meant for Send.
  */
-test('keeps error toasts off the draft in the reply bar and the send button', async ({ page }) => {
+test('keeps error toasts off the draft card and the send button', async ({ page }) => {
   await page.goto('/?mockOutbox=failed');
   await expect(page.locator('.toast--error').first()).toBeVisible();
   // Queue failures announce themselves for seven seconds. Keep them up until
@@ -524,15 +524,15 @@ test('keeps error toasts off the draft in the reply bar and the send button', as
     const { useToast } = await import(modulePath) as { useToast: () => { state: { toasts: { expiresAt: number }[] } } };
     for (const item of useToast().state.toasts) item.expiresAt = Date.now() + 60_000;
   });
-  // The active thread carries an unsent draft, so the reply bar is that draft.
-  const resume = page.locator('.reply-bar').getByRole('button', { name: /^Continue your draft to / });
+  // The active thread carries an unsent draft, shown in full as its card.
+  const resume = page.locator('.draft-card').getByRole('button', { name: 'Continue editing', exact: true });
+  await resume.scrollIntoViewIfNeeded();
   await expect.poll(() => isUncovered(resume)).toBe(true);
 
   await page.setViewportSize({ width: 900, height: 700 });
   await page.getByText('Staging login 500 after deployment', { exact: true }).first().click();
-  // The bar is sticky: in view without scrolling, however long the thread.
-  await expect(resume).toBeInViewport({ ratio: 1 });
-  // The reader's foot sits in the stack's corner here; the bar must win.
+  await resume.scrollIntoViewIfNeeded();
+  // The card ends the reader in the stack's corner here; the card must win.
   await expect.poll(() => isUncovered(resume)).toBe(true);
   await resume.click();
   const composer = page.getByRole('dialog', { name: 'Compose email' });
@@ -548,16 +548,18 @@ test('keeps error toasts off the reply bar of a thread without a draft', async (
 });
 
 /**
- * A thread with an unsent draft shows that draft once: in the reply bar,
- * tinted, with its first line, sticky at the foot of the reader. `r` goes
- * back into the draft instead of starting a second reply beside it.
+ * A thread with an unsent draft shows that draft once, in full: its card
+ * under the messages it answers, with addressee, subject and body, and no
+ * reply bar under it offering the same draft again. `r` goes back into the
+ * draft instead of starting a second reply beside it.
  */
-test('shows an unsent draft once and resumes it with r', async ({ page }) => {
-  const bar = page.locator('.reply-bar__frame--draft');
-  await expect(bar).toHaveCount(1);
-  await expect(bar).toContainText('Der OAuth-Fix ist auf Staging.');
-  await expect(bar.getByRole('button', { name: 'Continue your draft to Sarah Kim', exact: true })).toBeVisible();
-  await expect(page.locator('.draft-card')).toHaveCount(0);
+test('shows an unsent draft once, in full, and resumes it with r', async ({ page }) => {
+  const card = page.locator('.draft-card');
+  await expect(card).toHaveCount(1);
+  await expect(card).toContainText('Der OAuth-Fix ist auf Staging.');
+  await expect(card.locator('.draft-card__subject')).toHaveText('Re: Staging login 500 after deployment');
+  await expect(card.getByRole('button', { name: 'Continue your draft to Sarah Kim', exact: true })).toBeVisible();
+  await expect(page.locator('.reply-bar')).toHaveCount(0);
   await expect(page.locator('.thread-toolbar').getByRole('button', { name: 'Reply', exact: true })).toHaveCount(0);
 
   await page.locator('.thread-reading-column h1').click();
@@ -569,14 +571,14 @@ test('shows an unsent draft once and resumes it with r', async ({ page }) => {
 
 /**
  * The reader is one column: the avatars stand on its left edge, and the
- * reply bar (with or without a draft) and the toolbar's first button keep to
- * the same line. The bar used to hang into the gutter, wider than the
+ * draft card, the reply bar and the toolbar's first button keep to the same
+ * line. The bar used to hang into the gutter, wider than the
  * messages above it.
  */
-test('keeps the reply bar and the toolbar on the reading column', async ({ page }) => {
+test('keeps the draft card, the reply bar and the toolbar on the reading column', async ({ page }) => {
   const column = await page.locator('.thread-reading-column').boundingBox();
   const sent = await page.locator('.message-surface .message-header').first().boundingBox();
-  const draft = await page.locator('.reply-bar__frame--draft').boundingBox();
+  const draft = await page.locator('.draft-card').boundingBox();
   const done = await page.locator('.thread-toolbar__done').boundingBox();
   if (!column || !sent || !draft || !done) throw new Error('reader not laid out');
 

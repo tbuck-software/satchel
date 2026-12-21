@@ -46,8 +46,7 @@ import PluginSlotHost from '@/components/plugins/PluginSlotHost.vue';
 import { backendErrorLabel } from '@/utils/backendErrorLabels';
 import { isOwnEmail } from '@/utils/mailIdentity';
 import { threadMessageVisibility } from '@/utils/threadMessageVisibility';
-import { formatListTime, formatMessageTimestamp } from '@/utils/listTime';
-import { draftPreviewText } from '@/utils/draftPreview';
+import { formatMessageTimestamp } from '@/utils/listTime';
 import {
   buildThreadExportDescriptor,
   renderThreadMarkdown,
@@ -153,8 +152,8 @@ const threadAccount = computed(() =>
 );
 const canReply = computed(() => accountsStore.capabilitiesFor(threadAccount.value).can_reply);
 /**
- * The newest unsent draft. While it exists it is the reply: the foot shows
- * it, and Reply (`r`) opens it — see useThreadReply.
+ * The newest unsent draft. While it exists it is the reply: its card shows it
+ * in full, and Reply (`r`) opens it — see useThreadReply.
  */
 const resumableDraft = computed(() => messages.value.filter((message) => message.isDraft && !message.contentError).at(-1));
 // While the composer answers this thread it is the reply; a launcher under it
@@ -164,18 +163,9 @@ const composingHere = computed(() => {
   if (!props.threadId || !request || request.threadId !== props.threadId) return false;
   return request.mode === 'reply' || request.mode === 'reply-all';
 });
-const showReplyFoot = computed(() => canReply.value && !ui.isMobile && !composingHere.value);
-const footDraft = computed(() => (showReplyFoot.value ? resumableDraft.value ?? null : null));
-const footDraftView = computed(() => {
-  const draft = footDraft.value;
-  if (!draft) return null;
-  return {
-    preview: draftPreviewText(draft).replace(/\s+/g, ' '),
-    savedAt: formatListTime(draft.timestamp),
-    busy: draftActions.isBusy(draft.id),
-  };
-});
-const listedDrafts = computed(() => draftMessages.value.filter((message) => message.id !== footDraft.value?.id));
+// A draft's card is the answer already begun, and the way back into it: a bar
+// under it would offer that draft a second time.
+const showReplyFoot = computed(() => canReply.value && !ui.isMobile && !composingHere.value && !resumableDraft.value);
 
 /*
  * The phone's one overflow menu opens from More in the bottom bar: the thread's actions
@@ -213,10 +203,9 @@ const renderedMessageIds = computed(() => [
   ...visibleMessages.value,
   ...draftMessages.value,
 ].map((message) => message.id));
-// The draft the reply foot stands for has no card to move to.
 const messageTargets = computed(() => [
   ...messages.value.filter((message) => !message.isDraft),
-  ...messages.value.filter((message) => message.isDraft && message.id !== footDraft.value?.id),
+  ...messages.value.filter((message) => message.isDraft),
 ]);
 const focusedMessageId = ref('');
 const messageKeyboardActive = ref(false);
@@ -589,7 +578,7 @@ watch(
     messagesLoading,
     awaitingMessages,
     () => [...visibleMessages.value, ...draftMessages.value]
-      .filter((message) => bodyMountedIds.value.has(message.id) || message.id === footDraft.value?.id)
+      .filter((message) => bodyMountedIds.value.has(message.id))
       .filter((message) => (
         (message.bodyLoaded === false && !messagesStore.isBodyLoading(message.id))
         || (message.bodyLoaded !== false && messagesStore.needsDetails(message.id))
@@ -648,16 +637,18 @@ const replyRecipientName = computed(() => {
  */
 function draftRecipientName(draft: Message): string {
   const to = draft.to[0];
-  if (!to) return replyRecipientName.value;
-  const address = to.email.trim().toLowerCase();
-  const nameOf = (person: { name?: string; email: string }) => {
-    const name = person.name?.trim() ?? '';
+  return to ? knownParticipantName(to) : replyRecipientName.value;
+}
+function knownParticipantName(person: { name?: string; email: string }): string {
+  const address = person.email.trim().toLowerCase();
+  const nameOf = (candidate: { name?: string; email: string }) => {
+    const name = candidate.name?.trim() ?? '';
     return name.toLowerCase() === address ? '' : name;
   };
   const known = messages.value
     .flatMap((message) => [message.from, ...message.to])
-    .find((person) => person.email.trim().toLowerCase() === address && nameOf(person));
-  return nameOf(to) || (known && nameOf(known)) || to.email;
+    .find((candidate) => candidate.email.trim().toLowerCase() === address && nameOf(candidate));
+  return nameOf(person) || (known && nameOf(known)) || person.email;
 }
 const moveTargets = computed(() => {
   if (!thread.value) return [];
@@ -1255,7 +1246,9 @@ function showEntireThread() {
         <AppIcon :icon="ChevronLeft" size="lg" />
       </IconButton>
       <div class="mobile-top-meta">
-        <span class="mobile-top-count">{{ $t('thread.row.messages', { count: sentMessageCount }) }}</span>
+        <!-- A new mail's draft is a thread with no message in it yet. -->
+        <span v-if="sentMessageCount === 0 && draftMessageCount > 0" class="mobile-top-count">{{ $t('thread.row.drafts', { count: draftMessageCount }) }}</span>
+        <span v-else class="mobile-top-count">{{ $t('thread.row.messages', { count: sentMessageCount }) }}</span>
       </div>
     </div>
 
@@ -1311,7 +1304,7 @@ function showEntireThread() {
               />
               {{ threadAccount.displayName }}
             </span>
-            <span>{{ $t('thread.row.messages', { count: sentMessageCount }) }}</span>
+            <span v-if="sentMessageCount > 0 || draftMessageCount === 0">{{ $t('thread.row.messages', { count: sentMessageCount }) }}</span>
             <span v-if="draftMessageCount > 0">{{ $t('thread.row.drafts', { count: draftMessageCount }) }}</span>
             <!-- In Later the list row says when it comes back; the reader keeps
                  saying it once the row is out of sight. -->
@@ -1406,11 +1399,12 @@ function showEntireThread() {
         <ThreadMessageList
           v-else
           :messages="visibleMessages"
-          :draft-messages="listedDrafts"
+          :draft-messages="draftMessages"
           :loading="messagesLoading"
           :can-reply="canReply"
           :draft-busy="draftActions.isBusy"
           :draft-recipient="draftRecipientName"
+          :draft-participant="knownParticipantName"
           :draft-identity="threadAccount?.displayName ?? ''"
           :draft-identity-color="threadAccount?.color ?? null"
           :draft-identity-avatar="threadAccount?.avatar ?? null"
@@ -1438,10 +1432,7 @@ function showEntireThread() {
             :identity="threadAccount?.displayName ?? ''"
             :identity-color="threadAccount?.color ?? null"
             :identity-avatar="threadAccount?.avatar ?? null"
-            :draft="footDraftView"
             @reply="replyThread"
-            @resume="footDraft && openThreadDraft(footDraft.id)"
-            @discard="footDraft && void discardDraft(footDraft.id)"
           />
         </div>
       </div>
@@ -1514,6 +1505,12 @@ function showEntireThread() {
   .thread-reader :deep([contenteditable="true"]) {
     -webkit-user-select: text;
     user-select: text;
+  }
+
+  /* An unsent draft is not part of the conversation Select All copies. */
+  .thread-reader :deep(.draft-card [data-reader-body]) {
+    -webkit-user-select: none;
+    user-select: none;
   }
 }
 

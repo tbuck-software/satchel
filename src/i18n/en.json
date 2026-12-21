@@ -4898,9 +4898,10 @@
     "draft": {
       "continueEditing": "Continue editing",
       "empty": "No text yet",
+      "noRecipients": "No recipients yet",
       "open": "Continue your draft to {name}",
-      "saved": "Last saved {time}",
-      "to": "To {name}"
+      "openUnaddressed": "Continue your draft",
+      "saved": "Last saved {time}"
     },
     "export": {
       "copiedConversation": "Conversation copied as Markdown.",

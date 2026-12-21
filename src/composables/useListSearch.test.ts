@@ -90,6 +90,13 @@ describe('mailbox scope helpers', () => {
     expect(threadMatchesListSearch(thread('f', 'inbox', ['INBOX']), folder)).toBe(false);
   });
 
+  it('finds a draft in a finished conversation when searching Drafts', () => {
+    const drafts = { ...INBOX, mailboxFilter: { kind: 'section' as const, value: 'drafts' as const } };
+    expect(threadMatchesListSearch(thread('g', 'done', ['INBOX', 'Drafts']), drafts)).toBe(true);
+    expect(threadMatchesListSearch(thread('h', 'snoozed', ['Drafts']), drafts)).toBe(true);
+    expect(threadMatchesListSearch(thread('i', 'done', ['INBOX']), drafts)).toBe(false);
+  });
+
   it('lets a typed in: operator name its own place', () => {
     expect(namesLocation('invoice in:sent')).toBe(true);
     expect(namesLocation('in:')).toBe(false);

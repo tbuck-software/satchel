@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import type { Message } from '@/types/mail';
+import type { Message, Participant } from '@/types/mail';
 import ThreadMessageGroup from './ThreadMessageGroup.vue';
 import ThreadDraftCard from './ThreadDraftCard.vue';
 
@@ -12,6 +12,8 @@ const props = defineProps<{
   draftBusy: (messageId: string) => boolean;
   /** Who a draft is addressed to, as the thread knows them. */
   draftRecipient: (message: Message) => string;
+  /** A draft recipient's name, as the thread knows them. */
+  draftParticipant?: (person: Participant) => string;
   /** The identity a draft would go out as. */
   draftIdentity?: string;
   draftIdentityColor?: string | null;
@@ -67,6 +69,7 @@ const shownDrafts = computed(() => props.draftMessages.filter((draft) => draft.i
       :key="draft.id"
       :message="draft"
       :recipient="props.draftRecipient(draft)"
+      :participant-name="props.draftParticipant"
       :identity="props.draftIdentity"
       :identity-color="props.draftIdentityColor"
       :identity-avatar="props.draftIdentityAvatar"
