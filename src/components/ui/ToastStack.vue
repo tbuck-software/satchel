@@ -107,8 +107,10 @@ const CLEARANCE_GAP = 8;
 let clearanceFrame: number | null = null;
 
 let placementModule: Promise<typeof import('@/composables/toastPlacement')> | null = null;
+let measureRun = 0;
 async function measureClearance() {
   clearanceFrame = null;
+  const run = ++measureRun;
   const stack = stackRef.value;
   if (!stack || visibleToasts.value.length === 0) {
     clearance.value = 0;
@@ -118,7 +120,9 @@ async function measureClearance() {
     return;
   }
   const { measureToastPlacement } = await (placementModule ??= import('@/composables/toastPlacement'));
-  if (stackRef.value !== stack || visibleToasts.value.length === 0) return;
+  // Measurements waiting for the first import all resume at once. Only the last
+  // may measure: a second one would add the first's lift to a stack not moved yet.
+  if (run !== measureRun || stackRef.value !== stack || visibleToasts.value.length === 0) return;
   const next = measureToastPlacement(stack, {
     clearance: clearance.value, reserved: reserved.value, availableWidth: availableWidth.value,
   }, CLEARANCE_GAP);
