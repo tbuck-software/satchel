@@ -13,9 +13,11 @@ on:
       - 'vendor/lettre/**'
       - 'vendor/wasmtime-internal-cache/**'
       - 'vendor/sqlx-sqlite/**'
-      - crates/satchel-core/tests/vendor_lettre.rs
       - .github/workflows/security-audit.yml
       - scripts/check-rust-audit-exceptions.py
+      - scripts/advisories.mjs
+      - package.json
+      - pnpm-lock.yaml
   pull_request:
     paths:
       - '**/Cargo.toml'
@@ -27,9 +29,11 @@ on:
       - 'vendor/lettre/**'
       - 'vendor/wasmtime-internal-cache/**'
       - 'vendor/sqlx-sqlite/**'
-      - crates/satchel-core/tests/vendor_lettre.rs
       - .github/workflows/security-audit.yml
       - scripts/check-rust-audit-exceptions.py
+      - scripts/advisories.mjs
+      - package.json
+      - pnpm-lock.yaml
   workflow_dispatch:
   schedule:
     # Mondays 06:20 UTC — off the top of the hour to reduce load spikes.
@@ -46,66 +50,72 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  cargo-audit:
-    name: cargo-audit (${{ matrix.workspace }})
+  # A PR fails only on advisories it adds. Advisories published against code
+  # already on main go to the tracking issue instead of failing unrelated work.
+  new-advisories:
+    name: New advisories
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        # The app shares the root lockfile. Fuzzing has a separate lockfile.
-        include:
-          - workspace: root
-            directory: .
-          - workspace: fuzz
-            directory: fuzz
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install the pinned Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           cache: false
           build-warnings: ''
-
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
-
-      - name: Check advisory exception deadlines
-        run: python3 scripts/check-rust-audit-exceptions.py
-
-      - name: Install cargo-audit
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-audit
+      - name: Check advisory exception deadlines
+        run: python3 scripts/check-rust-audit-exceptions.py
+      - name: Advisories added by this change
+        run: node scripts/advisories.mjs gate --base "${{ github.event.pull_request.base.sha }}"
 
-      # Lockfile-only scan: no compile, so it stays cheap and catches advisory
-      # matches in exactly the versions CI installs.
-      - name: Audit ${{ matrix.workspace }} lockfile
-        run: cargo audit --file "${{ matrix.directory }}/Cargo.lock"
-
-  vendor-lettre:
-    name: vendored lettre against upstream
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+  # Weekly and after every dependency change on main: one issue lists every open
+  # advisory, comments on new ones, and closes itself when the list is empty.
+  tracking-issue:
+    name: Advisory tracking issue
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install the pinned Rust toolchain
-        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           cache: false
           build-warnings: ''
-
-      # `cargo audit` reports advisories; it says nothing about correctness
-      # fixes, and `cargo update` never touches a patched path. This is the only
-      # thing that notices a new lettre release.
-      - name: Compare the vendored fork against crates.io
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-audit
+      - name: Update the tracking issue
         env:
-          SATCHEL_VENDOR_UPSTREAM_CHECK: "1"
-        run: cargo test -p satchel-core --test vendor_lettre -- --nocapture
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/advisories.mjs report --issue
+      # A lapsed deadline is a decision that is due, so it stays red.
+      - name: Check advisory exception deadlines
+        run: python3 scripts/check-rust-audit-exceptions.py
 
   cargo-deny:
     name: Dependency licenses and sources

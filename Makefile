@@ -18,7 +18,7 @@ help:
 		'  make dev-android  Run the Android app with hot reload' \
 		'  make dev-ios      Run the iOS app with hot reload' \
 		'  make check    Run frontend, Rust, and push-device tests' \
-		'  make ci-local Mirror ci.yml: check plus fmt, clippy, migrations, bundle budgets, audit (not Windows or gitleaks)' \
+		'  make ci-local Mirror ci.yml: check plus fmt, clippy, migrations, bundle budgets, new advisories (not Windows or gitleaks)' \
 		'  make test-push-device    Run push-device tests in a temporary Python environment' \
 		'  make icons    Render every app, tray, notification and web icon from public/branding'
 
@@ -27,8 +27,8 @@ check: test-push-device
 
 # Mirrors the Linux-runnable parts of ci.yml: fmt, clippy (host and plugin crates),
 # release features, migrations, check (tests, smoke, CSP, i18n), bundle budgets,
-# audit. Not covered: the Windows jobs, secret scanning (gitleaks) and
-# cargo-audit/deny (security-audit.yml). Plugin components are built and the
+# advisories added against origin/main (security-audit.yml; needs cargo-audit).
+# Not covered: the Windows jobs, secret scanning (gitleaks) and cargo-deny. Plugin components are built and the
 # feature-on plugin tests run (check), and GnuPG interop is required (needs a gpg without libgcrypt 1.12.0).
 ci-local:
 	cargo fmt --all --check
@@ -39,7 +39,7 @@ ci-local:
 	node scripts/check-migrations.mjs origin/main
 	SATCHEL_REQUIRE_GPG=1 $(MAKE) check
 	pnpm run bundle:check
-	pnpm audit --audit-level=moderate
+	node scripts/advisories.mjs gate --base origin/main
 	@if [ "$$(uname -s)" = Darwin ]; then $(MAKE) _wasm-entitlements; fi
 
 # ci.yml runs a plugin under the plugin entitlements on macOS; so does this.

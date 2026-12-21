@@ -11,9 +11,10 @@ archive in the eight documented files. The 0.11.24 release replaces the local
 Android TLS patch and the response-limit backport. It also fixes STARTTLS reply
 handling, SMTP dot-stuffing, address parsing and other issues documented in the
 [release notes](https://github.com/lettre/lettre/releases/tag/v0.11.24).
-The dated exception for release drift has been removed. The weekly check in
-`crates/satchel-core/tests/vendor_lettre.rs` fails when crates.io has a newer
-stable release.
+The dated exception for release drift has been removed. When crates.io has a
+newer stable release, `scripts/advisories.mjs` lists it in the weekly
+`dependency-advisories` issue; `crates/satchel-core/tests/vendor_lettre.rs`
+checks that this note and the manifest name the same version.
 
 ## Android TLS
 
