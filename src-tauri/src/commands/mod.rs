@@ -51,6 +51,7 @@ pub mod plugins;
 pub mod provider_features;
 pub mod read_grants;
 pub mod reveal;
+pub mod rich_clipboard;
 pub mod rules;
 pub mod runtime;
 pub mod sender_sweep;

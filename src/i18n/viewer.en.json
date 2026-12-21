@@ -213,6 +213,10 @@
         "keywords": "link url share",
         "label": "Copy link to this email"
       },
+      "copyMessage": {
+        "keywords": "copy clipboard images markdown text",
+        "label": "Copy the latest email"
+      },
       "createTask": {
         "keywords": "task todo",
         "label": "Add mail as task"

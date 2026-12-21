@@ -1,0 +1,112 @@
+{
+  "en": {
+    "thread": {
+      "copy": {
+        "menu": "Copy",
+        "formatLabel": "Copy as",
+        "format": {
+          "rich": "With images",
+          "markdown": "Markdown",
+          "text": "Text only"
+        },
+        "formatHint": {
+          "rich": "Text and formatting with every image. Apps that take files get the images as attachments.",
+          "markdown": "Markdown text. The images come along as files.",
+          "text": "Just the words, no images."
+        },
+        "scope": {
+          "conversation": "Whole conversation",
+          "latest": "Latest email",
+          "selection": "Selection",
+          "message": "This email"
+        },
+        "detail": {
+          "since": "{mails} since {date}",
+          "latest": "{sender} · {time}",
+          "quote": "“{text}”"
+        },
+        "count": {
+          "mails": "1 email | {count} emails",
+          "images": "1 image | {count} images"
+        },
+        "toast": {
+          "rich": "Copied {what}",
+          "markdown": "Copied {what} as Markdown",
+          "text": "Copied {what} as text",
+          "withoutImages": "Copied {what}, without images",
+          "skipped": "1 image left out | {count} images left out"
+        },
+        "failed": "Could not copy: {error}",
+        "message": "Copy this email",
+        "messageRich": "Copy with images",
+        "messageMarkdown": "Copy as Markdown",
+        "messageText": "Copy as text",
+        "command": {
+          "conversation": "Copy conversation",
+          "latest": "Copy latest email"
+        }
+      },
+      "more": {
+        "printExport": "Print & export",
+        "export": "Export",
+        "sender": "Sender",
+        "more": "More"
+      }
+    }
+  },
+  "de": {
+    "thread": {
+      "copy": {
+        "menu": "Kopieren",
+        "formatLabel": "Kopieren als",
+        "format": {
+          "rich": "Mit Bildern",
+          "markdown": "Markdown",
+          "text": "Nur Text"
+        },
+        "formatHint": {
+          "rich": "Text und Formatierung mit allen Bildern. Apps, die Dateien annehmen, bekommen die Bilder als Anhänge.",
+          "markdown": "Markdown-Text. Die Bilder kommen als Dateien mit.",
+          "text": "Nur die Wörter, keine Bilder."
+        },
+        "scope": {
+          "conversation": "Ganze Unterhaltung",
+          "latest": "Letzte E-Mail",
+          "selection": "Auswahl",
+          "message": "Diese E-Mail"
+        },
+        "detail": {
+          "since": "{mails} seit {date}",
+          "latest": "{sender} · {time}",
+          "quote": "„{text}“"
+        },
+        "count": {
+          "mails": "1 E-Mail | {count} E-Mails",
+          "images": "1 Bild | {count} Bilder"
+        },
+        "toast": {
+          "rich": "{what} kopiert",
+          "markdown": "{what} als Markdown kopiert",
+          "text": "{what} als Text kopiert",
+          "withoutImages": "{what} ohne Bilder kopiert",
+          "skipped": "1 Bild ausgelassen | {count} Bilder ausgelassen"
+        },
+        "failed": "Kopieren fehlgeschlagen: {error}",
+        "message": "Diese E-Mail kopieren",
+        "messageRich": "Mit Bildern kopieren",
+        "messageMarkdown": "Als Markdown kopieren",
+        "messageText": "Als Text kopieren",
+        "command": {
+          "conversation": "Unterhaltung kopieren",
+          "latest": "Letzte E-Mail kopieren"
+        }
+      },
+      "more": {
+        "printExport": "Drucken & exportieren",
+        "export": "Exportieren",
+        "sender": "Absender",
+        "more": "Mehr"
+      }
+    }
+  }
+}

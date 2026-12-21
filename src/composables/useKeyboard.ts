@@ -589,6 +589,14 @@ export function installKeyboard(options: { router: Router; pinia?: Pinia }) {
       return taskEditor.openForThread(id, threads.find(id)?.subject);
     }
 
+    // ⌘⇧C: the latest email, in the format the copy menu last used.
+    if (matches(event, 'copyMessage')) {
+      const reader = activeThreadReaderCommands();
+      if (!reader?.threadId) return false;
+      void reader.copy('latest');
+      return true;
+    }
+
     if (matches(event, 'print')) {
       const reader = activeThreadReaderCommands();
       if (!reader?.threadId) return false;

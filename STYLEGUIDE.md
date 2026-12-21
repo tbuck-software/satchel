@@ -600,7 +600,7 @@ that introduces it.
 | unsubscribe | `MailX` |
 | newsletter | `Newspaper` |
 | assign and share | `UserPlus` |
-| person, sender, new senders · contacts · address book | `User` · `Users` · `BookUser` |
+| person, sender, new senders · contacts, who a thread is shared with · address book | `User` · `Users` · `BookUser` |
 | chat | `MessageSquare` |
 | calendar · insert availability | `Calendar` · `CalendarCheck` |
 | search · filter · recent | `Search` · `ListFilter` · `RotateCcwClock` |

@@ -274,6 +274,10 @@ function showPreviousCompactUndo() {
 
         <span class="toast__message">{{ item.message }}</span>
 
+        <span v-if="item.thumbnails?.length" class="toast__thumbs" aria-hidden="true">
+          <img v-for="source in item.thumbnails.slice(0, 3)" :key="source" class="toast__thumb" :src="source" alt="">
+        </span>
+
         <IconButton class="toast__dismiss" size="sm" :title="$t('ui.dismissToast')" @click="dismissPresented(item)">
           <AppIcon size="sm" :icon="X" />
         </IconButton>
@@ -389,6 +393,22 @@ function showPreviousCompactUndo() {
   flex: 1;
   min-width: 0;
   line-height: 1.45;
+}
+
+/* What a copy carried: a few of its pictures, small enough to stay a receipt. */
+.toast__thumbs {
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: var(--space-xs);
+}
+
+.toast__thumb {
+  width: 28px;
+  height: 20px;
+  border-radius: var(--radius-xs);
+  object-fit: cover;
+  box-shadow: inset 0 0 0 1px var(--border-color-muted);
+  background: var(--bg-inset);
 }
 
 .toast__action {

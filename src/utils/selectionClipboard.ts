@@ -92,7 +92,12 @@ function dropUnselectableText(root: Element) {
   });
 }
 
-function sanitize(root: Element) {
+/**
+ * Strip a parsed fragment down to structure, links and images, in place: no
+ * styles, classes or app attributes. Shared by the reader's selection copy
+ * and Copy with images.
+ */
+export function cleanClipboardHtml(root: Element) {
   dropUnselectableText(root);
   root.querySelectorAll(DROPPED_ELEMENTS).forEach((node) => node.remove());
   const comments = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_COMMENT);
@@ -147,7 +152,7 @@ export function selectionClipboard(selection: Selection): ClipboardPayload | nul
   } finally {
     marked.forEach((element) => element.removeAttribute(UNSELECTABLE_TEXT));
   }
-  sanitize(holder);
+  cleanClipboardHtml(holder);
   const html = holder.innerHTML;
   // The browser's text holds what was skipped; rebuild it from what is left.
   return { text: marked.length ? emailBodyForExport(html, '', 'text') : text, html };

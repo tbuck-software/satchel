@@ -157,7 +157,7 @@ describe('reader load failure', () => {
       bodyHtml: '<p>Complete footer</p><a href="https://example.test/login">Sign in</a>' }]);
     const wrapper = render();
     await flushPromises();
-    wrapper.getComponent({ name: 'ThreadToolbar' }).vm.$emit('copy-markdown', 'conversation');
+    wrapper.getComponent({ name: 'ThreadToolbar' }).vm.$emit('copy', 'conversation', 'markdown');
     await flushPromises();
     expect(harness.messagesForExport).toHaveBeenCalledWith('thread-1', ['old']);
     expect(harness.copyText).toHaveBeenCalledWith(expect.stringContaining('Complete footer'));

@@ -51,6 +51,15 @@ function items(): HTMLElement[] {
     .filter((item) => !item.hasAttribute('disabled'));
 }
 
+/**
+ * Where focus lands on open: the first row, or one marked `data-menu-initial`
+ * — the copy menu opens on its first scope, with its format choice above it.
+ */
+function firstItem(): HTMLElement | undefined {
+  const all = items();
+  return all.find((item) => item.hasAttribute('data-menu-initial')) ?? all[0];
+}
+
 function focusItem(offset: number, from?: HTMLElement | null) {
   const all = items();
   if (all.length === 0) return;
@@ -129,7 +138,7 @@ watch(
       focusReturn.remember(props.returnTo?.deref());
     }
     void reposition().then(() => {
-      if (props.focusFirst ?? !props.nested) items()[0]?.focus({ preventScroll: true });
+      if (props.focusFirst ?? !props.nested) firstItem()?.focus({ preventScroll: true });
     });
   },
   { immediate: true },

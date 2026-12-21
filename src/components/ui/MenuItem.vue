@@ -65,8 +65,26 @@ const props = withDefaults(
     expanded?: boolean;
     /** The row's key, drawn at its end and exposed as `aria-keyshortcuts`. */
     shortcut?: ShortcutHint | null;
+    /**
+     * `lg` for a menu read at arm's length, like the reader's More menu: a
+     * taller row in body type, so it is hit without aiming.
+     */
+    size?: 'md' | 'lg';
+    /** A second, quieter line under the label: what the row covers. */
+    description?: string;
   }>(),
-  { shortcut: null, icon: null, checked: undefined, selection: 'checkbox', disabled: false, submenu: false, tone: 'default', expanded: false },
+  {
+    shortcut: null,
+    icon: null,
+    checked: undefined,
+    selection: 'checkbox',
+    disabled: false,
+    submenu: false,
+    tone: 'default',
+    expanded: false,
+    size: 'md',
+    description: '',
+  },
 );
 
 defineEmits<{ select: [event: MouseEvent] }>();
@@ -82,6 +100,8 @@ const role = computed(() => (props.checked === undefined ? 'menuitem' : `menuite
       'menu-item--checked': props.checked,
       'menu-item--danger': props.tone === 'danger',
       'menu-item--expanded': props.submenu && props.expanded,
+      'menu-item--lg': props.size === 'lg',
+      'menu-item--described': Boolean(props.description),
     }"
     :role="role"
     :aria-checked="props.checked"
@@ -94,7 +114,11 @@ const role = computed(() => (props.checked === undefined ? 'menuitem' : `menuite
     <span v-if="$slots.icon" class="menu-item__icon"><slot name="icon" /></span>
     <AppIcon v-else-if="props.icon" class="menu-item__icon" :icon="MENU_ICONS[props.icon]" />
 
-    <span class="menu-item__label"><slot>{{ props.label }}</slot></span>
+    <span v-if="props.description" class="menu-item__label menu-item__label--stacked">
+      <span class="menu-item__title"><slot>{{ props.label }}</slot></span>
+      <span class="menu-item__description">{{ props.description }}</span>
+    </span>
+    <span v-else class="menu-item__label"><slot>{{ props.label }}</slot></span>
 
     <span v-if="$slots.trailing || props.shortcut" class="menu-item__trailing">
       <slot name="trailing"><KeyCap class="menu-item__shortcut" aria-hidden="true">{{ props.shortcut?.label }}</KeyCap></slot>
@@ -166,6 +190,47 @@ const role = computed(() => (props.checked === undefined ? 'menuitem' : `menuite
 }
 
 .menu-item:disabled { opacity: 0.45; cursor: default; }
+
+.menu-item--lg {
+  min-height: 36px;
+  gap: var(--space-md);
+  padding: var(--space-sm) var(--space-2-5);
+  font-size: var(--font-size-md);
+}
+
+.menu-item--described {
+  padding-block: var(--space-sm);
+}
+
+/* A wider mark than a glyph (the copy menu's scope bars) keeps its own width. */
+.menu-item--described .menu-item__icon {
+  flex-basis: auto;
+  width: auto;
+  min-width: 16px;
+  height: auto;
+}
+
+.menu-item__label--stacked {
+  display: grid;
+  gap: var(--space-2xs);
+}
+
+.menu-item__title,
+.menu-item__description {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.menu-item__description {
+  color: var(--text-tertiary);
+  font-size: var(--font-size-xs);
+}
+
+.menu-item:hover .menu-item__description,
+.menu-item:focus-visible .menu-item__description {
+  color: var(--text-secondary);
+}
 
 .menu-item:hover:not(:disabled),
 .menu-item:focus-visible,

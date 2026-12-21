@@ -213,6 +213,10 @@
         "keywords": "link url teilen",
         "label": "Link zu dieser E-Mail kopieren"
       },
+      "copyMessage": {
+        "keywords": "kopieren zwischenablage bilder markdown text",
+        "label": "Letzte E-Mail kopieren"
+      },
       "createTask": {
         "keywords": "aufgabe todo",
         "label": "E-Mail als Aufgabe anlegen"

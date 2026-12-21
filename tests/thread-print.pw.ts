@@ -58,7 +58,7 @@ async function choosePrintScope(
   label: 'Latest email only' | 'Whole conversation',
 ) {
   await page.getByTitle('More actions').click();
-  await page.getByRole('menuitem', { name: 'Print', exact: true }).hover();
+  await page.getByRole('menuitem', { name: 'Print & export', exact: true }).hover();
   await page.getByRole('menuitem', { name: label, exact: true }).click();
 }
 

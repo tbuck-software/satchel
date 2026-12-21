@@ -4153,6 +4153,18 @@ export default {
                     }
                 }
             }
+        },
+        "write_rich_clipboard": {
+            "kind": "object",
+            "fields": {
+                "input": {
+                    "required": true,
+                    "shape": {
+                        "kind": "ref",
+                        "name": "app::commands::rich_clipboard::RichClipboardInput"
+                    }
+                }
+            }
         }
     },
     "types": {
@@ -5757,6 +5769,74 @@ export default {
                     }
                 },
                 "name": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                }
+            }
+        },
+        "app::commands::rich_clipboard::RichClipboardImageInput": {
+            "kind": "object",
+            "fields": {
+                "attachment_id": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "data_base64": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "file_name": {
+                    "required": true,
+                    "shape": {
+                        "kind": "value"
+                    }
+                },
+                "mime_type": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                }
+            }
+        },
+        "app::commands::rich_clipboard::RichClipboardInput": {
+            "kind": "object",
+            "fields": {
+                "html": {
+                    "required": false,
+                    "shape": {
+                        "kind": "optional",
+                        "item": {
+                            "kind": "value"
+                        }
+                    }
+                },
+                "images": {
+                    "required": false,
+                    "shape": {
+                        "kind": "array",
+                        "item": {
+                            "kind": "ref",
+                            "name": "app::commands::rich_clipboard::RichClipboardImageInput"
+                        }
+                    }
+                },
+                "text": {
                     "required": true,
                     "shape": {
                         "kind": "value"

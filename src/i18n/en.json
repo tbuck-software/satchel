@@ -4482,6 +4482,10 @@
         "keywords": "link url share",
         "label": "Copy link to this email"
       },
+      "copyMessage": {
+        "keywords": "copy clipboard images markdown text",
+        "label": "Copy the latest email"
+      },
       "createTask": {
         "keywords": "task todo",
         "label": "Add mail as task"
@@ -4891,6 +4895,51 @@
       "ciProject": "{project} · CI",
       "label": "{count} email bundled | {count} emails bundled"
     },
+    "copy": {
+      "command": {
+        "conversation": "Copy conversation",
+        "latest": "Copy latest email"
+      },
+      "count": {
+        "images": "1 image | {count} images",
+        "mails": "1 email | {count} emails"
+      },
+      "detail": {
+        "latest": "{sender} · {time}",
+        "quote": "“{text}”",
+        "since": "{mails} since {date}"
+      },
+      "failed": "Could not copy: {error}",
+      "format": {
+        "markdown": "Markdown",
+        "rich": "With images",
+        "text": "Text only"
+      },
+      "formatHint": {
+        "markdown": "Markdown text. The images come along as files.",
+        "rich": "Text and formatting with every image. Apps that take files get the images as attachments.",
+        "text": "Just the words, no images."
+      },
+      "formatLabel": "Copy as",
+      "menu": "Copy",
+      "message": "Copy this email",
+      "messageMarkdown": "Copy as Markdown",
+      "messageRich": "Copy with images",
+      "messageText": "Copy as text",
+      "scope": {
+        "conversation": "Whole conversation",
+        "latest": "Latest email",
+        "message": "This email",
+        "selection": "Selection"
+      },
+      "toast": {
+        "markdown": "Copied {what} as Markdown",
+        "rich": "Copied {what}",
+        "skipped": "1 image left out | {count} images left out",
+        "text": "Copied {what} as text",
+        "withoutImages": "Copied {what}, without images"
+      }
+    },
     "detail": {
       "backToInbox": "Back to the inbox",
       "unavailable": "This conversation is no longer available."
@@ -4904,9 +4953,6 @@
       "saved": "Last saved {time}"
     },
     "export": {
-      "copiedConversation": "Conversation copied as Markdown.",
-      "copiedLatest": "Latest email copied as Markdown.",
-      "copyFailed": "Copying failed: {error}",
       "exported": "{filename} exported.",
       "failed": "Export failed: {error}",
       "filenameFallback": "Email"
@@ -4965,6 +5011,12 @@
       "showAllPriority": "Show all priority emails",
       "smartGroups": "Smart inbox groups",
       "unreadCount": "{count} unread"
+    },
+    "more": {
+      "export": "Export",
+      "more": "More",
+      "printExport": "Print & export",
+      "sender": "Sender"
     },
     "move": {
       "failed": "Moving failed: {error}",
@@ -5084,12 +5136,8 @@
       "changeSharing": "Change sharing",
       "conversationMarkdown": "Conversation as Markdown",
       "conversationText": "Conversation as text",
-      "copyConversation": "Copy conversation",
-      "copyLatest": "Copy latest email",
-      "copyMarkdown": "Copy as Markdown",
       "currentSender": "Current sender",
       "decreaseText": "Decrease text size",
-      "exportTo": "Export to",
       "increaseText": "Increase text size",
       "larger": "Larger",
       "latestMessage": "Latest email",
@@ -5097,7 +5145,6 @@
       "markSpam": "Mark as spam",
       "moreActions": "More actions",
       "next": "Next conversation",
-      "organize": "Assign and share",
       "position": "{position} of {total}",
       "previous": "Previous conversation",
       "print": "Print",

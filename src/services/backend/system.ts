@@ -17,6 +17,8 @@ import type { CrashEntry as WireCrashEntry } from './generated/app/commands/cras
 import type { BackgroundSyncStatus as WireBackgroundSyncStatus } from './generated/app/commands/background_sync/BackgroundSyncStatus';
 import type { PendingMobileNotification as WirePendingMobileNotification } from './generated/app/commands/mobile_notifications/PendingMobileNotification';
 import type { SharedContent as WireSharedContent } from './generated/app/commands/share_target/SharedContent';
+import type { RichClipboardInput as WireRichClipboardInput } from './generated/app/commands/rich_clipboard/RichClipboardInput';
+import type { RichClipboardResult as WireRichClipboardResult } from './generated/app/commands/rich_clipboard/RichClipboardResult';
 // Auto-split from services/backend.ts — domain module.
 import { invoke } from './core';
 
@@ -36,6 +38,18 @@ export { backendOpenComposeWindow, backendCurrentConnectionState } from './start
 
 export async function backendOpenExternalUrl(url: string): Promise<void> {
   return invoke<void>('open_external_url', { url });
+}
+
+export type BackendRichClipboardInput = WireRichClipboardInput;
+export type BackendRichClipboardResult = WireRichClipboardResult;
+
+/**
+ * Text, HTML and pictures onto the system clipboard. Pictures travel as files
+ * beside the text on macOS and inside the HTML elsewhere; a phone takes the
+ * text only. `image_mode` says which happened.
+ */
+export async function backendWriteRichClipboard(input: BackendRichClipboardInput): Promise<BackendRichClipboardResult> {
+  return invoke<BackendRichClipboardResult>('write_rich_clipboard', { input });
 }
 
 /** Reveal a saved file in Finder/Explorer; directories open directly. */

@@ -98,10 +98,11 @@ describe('reader actions in the palette', () => {
       closeFind: vi.fn(() => false),
       print: vi.fn(),
       exportThread: vi.fn(),
+      copy: vi.fn(),
     };
     const unregister = registerThreadReaderCommands(reader);
 
-    for (const id of ['thread:mute', 'thread:spam', 'thread:block-address', 'thread:print-conversation', 'thread:export-eml']) {
+    for (const id of ['thread:mute', 'thread:spam', 'thread:block-address', 'thread:print-conversation', 'thread:export-eml', 'thread:copy-conversation', 'thread:copy-latest']) {
       expect(command(id), id).toBeTruthy();
     }
     const move = command('thread:move:folder-1');
@@ -109,8 +110,10 @@ describe('reader actions in the palette', () => {
     expect(move?.searchOnly).toBe(true);
 
     void command('thread:print-conversation')?.run();
+    void command('thread:copy-latest')?.run();
     void move?.run();
     expect(reader.print).toHaveBeenCalledWith('conversation');
+    expect(reader.copy).toHaveBeenCalledWith('latest');
     expect(reader.move).toHaveBeenCalledWith('folder-1');
     unregister();
     expect(command('thread:print-conversation')).toBeUndefined();

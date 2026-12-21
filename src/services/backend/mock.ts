@@ -2907,6 +2907,17 @@ const handlers: Record<string, Handler> = {
       cached_path: null,
     };
   },
+  /*
+   * The browser has no file clipboard; the words go where it lets them (a
+   * test without a gesture is refused, and that is fine), and the answer is
+   * the desktop's: one file per picture.
+   */
+  write_rich_clipboard: (payload) => {
+    const request = input(payload) as { text?: string; images?: unknown[] };
+    void globalThis.navigator?.clipboard?.writeText?.(request.text ?? '').catch(() => undefined);
+    const images = request.images?.length ?? 0;
+    return { image_mode: images ? 'files' : 'none', images, skipped: 0 };
+  },
   // The mock keeps nothing local, so every file counts as a download.
   download_attachment_within: (payload) => {
     const id = (input(payload).attachment_id as string | undefined) ?? '';

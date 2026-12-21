@@ -83,9 +83,6 @@
         "saved": "Last saved {time}"
       },
       "export": {
-        "copiedConversation": "Conversation copied as Markdown.",
-        "copiedLatest": "Latest email copied as Markdown.",
-        "copyFailed": "Copying failed: {error}",
         "exported": "{filename} exported.",
         "failed": "Export failed: {error}",
         "filenameFallback": "Email"
@@ -237,12 +234,8 @@
         "changeSharing": "Change sharing",
         "conversationMarkdown": "Conversation as Markdown",
         "conversationText": "Conversation as text",
-        "copyConversation": "Copy conversation",
-        "copyLatest": "Copy latest email",
-        "copyMarkdown": "Copy as Markdown",
         "currentSender": "Current sender",
         "decreaseText": "Decrease text size",
-        "exportTo": "Export to",
         "increaseText": "Increase text size",
         "larger": "Larger",
         "latestMessage": "Latest email",
@@ -250,7 +243,6 @@
         "markSpam": "Mark as spam",
         "moreActions": "More actions",
         "next": "Next conversation",
-        "organize": "Assign and share",
         "position": "{position} of {total}",
         "previous": "Previous conversation",
         "print": "Print",
@@ -378,9 +370,6 @@
         "saved": "Zuletzt gespeichert: {time}"
       },
       "export": {
-        "copiedConversation": "Unterhaltung als Markdown kopiert.",
-        "copiedLatest": "Letzte E-Mail als Markdown kopiert.",
-        "copyFailed": "Kopieren fehlgeschlagen: {error}",
         "exported": "{filename} exportiert.",
         "failed": "Export fehlgeschlagen: {error}",
         "filenameFallback": "E-Mail"
@@ -532,12 +521,8 @@
         "changeSharing": "Freigaben ändern",
         "conversationMarkdown": "Unterhaltung als Markdown",
         "conversationText": "Unterhaltung als Text",
-        "copyConversation": "Unterhaltung kopieren",
-        "copyLatest": "Letzte E-Mail kopieren",
-        "copyMarkdown": "Als Markdown kopieren",
         "currentSender": "Aktueller Absender",
         "decreaseText": "Text verkleinern",
-        "exportTo": "Exportieren nach",
         "increaseText": "Text vergrößern",
         "larger": "Größer",
         "latestMessage": "Letzte E-Mail",
@@ -545,7 +530,6 @@
         "markSpam": "Als Spam markieren",
         "moreActions": "Weitere Aktionen",
         "next": "Nächste Unterhaltung",
-        "organize": "Zuweisen und teilen",
         "position": "{position} von {total}",
         "previous": "Vorige Unterhaltung",
         "print": "Drucken",

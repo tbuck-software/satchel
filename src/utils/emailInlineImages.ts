@@ -262,6 +262,20 @@ function imageDataUrlToBlob(dataUrl: string): Blob | null {
   }
 }
 
+/** The attachment behind an object URL a reader minted; Copy reads a selection's pictures through it. */
+export interface InlineImageOrigin {
+  attachmentId: string;
+  contentType: string;
+  filename: string;
+}
+
+const objectUrlOrigins = new Map<string, InlineImageOrigin>();
+
+/** Which attachment an inline image's `blob:` URL shows, while the reader still holds it. */
+export function inlineImageOrigin(url: string): InlineImageOrigin | null {
+  return objectUrlOrigins.get(url) ?? null;
+}
+
 export function createInlineImageUrls(): InlineImageUrls {
   const urls = new Map<string, string>();
   let revoked = false;
@@ -276,12 +290,16 @@ export function createInlineImageUrls(): InlineImageUrls {
         if (!blob) return dataUrl;
         url = URL.createObjectURL(blob);
         urls.set(key, url);
+        objectUrlOrigins.set(url, { attachmentId: attachment.id, contentType: blob.type, filename: attachment.filename });
       }
       return url;
     },
     revoke() {
       revoked = true;
-      for (const url of urls.values()) URL.revokeObjectURL(url);
+      for (const url of urls.values()) {
+        URL.revokeObjectURL(url);
+        objectUrlOrigins.delete(url);
+      }
       urls.clear();
     },
   };

@@ -14,6 +14,8 @@ export interface ThreadExportLabels {
 export interface ThreadExportRenderOptions {
   labels: ThreadExportLabels;
   formatDate: (date: Date) => string;
+  /** A message's body in the export's format; the whole body by default. */
+  body?: (message: Message, format: ThreadExportFormat) => string;
 }
 
 export interface ThreadExportDescriptor {
@@ -58,7 +60,7 @@ export function renderThreadMarkdown(
       `**${options.labels.to}:** ${formatThreadParticipantLine(message, 'to')}  `,
       ...(cc ? [`**${options.labels.cc}:** ${cc}  `] : []),
       '',
-      emailBodyForExport(message.bodyHtml, message.bodyText ?? '', 'markdown'),
+      options.body?.(message, 'markdown') ?? emailBodyForExport(message.bodyHtml, message.bodyText ?? '', 'markdown'),
     ].join('\n');
   });
   return [`# ${subject}`, '', ...sections].join('\n\n').trimEnd() + '\n';
@@ -78,7 +80,7 @@ export function renderThreadText(
       ...(cc ? [`${options.labels.cc}: ${cc}`] : []),
       `${options.labels.date}: ${options.formatDate(new Date(message.timestamp))}`,
       '',
-      emailBodyForExport(message.bodyHtml, message.bodyText ?? '', 'text'),
+      options.body?.(message, 'text') ?? emailBodyForExport(message.bodyHtml, message.bodyText ?? '', 'text'),
     ].join('\n');
   });
   return [subject, '='.repeat(Math.min(72, Math.max(8, subject.length))), '', ...sections]
