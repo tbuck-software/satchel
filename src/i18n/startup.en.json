@@ -7,7 +7,7 @@
     "accounts": "Accounts",
     "openAccount": "Open {account}, including resting mail",
     "resting": "Resting",
-    "restingHint": "{account} is resting: no counts, no notifications. Click to look in; right-click to show it until midnight.",
+    "restingHint": "{account} is resting: no counts, no notifications except one-time codes. Click to look in; right-click to show it until midnight.",
     "scopeResting": "{accounts} resting | {accounts} resting",
     "statePeek": "Shown until midnight"
   },

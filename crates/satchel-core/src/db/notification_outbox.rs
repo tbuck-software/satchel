@@ -22,7 +22,11 @@ pub type ClaimedRow = (
 /// each case lives here, so no caller hands the repository a fragment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DismissalReason {
-    /// The account is resting under its visibility schedule.
+    /// The account is resting under its visibility schedule. Not part of
+    /// [`Self::IN_ORDER`]: mail carrying a one-time code still gets its
+    /// banner, and finding the code takes the message body, not SQL. The
+    /// caller applies it first, through [`pending_resting`] and
+    /// [`dismiss_listed`].
     AccountResting,
     MessageGone,
     AccountInactive,
@@ -35,10 +39,9 @@ pub enum DismissalReason {
 }
 
 impl DismissalReason {
-    /// In the order they apply: the first match owns the row, so the most
-    /// specific reason wins.
-    pub const IN_ORDER: [Self; 9] = [
-        Self::AccountResting,
+    /// In the order they apply, after [`Self::AccountResting`]: the first
+    /// match owns the row, so the most specific reason wins.
+    pub const IN_ORDER: [Self; 8] = [
         Self::MessageGone,
         Self::AccountInactive,
         Self::NotInbox,
@@ -147,6 +150,36 @@ pub async fn dismiss<'e, E>(
 where
     E: Executor<'e, Database = Sqlite>,
 {
+    dismiss_scoped(executor, now, message_id, None, reason, code).await
+}
+
+/// Like [`dismiss`], limited to the messages in `ids_json` (a JSON array of
+/// message ids). For a reason the caller decides partly outside SQL: the
+/// predicate still has to match when the row is written.
+pub async fn dismiss_listed<'e, E>(
+    executor: E,
+    now: &str,
+    ids_json: &str,
+    reason: DismissalReason,
+    code: &str,
+) -> Result<u64, sqlx::Error>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
+    dismiss_scoped(executor, now, None, Some(ids_json), reason, code).await
+}
+
+async fn dismiss_scoped<'e, E>(
+    executor: E,
+    now: &str,
+    message_id: Option<&str>,
+    ids_json: Option<&str>,
+    reason: DismissalReason,
+    code: &str,
+) -> Result<u64, sqlx::Error>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
     let (detail, predicate) = reason.sql();
     let sql = format!(
         "UPDATE notification_outbox
@@ -155,6 +188,7 @@ where
              last_error = ? || ': ' || COALESCE({detail}, '?')
          WHERE state = 'pending'
            AND (? IS NULL OR message_id = ?)
+           AND (? IS NULL OR message_id IN (SELECT value FROM json_each(?)))
            AND ({predicate})"
     );
     Ok(sqlx::query(&sql)
@@ -162,9 +196,36 @@ where
         .bind(code)
         .bind(message_id)
         .bind(message_id)
+        .bind(ids_json)
+        .bind(ids_json)
         .execute(executor)
         .await?
         .rows_affected())
+}
+
+/// Pending rows whose account is resting (all of them, or one message's):
+/// message id and thread id.
+pub async fn pending_resting<'e, E>(
+    executor: E,
+    message_id: Option<&str>,
+) -> Result<Vec<(String, String)>, sqlx::Error>
+where
+    E: Executor<'e, Database = Sqlite>,
+{
+    let sql = format!(
+        "SELECT o.message_id, m.thread_id
+         FROM notification_outbox o
+         JOIN messages m ON m.id = o.message_id
+         WHERE o.state = 'pending'
+           AND (? IS NULL OR o.message_id = ?)
+           AND NOT ({})",
+        crate::db::account_visibility::visible_account_sql("m.account_id")
+    );
+    sqlx::query_as(&sql)
+        .bind(message_id)
+        .bind(message_id)
+        .fetch_all(executor)
+        .await
 }
 
 /// Dismiss rows that waited longer than `retention_hours` for a readable
@@ -561,6 +622,48 @@ mod tests {
                 .unwrap();
             assert_eq!(affected, 0, "{reason:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn resting_rows_are_listed_and_dismissed_only_as_listed() {
+        let pool = pool_with_two_pending_rows().await;
+        assert!(pending_resting(&pool, None).await.unwrap().is_empty());
+        sqlx::query(
+            "INSERT INTO app_settings (key, value, updated_at)
+             VALUES ('account.visibility.acc', '{\"mode\":\"manual\"}', '2026-01-01')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut resting = pending_resting(&pool, None).await.unwrap();
+        resting.sort();
+        assert_eq!(
+            resting,
+            vec![
+                ("read".to_string(), "th".to_string()),
+                ("unread".to_string(), "th".to_string())
+            ]
+        );
+        assert_eq!(pending_resting(&pool, Some("read")).await.unwrap().len(), 1);
+
+        let affected = dismiss_listed(
+            &pool,
+            "2026-07-01",
+            r#"["unread"]"#,
+            DismissalReason::AccountResting,
+            "filter_account_resting",
+        )
+        .await
+        .unwrap();
+        assert_eq!(affected, 1);
+        assert_eq!(
+            note(&pool, "unread").await,
+            (
+                "dismissed".to_string(),
+                Some("filter_account_resting: acc".to_string())
+            )
+        );
+        assert_eq!(note(&pool, "read").await.0, "pending");
     }
 
     #[tokio::test]

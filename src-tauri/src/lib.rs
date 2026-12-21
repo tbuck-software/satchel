@@ -665,6 +665,17 @@ pub fn run() {
                                 }),
                             );
                         }
+                        AppEvent::QuietMail(thread_ids) => {
+                            // No banner, no tray mark: the lists refresh, so a
+                            // resting account has its mail the moment it is opened.
+                            let _ = event_app.emit(
+                                "mail:incoming",
+                                serde_json::json!({
+                                    "reason": "account_resting",
+                                    "thread_ids": thread_ids,
+                                }),
+                            );
+                        }
                         AppEvent::ConnectionState {
                             online: _,
                             syncing: _,

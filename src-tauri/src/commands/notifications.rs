@@ -37,6 +37,10 @@
 //!   left by the previous process. Android foreground delivery skips these rows
 //!   instead of discarding them, so WorkManager can still deliver them.
 //! - `setting_disabled` — the preferences decline the banner; the mail is still published.
+//! - `filter_account_resting` — the account rests under its visibility
+//!   schedule. Mail carrying a one-time code is exempt and gets its banner and
+//!   auto-copy. The rest is published as `AppEvent::QuietMail`, which only
+//!   refreshes the lists.
 //! - `filter_message_gone` — the message was deleted before delivery.
 //! - `filter_account_inactive`, `filter_not_inbox` — moved or disabled since.
 //! - `filter_own_sent` — reclassified since ingestion.
@@ -725,9 +729,16 @@ pub async fn show_mail_notification(
 ) -> Result<MailDeliveryOutcome, String> {
     use tauri::Manager;
     let pool = app.state::<SqlitePool>();
-    if !crate::db::account_visibility::is_visible(pool.inner(), account_id)
+    let otp = satchel_core::db::messages::message_otp(pool.inner(), event_id)
         .await
-        .map_err(|error| error.to_string())?
+        .ok()
+        .flatten();
+    // A one-time code breaks through a resting account: someone is waiting
+    // for it right now. Everything else from that account stays quiet.
+    if otp.is_none()
+        && !crate::db::account_visibility::is_visible(pool.inner(), account_id)
+            .await
+            .map_err(|error| error.to_string())?
     {
         return Ok(MailDeliveryOutcome::Suppressed(
             reason::FILTER_ACCOUNT_RESTING.into(),
@@ -737,10 +748,6 @@ pub async fn show_mail_notification(
     let subject = decode_html_entities(subject);
     let preview = decode_html_entities(preview);
 
-    let otp = satchel_core::db::messages::message_otp(pool.inner(), event_id)
-        .await
-        .ok()
-        .flatten();
     let prefs = load_preferences(pool.inner()).await;
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -945,6 +952,53 @@ fn dismissal_code(kind: DismissalReason) -> &'static str {
     }
 }
 
+/// Dismiss the pending rows of resting accounts, except mail that carries a
+/// one-time code: that one still gets its banner and auto-copy. Returns the
+/// threads that took quiet mail, so the lists can still pick it up.
+async fn dismiss_resting(
+    pool: &SqlitePool,
+    now: &str,
+    message_id: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let resting = outbox::pending_resting(pool, message_id)
+        .await
+        .map_err(|error| format!("load mail of resting accounts: {error}"))?;
+    let mut quiet = Vec::new();
+    let mut threads = Vec::new();
+    for (id, thread_id) in resting {
+        // A failed lookup counts as no code: the account rests as before.
+        let has_code = satchel_core::db::messages::message_otp(pool, &id)
+            .await
+            .ok()
+            .flatten()
+            .is_some();
+        if !has_code {
+            quiet.push(id);
+            threads.push(thread_id);
+        }
+    }
+    if quiet.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids = serde_json::to_string(&quiet).map_err(|error| error.to_string())?;
+    let dismissal = DismissalReason::AccountResting;
+    let code = dismissal_code(dismissal);
+    let affected = outbox::dismiss_listed(pool, now, &ids, dismissal, code)
+        .await
+        .map_err(|error| format!("dismiss notification intents ({code}): {error}"))?;
+    if affected > 0 {
+        tracing::debug!(
+            target: "notify",
+            reason = code,
+            dismissed = affected,
+            "mail notifications suppressed"
+        );
+    }
+    threads.sort_unstable();
+    threads.dedup();
+    Ok(threads)
+}
+
 /// Dismiss every still-pending row the reason matches, recording its reason.
 async fn dismiss_with_reason(
     pool: &SqlitePool,
@@ -1033,17 +1087,17 @@ pub fn notification_session_started_at() -> &'static str {
 ///
 /// Every row this function drops keeps its reason code in `last_error`; see the
 /// module docs for the full list.
-pub async fn pending_mail_notifications(
+async fn pending_mail_notifications(
     pool: &SqlitePool,
     message_id: Option<&str>,
-) -> Result<Vec<PendingMailNotification>, String> {
+) -> Result<MailClaim, String> {
     let start = notification_session_started_at();
     let cutoff = if cfg!(target_os = "android") {
         SessionCutoff::Skip(start)
     } else {
         SessionCutoff::Dismiss(start)
     };
-    claim_mail_notifications(pool, message_id, cutoff).await
+    claim_mail_with_quiet_threads(pool, message_id, cutoff).await
 }
 
 /// Headless workers use the persisted Inbox cutoff without a foreground session.
@@ -1075,6 +1129,23 @@ async fn claim_mail_notifications(
     message_id: Option<&str>,
     cutoff: SessionCutoff<'_>,
 ) -> Result<Vec<PendingMailNotification>, String> {
+    claim_mail_with_quiet_threads(pool, message_id, cutoff)
+        .await
+        .map(|claim| claim.rows)
+}
+
+/// What one claim pass found: rows for a banner (or a declined one), and the
+/// threads that took mail no banner is wanted for because the account rests.
+struct MailClaim {
+    rows: Vec<PendingMailNotification>,
+    quiet_threads: Vec<String>,
+}
+
+async fn claim_mail_with_quiet_threads(
+    pool: &SqlitePool,
+    message_id: Option<&str>,
+    cutoff: SessionCutoff<'_>,
+) -> Result<MailClaim, String> {
     let now = chrono::Utc::now().to_rfc3339();
     if message_id.is_none() {
         trim_notification_outbox(pool).await;
@@ -1125,6 +1196,7 @@ async fn claim_mail_notifications(
         );
     }
 
+    let quiet_threads = dismiss_resting(pool, &now, message_id).await?;
     for dismissal in DismissalReason::IN_ORDER {
         dismiss_with_reason(pool, &now, message_id, dismissal).await?;
     }
@@ -1138,13 +1210,19 @@ async fn claim_mail_notifications(
         .await
         .map_err(|error| format!("claim pending mail notifications: {error}"))?;
     if claimed_ids.is_empty() {
-        return Ok(Vec::new());
+        return Ok(MailClaim {
+            rows: Vec::new(),
+            quiet_threads,
+        });
     }
 
     // A failure from here on must not strand the rows as claimed until the
     // ten-minute timeout: hand them back at once, still pending.
     match load_claimed(pool, &dispatch_token).await {
-        Ok(rows) => Ok(rows),
+        Ok(rows) => Ok(MailClaim {
+            rows,
+            quiet_threads,
+        }),
         Err(error) => {
             if error.starts_with(POLICY_ERROR_PREFIX) {
                 release_for_policy_failure(pool, &dispatch_token, &error).await;
@@ -1231,7 +1309,13 @@ pub async fn publish_pending_mail_notifications(
     events: &EventBus,
     message_id: Option<&str>,
 ) -> Result<usize, String> {
-    let pending = pending_mail_notifications(pool, message_id).await?;
+    let MailClaim {
+        rows: pending,
+        quiet_threads,
+    } = pending_mail_notifications(pool, message_id).await?;
+    if !quiet_threads.is_empty() {
+        events.publish(AppEvent::QuietMail(quiet_threads));
+    }
     let count = pending.len();
     for notification in pending {
         events.publish(AppEvent::NewMail {
@@ -1681,18 +1765,28 @@ mod tests {
         .await
     }
 
+    async fn claim_with_quiet_threads(pool: &SqlitePool) -> MailClaim {
+        claim_mail_with_quiet_threads(pool, None, SessionCutoff::Dismiss("2000-01-01T00:00:00Z"))
+            .await
+            .unwrap()
+    }
+
     #[tokio::test]
     async fn resting_accounts_dismiss_mail_without_catchup_when_shown_again() {
         let pool = notification_pool(None).await;
         insert_message(&pool, "resting", &fresh()).await;
         setting(&pool, "account.visibility.account", r#"{"mode":"manual"}"#).await;
-        assert!(pending_mail_notifications(&pool, None)
-            .await
-            .unwrap()
-            .is_empty());
+        let claim = claim_with_quiet_threads(&pool).await;
+        assert!(claim.rows.is_empty());
+        // No banner, but the lists still learn about the mail.
+        assert_eq!(claim.quiet_threads, vec!["thread".to_string()]);
         let row = outbox(&pool, "resting").await.unwrap();
         assert_eq!(row.0, "dismissed");
         assert!(row.1.unwrap().starts_with("filter_account_resting"));
+        assert!(claim_with_quiet_threads(&pool)
+            .await
+            .quiet_threads
+            .is_empty());
         setting(&pool, "account.visibility.account", r#"{"mode":"always"}"#).await;
         assert!(pending_mail_notifications(&pool, None)
             .await
@@ -1703,6 +1797,62 @@ mod tests {
             pending_mail_notifications(&pool, None).await.unwrap().len(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn one_time_codes_break_through_a_resting_account() {
+        let pool = notification_pool(None).await;
+        insert_message(&pool, "code", &fresh()).await;
+        insert_message(&pool, "newsletter", &fresh()).await;
+        sqlx::query(
+            "UPDATE messages SET subject = 'Hinge: 106930 is your Verification Code'
+             WHERE id = 'code'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        setting(&pool, "account.visibility.account", r#"{"mode":"manual"}"#).await;
+
+        let claim = claim_with_quiet_threads(&pool).await;
+        assert_eq!(
+            claim
+                .rows
+                .iter()
+                .map(|row| row.event_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["code"]
+        );
+        assert!(claim.rows[0].suppressed.is_none());
+        assert_eq!(claim.quiet_threads, vec!["thread".to_string()]);
+        assert_eq!(outbox(&pool, "code").await.unwrap().0, "dispatching");
+        let quiet = outbox(&pool, "newsletter").await.unwrap();
+        assert_eq!(quiet.0, "dismissed");
+        assert!(quiet.1.unwrap().starts_with("filter_account_resting"));
+    }
+
+    #[tokio::test]
+    async fn a_code_from_a_resting_account_still_obeys_the_other_filters() {
+        let pool = notification_pool(None).await;
+        insert_message(&pool, "code", &fresh()).await;
+        sqlx::query(
+            "UPDATE messages SET subject = 'Hinge: 106930 is your Verification Code',
+                                 is_read = 1
+             WHERE id = 'code'",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        setting(&pool, "account.visibility.account", r#"{"mode":"manual"}"#).await;
+
+        let claim = claim_with_quiet_threads(&pool).await;
+        assert!(claim.rows.is_empty());
+        assert!(claim.quiet_threads.is_empty());
+        assert!(outbox(&pool, "code")
+            .await
+            .unwrap()
+            .1
+            .unwrap()
+            .starts_with("filter_already_read"));
     }
 
     async fn notification_pool(last_sync_at: Option<&str>) -> SqlitePool {
