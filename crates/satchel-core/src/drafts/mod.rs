@@ -358,7 +358,7 @@ async fn save_draft_in_transaction(
         serde_json::to_string(&input.attachments).unwrap_or_else(|_| "[]".into());
     let has_attachments = if input.attachments.is_empty() { 0 } else { 1 };
 
-    let thread_id: Option<String> = if let Some(thread_id) = input.thread_id.as_deref() {
+    let requested_thread: Option<String> = if let Some(thread_id) = input.thread_id.as_deref() {
         sqlx::query_scalar("SELECT id FROM threads WHERE id = ? AND account_id = ?")
             .bind(thread_id)
             .bind(&input.account_id)
@@ -385,15 +385,12 @@ async fn save_draft_in_transaction(
     .fetch_optional(&mut **tx)
     .await
     .map_err(DraftError::unexpected)?;
-    let mut old_thread_to_refresh = None;
-    if let Some((
-        old_account,
-        old_draft_id,
-        old_message_id,
-        old_folder,
-        old_thread_id,
-        old_version,
-    )) = existing_remote
+    let previous_thread = existing_remote
+        .as_ref()
+        .and_then(|row| row.4.clone())
+        .filter(|thread| !thread.trim().is_empty());
+    if let Some((old_account, old_draft_id, old_message_id, old_folder, _, old_version)) =
+        existing_remote
     {
         let account_changed = old_account != input.account_id;
         if account_changed && (old_draft_id.is_some() || old_message_id.is_some()) {
@@ -415,14 +412,28 @@ async fn save_draft_in_transaction(
                 .await
                 .map_err(DraftError::unexpected)?;
         }
-        if account_changed {
-            old_thread_to_refresh = old_thread_id;
-        }
     }
     cancel_obsolete_draft_deletions(tx, &id, &input.account_id)
         .await
         .map_err(DraftError::unexpected)?;
     let from_address = draft_sender(tx, input).await?;
+    let thread_id = match requested_thread.clone() {
+        Some(thread_id) => thread_id,
+        None => {
+            own_draft_thread(
+                tx,
+                previous_thread.as_deref(),
+                &input.account_id,
+                &from_address,
+                &now,
+            )
+            .await?
+        }
+    };
+    // The draft leaves a thread when it changes account, becomes an answer, or
+    // stops being one; that thread loses its count, or goes when it held only
+    // this draft.
+    let old_thread_to_refresh = previous_thread.filter(|previous| *previous != thread_id);
 
     sqlx::query(
         "INSERT INTO messages (id, account_id, folder_id, thread_id, message_id_header, in_reply_to, references_header, from_address, from_name, to_addresses, cc_addresses, bcc_addresses, reply_to, subject, date, body_text, body_html, snippet, is_read, is_starred, is_draft, is_sent, has_attachments, remote_uid, remote_id, raw_size, raw_headers, scheduled_for, remote_draft_id, draft_attachments_json, signature_id, signature_variant, signature_override_text, signature_override_html, created_at, updated_at, draft_revision)
@@ -458,7 +469,7 @@ async fn save_draft_in_transaction(
     .bind(&id)
     .bind(&input.account_id)
     .bind(&folder_id)
-    .bind(thread_id.as_deref())
+    .bind(&thread_id)
     .bind(format!("<{id}@satchel.draft>"))
     .bind(&from_address)
     .bind(input.from_name.as_deref())
@@ -508,7 +519,9 @@ async fn save_draft_in_transaction(
 
     let mut remote_input = input.clone();
     remote_input.id = Some(id.clone());
-    remote_input.thread_id = thread_id;
+    // The provider copy answers only a conversation the composer named; the
+    // draft's own thread holds nothing to answer.
+    remote_input.thread_id = requested_thread;
     let payload = serde_json::to_value(QueuedDraftSync {
         input: remote_input,
         revision: UploadRevision::Local(row.draft_revision),
@@ -533,13 +546,68 @@ async fn save_draft_in_transaction(
         )
         .await
         .map_err(DraftError::unexpected)?;
-    if let Some(thread_id) = old_thread_to_refresh {
-        crate::db::threads::refresh_thread_projections_tx(tx, &[thread_id])
-            .await
-            .map_err(DraftError::from)?;
-    }
+    let mut refresh = vec![thread_id];
+    refresh.extend(old_thread_to_refresh);
+    crate::db::threads::refresh_thread_projections_tx(tx, &refresh)
+        .await
+        .map_err(DraftError::from)?;
 
     Ok((row.into(), now))
+}
+
+/// The thread a draft lives in when the composer names no conversation: the
+/// one it already has, if that thread holds nothing but drafts, or a new one.
+///
+/// Every list is a list of threads, so a draft without a thread is in none of
+/// them until a sync files the provider copy — minutes after it was written.
+/// The provider copy carries the draft's `Message-ID`, which leads ingest back
+/// to this row and its thread (`resolve_provider_thread_tx`), so the sync
+/// adopts the thread instead of opening a second one.
+async fn own_draft_thread(
+    tx: &mut Transaction<'_, Sqlite>,
+    previous_thread: Option<&str>,
+    account_id: &str,
+    from_address: &str,
+    now: &str,
+) -> DraftResult<String> {
+    if let Some(previous) = previous_thread {
+        let kept: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM threads
+             WHERE id = ? AND account_id = ?
+               AND NOT EXISTS (
+                 SELECT 1 FROM messages
+                 WHERE messages.thread_id = threads.id AND COALESCE(messages.is_draft, 0) = 0
+               )",
+        )
+        .bind(previous)
+        .bind(account_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(DraftError::unexpected)?;
+        if let Some(kept) = kept {
+            return Ok(kept);
+        }
+    }
+    let thread_id = format!("th-{}", uuid::Uuid::new_v4());
+    // The same defaults as a thread that ingest opens for a provider draft;
+    // the projection refresh after the message write fills in the rest.
+    sqlx::query(
+        "INSERT INTO threads (id, account_id, subject, last_message_date, message_count, unread_count,
+                              has_attachments, participants, snippet, workflow_state, workflow_changed_at,
+                              priority, board_column, board_position, created_at, updated_at)
+         VALUES (?, ?, '', ?, 1, 0, 0, ?, '', 'inbox', ?, 1, 'inbox', 1, ?, ?)",
+    )
+    .bind(&thread_id)
+    .bind(account_id)
+    .bind(now)
+    .bind(serde_json::to_string(&[from_address]).unwrap_or_else(|_| "[]".into()))
+    .bind(now)
+    .bind(now)
+    .bind(now)
+    .execute(&mut **tx)
+    .await
+    .map_err(DraftError::unexpected)?;
+    Ok(thread_id)
 }
 
 /// The address a draft row is stored under: the identity the composer named,
@@ -1937,6 +2005,122 @@ mod tests {
                     ('B', 'B', 'b@example.test', 'imap', '{}', '', '2026-01-01', '2026-01-01');",
         ).execute(&pool).await.expect("accounts");
         pool
+    }
+
+    async fn listed_in(pool: &sqlx::SqlitePool, section: &str) -> Vec<String> {
+        crate::db::threads::ThreadRepository::new(pool)
+            .list(crate::db::threads::ThreadListRequest {
+                mailbox_kind: Some("section".into()),
+                mailbox_value: Some(section.into()),
+                ..Default::default()
+            })
+            .await
+            .expect("thread list")
+            .threads
+            .into_iter()
+            .map(|thread| thread.id)
+            .collect()
+    }
+
+    async fn thread_ids(pool: &sqlx::SqlitePool) -> Vec<String> {
+        sqlx::query_scalar("SELECT id FROM threads ORDER BY id")
+            .fetch_all(pool)
+            .await
+            .expect("threads")
+    }
+
+    /// A new mail's draft is in the Drafts list from its first save, not only
+    /// once a sync has filed the provider copy.
+    #[tokio::test]
+    async fn a_new_mail_draft_is_listed_under_drafts_from_its_first_save() {
+        let pool = draft_test_pool().await;
+        let queue = crate::sync::queue::SyncQueue::new();
+        let (first, _) = save(&pool, &queue, &draft_input("A", "first lines"))
+            .await
+            .unwrap();
+        let thread = first.thread_id.clone().expect("a thread of its own");
+        assert_eq!(listed_in(&pool, "drafts").await, vec![thread.clone()]);
+        assert!(listed_in(&pool, "inbox").await.is_empty());
+
+        // Autosaves keep the draft in that one thread and keep its row current.
+        let mut next = draft_input("A", "more lines");
+        next.subject = "Changed subject".into();
+        let (second, _) = save(&pool, &queue, &next).await.unwrap();
+        assert_eq!(second.thread_id.as_deref(), Some(thread.as_str()));
+        assert_eq!(thread_ids(&pool).await, vec![thread.clone()]);
+        let (subject, count): (String, i64) =
+            sqlx::query_as("SELECT subject, message_count FROM threads WHERE id = ?")
+                .bind(&thread)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!((subject.as_str(), count), ("Changed subject", 1));
+
+        // Discarding the draft takes its thread along.
+        discard(&pool, &queue, "draft").await.unwrap();
+        assert!(thread_ids(&pool).await.is_empty());
+    }
+
+    /// A draft that turns into an answer leaves its own thread behind, and one
+    /// that stops being an answer gets a thread of its own again.
+    #[tokio::test]
+    async fn a_draft_moves_between_its_own_thread_and_a_conversation() {
+        let pool = draft_test_pool().await;
+        let queue = crate::sync::queue::SyncQueue::new();
+        sqlx::raw_sql(
+            "INSERT INTO folders (id, account_id, name, full_path, folder_type, remote_id, created_at, updated_at)
+             VALUES ('inbox', 'A', 'INBOX', 'INBOX', 'inbox', 'INBOX', '2026-01-01', '2026-01-01');
+             INSERT INTO threads (id, account_id, subject, last_message_date, created_at, updated_at)
+             VALUES ('conversation', 'A', 'Question', '2026-01-01', '2026-01-01', '2026-01-01');
+             INSERT INTO messages (id, account_id, folder_id, thread_id, from_address, to_addresses,
+                                   subject, date, body_text, is_read, is_draft, created_at, updated_at)
+             VALUES ('incoming', 'A', 'inbox', 'conversation', 'you@example.test', '[]',
+                     'Question', '2026-01-01', 'Hello', 1, 0, '2026-01-01', '2026-01-01');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let (own, _) = save(&pool, &queue, &draft_input("A", "new mail"))
+            .await
+            .unwrap();
+        let own_thread = own.thread_id.expect("own thread");
+
+        let mut reply = draft_input("A", "an answer");
+        reply.thread_id = Some("conversation".into());
+        let (answer, _) = save(&pool, &queue, &reply).await.unwrap();
+        assert_eq!(answer.thread_id.as_deref(), Some("conversation"));
+        assert_eq!(thread_ids(&pool).await, vec!["conversation".to_string()]);
+
+        let (detached, _) = save(&pool, &queue, &draft_input("A", "new mail again"))
+            .await
+            .unwrap();
+        let detached_thread = detached.thread_id.expect("own thread again");
+        assert_ne!(detached_thread, "conversation");
+        assert_ne!(detached_thread, own_thread);
+        let count: i64 =
+            sqlx::query_scalar("SELECT message_count FROM threads WHERE id = 'conversation'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(count, 1, "the conversation no longer counts the draft");
+
+        // Moving to another account files the draft in a thread of that account.
+        let (moved, _) = save(&pool, &queue, &draft_input("B", "other account"))
+            .await
+            .unwrap();
+        let moved_thread = moved.thread_id.expect("thread in B");
+        let owner: String = sqlx::query_scalar("SELECT account_id FROM threads WHERE id = ?")
+            .bind(&moved_thread)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(owner, "B");
+        assert_eq!(thread_ids(&pool).await, {
+            let mut ids = vec!["conversation".to_string(), moved_thread];
+            ids.sort();
+            ids
+        });
     }
 
     #[tokio::test]

@@ -6384,6 +6384,78 @@ mod tests {
             assert_eq!(body, "Local text");
         }
 
+        /// A new mail's draft is filed in a thread of its own when it is saved.
+        /// The provider copy leads back to that row, so ingest keeps the draft
+        /// in that thread: the Drafts list never holds it twice or loses it.
+        #[tokio::test]
+        async fn the_server_copy_of_a_new_mail_draft_keeps_the_drafts_own_thread() {
+            for provider in ["gmail", "imap", "outlook"] {
+                let pool = draft_pool(provider).await;
+                let queue = SyncQueue::new();
+                let input: drafts::DraftInput = serde_json::from_value(serde_json::json!({
+                    "id": "d1", "account_id": "account", "subject": "Subject", "body": "Local text",
+                }))
+                .unwrap();
+                let (saved, _) = drafts::save(&pool, &queue, &input).await.unwrap();
+                let own_thread = saved.thread_id.clone().expect("a thread of its own");
+                let remote_draft_id = if provider == "outlook" {
+                    "outlook-draft"
+                } else {
+                    "stable-draft"
+                };
+                sqlx::query("UPDATE messages SET remote_draft_id = ? WHERE id = 'd1'")
+                    .bind(remote_draft_id)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                let mut copy = server_copy(provider, 2, 7);
+                copy.message_id_header = Some("<d1@satchel.draft>".into());
+                if provider == "gmail" {
+                    copy.remote_thread_id = Some("gmail-conversation".into());
+                }
+
+                // While the upload is pending, and once nothing is pending.
+                ingest(&pool, provider, &copy).await;
+                sqlx::query("DELETE FROM sync_queue")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                ingest(&pool, provider, &copy).await;
+                let mut changed = copy.clone();
+                changed.body_text = Some("Edited elsewhere".into());
+                ingest(&pool, provider, &changed).await;
+
+                let rows: Vec<(String, Option<String>)> =
+                    sqlx::query_as("SELECT id, thread_id FROM messages ORDER BY id")
+                        .fetch_all(&pool)
+                        .await
+                        .unwrap();
+                assert_eq!(
+                    rows,
+                    vec![("d1".to_string(), Some(own_thread.clone()))],
+                    "{provider}"
+                );
+                let threads: Vec<String> = sqlx::query_scalar("SELECT id FROM threads")
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+                assert_eq!(threads, vec![own_thread.clone()], "{provider}");
+                let listed = satchel_core::db::threads::ThreadRepository::new(&pool)
+                    .list(satchel_core::db::threads::ThreadListRequest {
+                        mailbox_kind: Some("section".into()),
+                        mailbox_value: Some("drafts".into()),
+                        ..Default::default()
+                    })
+                    .await
+                    .unwrap()
+                    .threads
+                    .into_iter()
+                    .map(|thread| thread.id)
+                    .collect::<Vec<_>>();
+                assert_eq!(listed, vec![own_thread], "{provider}");
+            }
+        }
+
         /// An upload without APPENDUID leaves no version. Learning the UID of a
         /// webmail replacement must not turn it into one.
         #[tokio::test]

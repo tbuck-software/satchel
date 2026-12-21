@@ -666,10 +666,70 @@ function removeDraftMessage(id: string) {
   }
 }
 
+/**
+ * Threads a new mail's draft was filed in when it was saved, as the core does
+ * (`own_draft_thread`): every list is a list of threads, and a draft without
+ * one would be in none of them.
+ */
+const ownDraftThreads = new Set<string>();
+
+function dropOwnDraftThread(threadId: string | null | undefined) {
+  if (!threadId || !ownDraftThreads.has(threadId) || (messages[threadId]?.length ?? 0) > 0) return;
+  ownDraftThreads.delete(threadId);
+  delete messages[threadId];
+  const index = threads.findIndex((thread) => thread.id === threadId);
+  if (index >= 0) threads.splice(index, 1);
+}
+
+function fileDraftInThread(named: BackendDraft): BackendDraft {
+  // A conversation that is gone is no conversation to answer.
+  const draft = named.thread_id && !findThread(named.thread_id) ? { ...named, thread_id: null } : named;
+  const previous = drafts.find((entry) => entry.id === draft.id)?.thread_id ?? null;
+  const leave = (threadId: string | null) => {
+    if (!threadId || threadId === draft.thread_id) return;
+    const list = messages[threadId];
+    if (list) messages[threadId] = list.filter((message) => message.id !== draft.id);
+    dropOwnDraftThread(threadId);
+  };
+  if (draft.thread_id) {
+    leave(previous);
+    return draft;
+  }
+  const kept = previous && ownDraftThreads.has(previous) && findThread(previous)?.accountId === draft.account_id
+    ? previous
+    : null;
+  leave(previous && previous !== kept ? previous : null);
+  const threadId = kept ?? nextId('th-draft');
+  const account = accounts.find((entry) => entry.id === draft.account_id);
+  const from = { name: draft.from_name || account?.displayName || '', email: draft.from_address || account?.email || '' };
+  const at = draft.updated_at;
+  messages[threadId] = [{
+    id: draft.id, threadId, from,
+    to: draft.to.map((email) => ({ name: email, email })),
+    cc: draft.cc.map((email) => ({ name: email, email })),
+    subject: draft.subject, bodyText: draft.body, bodyHtml: draft.body_html ?? undefined,
+    timestamp: at, isRead: true, isDraft: true, attachments: [],
+  }];
+  const fields = {
+    subject: draft.subject, snippet: draft.body.slice(0, 180), lastMessageAt: at, sortDate: at,
+    lastMessageAtMs: Date.parse(at), hasDraft: true, draftSnippet: draft.body.slice(0, 180),
+  };
+  const thread = findThread(threadId);
+  if (thread) Object.assign(thread, fields);
+  else {
+    threads.push({
+      id: threadId, accountId: draft.account_id, participants: [from], messageCount: 1, unreadCount: 0,
+      hasAttachments: false, workflowState: 'inbox', priority: 0, mailboxNames: ['Drafts'], ...fields,
+    });
+  }
+  ownDraftThreads.add(threadId);
+  return { ...draft, thread_id: threadId };
+}
+
 function putDraft(draft: BackendDraft) {
   const index = drafts.findIndex((entry) => entry.id === draft.id);
   const revision = (index >= 0 ? drafts[index]!.revision ?? 0 : 0) + 1;
-  const stored = { ...draft, revision };
+  const stored = { ...fileDraftInThread(draft), revision };
   if (index >= 0) drafts.splice(index, 1, stored);
   else drafts.unshift(stored);
   syncDraftMessage(stored);
@@ -3047,8 +3107,10 @@ const handlers: Record<string, Handler> = {
       if (draft.id === payload.id) takeQueuedDraft(id);
     }
     const index = drafts.findIndex((draft) => draft.id === payload.id);
+    const threadId = index >= 0 ? drafts[index]!.thread_id : null;
     if (index >= 0) drafts.splice(index, 1);
     removeDraftMessage(payload.id as string);
+    dropOwnDraftThread(threadId);
     return false;
   },
 
@@ -3232,7 +3294,11 @@ const handlers: Record<string, Handler> = {
       thread.lastMessageAt = now;
       thread.messageCount += 1;
       thread.snippet = sent.bodyText.slice(0, 180);
-      if (awaitsReply) thread.workflowState = 'waiting';
+      // A new mail sent from its draft's own thread starts the conversation there.
+      if (ownDraftThreads.delete(threadId)) {
+        thread.workflowState = awaitsReply ? 'waiting' : 'done';
+        thread.mailboxNames = [...thread.mailboxNames, 'Sent'];
+      } else if (awaitsReply) thread.workflowState = 'waiting';
     } else {
       threads.unshift({
         id: threadId,
@@ -3255,9 +3321,11 @@ const handlers: Record<string, Handler> = {
     const draftId = scope.draft_id as string | null;
     if (draftId) {
       const index = drafts.findIndex((draft) => draft.id === draftId);
+      const draftThread = index >= 0 ? drafts[index]!.thread_id : null;
       if (index >= 0) drafts.splice(index, 1);
       removeDraftMessage(draftId);
       removedDraftMessages.delete(draftId);
+      dropOwnDraftThread(draftThread);
     }
 
     return { status: 'sent', thread_id: threadId, message_id: messageId, queued_id: null };

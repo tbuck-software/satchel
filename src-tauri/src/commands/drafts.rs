@@ -12,11 +12,17 @@ pub async fn save_draft(
     state: tauri::State<'_, AppState>,
     input: DraftInput,
 ) -> CommandResult<DraftDto> {
+    use tauri::Emitter;
     let (draft, _) = satchel_core::drafts::save(pool.inner(), &state.queue, &input)
         .await
         .map_err(CommandError::from)?;
+    // Every save files the draft in a thread, so the Drafts list (and any
+    // other window) can show it now rather than after the next sync.
+    let _ = app.emit(
+        "drafts:changed",
+        serde_json::json!({ "thread_id": draft.thread_id }),
+    );
     if draft.send_cancelled {
-        use tauri::Emitter;
         let _ = app.emit(
             "outbox:queued",
             serde_json::json!({ "action_type": ACTION_SYNC_DRAFT, "draft_id": draft.id }),

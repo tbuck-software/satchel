@@ -87,6 +87,9 @@ struct ExistingThreadRow {
     subject: Option<String>,
     workflow_state: Option<String>,
     participants: Option<String>,
+    /// Drafts and nothing else: the thread a new mail's draft was given.
+    /// An empty thread is not one.
+    only_drafts: bool,
 }
 
 #[derive(Debug, FromRow)]
@@ -383,7 +386,14 @@ async fn upsert_sent_thread(
 
     if let Some(thread_id) = thread_id {
         let existing = sqlx::query_as::<_, ExistingThreadRow>(
-            "SELECT subject, workflow_state, participants
+            "SELECT subject, workflow_state, participants,
+                    EXISTS (
+                      SELECT 1 FROM messages
+                      WHERE messages.thread_id = threads.id AND COALESCE(messages.is_draft, 0) <> 0
+                    ) AND NOT EXISTS (
+                      SELECT 1 FROM messages
+                      WHERE messages.thread_id = threads.id AND COALESCE(messages.is_draft, 0) = 0
+                    ) AS only_drafts
              FROM threads
              WHERE id = ? AND account_id = ?
              LIMIT 1",
@@ -406,10 +416,13 @@ async fn upsert_sent_thread(
         } else {
             subject.clone()
         };
+        // A new mail sent from its draft's own thread starts the conversation
+        // there: as with a thread opened below, nothing in the Inbox started
+        // it, so the state is all there is to set.
         let workflow_transition_from = existing
             .workflow_state
             .as_deref()
-            .filter(|state| awaits_reply && *state != "waiting")
+            .filter(|state| !existing.only_drafts && awaits_reply && *state != "waiting")
             .map(str::to_string);
 
         sqlx::query(
@@ -426,13 +439,16 @@ async fn upsert_sent_thread(
         .bind(thread_id)
         .execute(&mut **tx)
         .await?;
-        if awaits_reply {
+        if awaits_reply || existing.only_drafts {
+            let state = if awaits_reply { "waiting" } else { "done" };
             sqlx::query(
                 "UPDATE threads
-                 SET workflow_state = 'waiting', workflow_changed_at = ?, board_column = 'waiting'
+                 SET workflow_state = ?, workflow_changed_at = ?, board_column = ?
                  WHERE id = ?",
             )
+            .bind(state)
             .bind(now)
+            .bind(state)
             .bind(thread_id)
             .execute(&mut **tx)
             .await?;

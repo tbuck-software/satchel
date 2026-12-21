@@ -362,6 +362,50 @@ async fn reply_context_is_account_scoped_and_merges_references() {
 }
 
 /// Insert one more message into `thread-1`.
+/// A new mail's draft lives in a thread of its own. Sending it from there
+/// starts a conversation, as a new mail does: Done, or waiting in Later when
+/// a follow-up was asked for, and no transition out of an Inbox it never saw.
+#[tokio::test]
+async fn sending_from_a_drafts_own_thread_starts_the_conversation_there() {
+    for (awaits_reply, expected) in [(false, "done"), (true, "waiting")] {
+        let pool = pool().await;
+        seed_account(&pool, "acc-1", "me@example.com").await;
+        sqlx::raw_sql(
+            "INSERT INTO folders (id, account_id, name, full_path, folder_type, created_at, updated_at)
+             VALUES ('fld-drafts', 'acc-1', 'Drafts', 'Drafts', 'drafts', '2026-01-01', '2026-01-01');
+             INSERT INTO threads (id, account_id, subject, last_message_date, workflow_state, board_column, created_at, updated_at)
+             VALUES ('own', 'acc-1', 'Hello world', '2026-01-01', 'inbox', 'inbox', '2026-01-01', '2026-01-01');
+             INSERT INTO messages (id, account_id, folder_id, thread_id, from_address, to_addresses, subject, date, is_draft, created_at, updated_at)
+             VALUES ('draft-1', 'acc-1', 'fld-drafts', 'own', 'me@example.com', '[]', 'Hello world', '2026-01-01', 1, '2026-01-01', '2026-01-01');",
+        )
+        .execute(&pool)
+        .await
+        .expect("draft thread");
+        let mut input = request("acc-1");
+        input.thread_id = Some("own".to_string());
+        input.awaits_reply = awaits_reply;
+
+        let result = SentMessageRepository::new(&pool)
+            .persist(input)
+            .await
+            .expect("sent message");
+
+        assert_eq!(result.thread_id, "own");
+        let state: (String, String) =
+            sqlx::query_as("SELECT workflow_state, board_column FROM threads WHERE id = 'own'")
+                .fetch_one(&pool)
+                .await
+                .expect("thread");
+        assert_eq!(state, (expected.to_string(), expected.to_string()));
+        let events: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM workflow_events WHERE thread_id = 'own'")
+                .fetch_one(&pool)
+                .await
+                .expect("events");
+        assert_eq!(events, 0);
+    }
+}
+
 async fn seed_thread_message(
     pool: &SqlitePool,
     id: &str,
