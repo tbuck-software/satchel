@@ -26,13 +26,16 @@ const canInspect = computed(() => syncing.value || hasHistory.value);
 
 // A history import holds `syncing` for hours; its progress line says enough.
 const spinWanted = computed(() => syncing.value && !hasHistory.value);
+// Only a click turns the icon: the sidebar header stays still while automatic
+// runs come and go, and nothing in it changes colour for them either. The click
+// is answered until its run ends: with the turn in progress, or after 1.1 s
+// under reduced motion (one 1 ms turn, which may never report an iteration).
 const spinning = ref(false);
-// Start after a second, so queue work (an archive, a send) does not flash it. Stop
-// with the turn in progress, or after 1.1 s under reduced motion (one 1 ms turn).
 watch(spinWanted, (wanted, _previous, onCleanup) => {
-  const timer = setTimeout(() => { spinning.value = wanted; }, wanted ? 1000 : 1100);
+  if (wanted || !spinning.value) return;
+  const timer = setTimeout(() => { spinning.value = false; }, 1100);
   onCleanup(() => clearTimeout(timer));
-}, { immediate: true });
+});
 function finishTurn() {
   if (!spinWanted.value) spinning.value = false;
 }
@@ -74,7 +77,7 @@ const title = computed(() => failureCount.value > 0 ? t('app.sync.failures.label
     :aria-haspopup="failureCount > 0 || canInspect || progressOpen ? 'dialog' : undefined"
     :aria-expanded="failureCount > 0 ? failuresOpen : canInspect || progressOpen ? progressOpen : undefined"
     :aria-busy="syncing"
-    :tone="failureCount > 0 ? 'warning' : !connection.online ? 'warning' : syncing ? 'accent' : 'default'"
+    :tone="failureCount > 0 || !connection.online ? 'warning' : 'default'"
     :disabled="failureCount === 0 && !connection.online && !canInspect"
     @mousedown.stop
     @click="activate"

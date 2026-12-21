@@ -333,6 +333,10 @@
         "keywords": "select toggle auswählen",
         "label": "Auswahl umschalten"
       },
+      "toggleSidebar": {
+        "keywords": "seitenleiste sidebar einklappen ausblenden einblenden",
+        "label": "Seitenleiste ein- oder ausblenden"
+      },
       "trash": {
         "keywords": "delete trash löschen",
         "label": "Löschen"

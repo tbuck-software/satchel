@@ -389,7 +389,7 @@ const mailboxes = useMailboxesStore();
  * docked window.
  */
 watch(
-  () => (!ui.isSinglePane && !signals.composerOpen ? ui.sidebarWidth + ui.threadListWidth + 2 : null),
+  () => (!ui.isSinglePane && !signals.composerOpen ? ui.sidebarInset + ui.threadListWidth + (ui.sidebarCollapsed ? 1 : 2) : null),
   (inset) => {
     if (inset === null) document.documentElement.style.removeProperty('--toast-inset-start');
     else document.documentElement.style.setProperty('--toast-inset-start', `${inset}px`);

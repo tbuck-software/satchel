@@ -287,7 +287,9 @@
         "title": "Mailboxes",
         "current": "{mailbox}, switch mailbox"
       },
-      "tasks": "Tasks"
+      "tasks": "Tasks",
+      "collapseSidebar": "Hide sidebar",
+      "expandSidebar": "Show sidebar"
     },
     "shortcuts": {
       "actions": {
@@ -450,6 +452,10 @@
         "followUp": {
           "keywords": "follow up reminder nudge",
           "label": "Set a follow-up"
+        },
+        "toggleSidebar": {
+          "keywords": "sidebar panel collapse hide show",
+          "label": "Show or hide the sidebar"
         }
       },
       "close": "Close keyboard shortcuts",
@@ -796,7 +802,9 @@
         "title": "Postfächer",
         "current": "{mailbox}, Postfach wechseln"
       },
-      "tasks": "Aufgaben"
+      "tasks": "Aufgaben",
+      "collapseSidebar": "Seitenleiste ausblenden",
+      "expandSidebar": "Seitenleiste einblenden"
     },
     "shortcuts": {
       "actions": {
@@ -959,6 +967,10 @@
         "followUp": {
           "keywords": "nachfassen erinnerung follow-up",
           "label": "Nachfassen festlegen"
+        },
+        "toggleSidebar": {
+          "keywords": "seitenleiste sidebar einklappen ausblenden einblenden",
+          "label": "Seitenleiste ein- oder ausblenden"
         }
       },
       "close": "Tastenkürzel schließen",

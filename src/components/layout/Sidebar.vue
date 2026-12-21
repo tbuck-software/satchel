@@ -7,6 +7,8 @@ import { useI18n } from 'vue-i18n';
 import { useAccountsStore } from '@/stores/accounts';
 import { offersToHint } from '@/utils/permissionOffers';
 import { useSettingsStore } from '@/stores/settings';
+import { useUiStore } from '@/stores/ui';
+import { useShortcutHints } from '@/composables/useShortcutHints';
 import { useShellSignalsStore } from '@/stores/shellSignals';
 import { useListSearchStore } from '@/stores/listSearch';
 import { useThreadsStore, type ContactThreadSummary } from '@/stores/threads';
@@ -15,7 +17,7 @@ import { startWindowDrag as dragWindow } from '@/services/appWindow';
 import Avatar from '@/components/common/Avatar.vue';
 import SidebarMailTools from './SidebarMailTools.vue';
 import AppIcon from '@/components/ui/AppIcon.vue';
-import { Calendar, Download, ListTodo, Mail, Pin, Settings, Users } from 'lucide';
+import { Calendar, Download, ListTodo, Mail, PanelLeftClose, Pin, Settings, Users } from 'lucide';
 import IconButton from '@/components/ui/IconButton.vue';
 import SidebarMailNav from './SidebarMailNav.vue';
 import SyncButton from './SyncButton.vue';
@@ -54,6 +56,8 @@ const reauthNeeded = computed(() =>
 const hasPermissionHint = computed(() => accounts.accounts.some((account) => offersToHint(account).length > 0));
 const threads = useThreadsStore();
 const settings = useSettingsStore();
+const ui = useUiStore();
+const { hint } = useShortcutHints();
 const signals = useShellSignalsStore();
 const listSearch = useListSearchStore();
 const composeWindow = useComposeWindow(router);
@@ -194,14 +198,20 @@ function isHighlightedContact(contact: ContactThreadSummary): boolean {
       <div class="w-[68px] h-3.5 shrink-0" data-tauri-drag-region />
     </div>
 
-    <header class="sidebar-brand drag-region" data-tauri-drag-region @mousedown="startWindowDrag">
-      <span
-        class="sidebar-brand__icon"
-        aria-hidden="true"
-        data-tauri-drag-region
-      />
-      <h1 class="sidebar-brand__name" data-tauri-drag-region>Satchel</h1>
-      <SyncButton class="sidebar-brand__sync" />
+    <!-- No branding: the row is the window's drag surface, with sync and the
+         fold on the right. The name is in the Dock and the menu bar already. -->
+    <header class="sidebar-header drag-region" data-tauri-drag-region @mousedown="startWindowDrag">
+      <SyncButton />
+      <IconButton
+        size="sm"
+        data-sidebar-collapse
+        :title="$t('nav.collapseSidebar')"
+        :shortcut="hint('toggleSidebar')"
+        @mousedown.stop
+        @click="ui.toggleSidebar()"
+      >
+        <AppIcon :icon="PanelLeftClose" />
+      </IconButton>
     </header>
 
     <SidebarMailTools @compose="onComposeClick" />
@@ -348,39 +358,16 @@ function isHighlightedContact(contact: ContactThreadSummary): boolean {
   flex-shrink: 0;
 }
 
-.sidebar-brand {
+.sidebar-header {
   display: flex;
   flex-shrink: 0;
   align-items: center;
-  gap: var(--space-sm);
+  justify-content: flex-end;
+  gap: var(--space-2xs);
   min-width: 0;
-  padding: var(--space-lg) var(--space-md) var(--space-5);
-}
-
-.sidebar-brand__icon {
-  display: block;
-  flex-shrink: 0;
-  width: var(--space-2xl);
-  height: var(--space-2xl);
-  background: var(--text-primary);
-  -webkit-mask: url('/branding/satchel-mark.svg') center / contain no-repeat;
-  mask: url('/branding/satchel-mark.svg') center / contain no-repeat;
-  user-select: none;
-}
-
-.sidebar-brand__name {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-primary);
-  font-size: var(--font-size-lg);
-  font-weight: var(--weight-bold);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  user-select: none;
-}
-
-.sidebar-brand__sync {
-  margin-left: auto;
+  height: var(--satchel-window-chrome-height);
+  margin-bottom: var(--space-md);
+  padding: 0 var(--space-md);
 }
 
 /* The native host already draws the traffic lights. Share their row and keep
@@ -389,14 +376,8 @@ function isHighlightedContact(contact: ContactThreadSummary): boolean {
   display: none;
 }
 
-:global(html[data-runtime-platform='macos'][data-window-chrome='true'] .sidebar-brand) {
-  height: var(--satchel-window-chrome-height);
-  margin-bottom: var(--space-md);
-  padding: 0 var(--space-md) 0 calc(2 * var(--space-2xl) + var(--space-xl) + var(--space-xs));
-}
-
-:global(html[data-runtime-platform='macos'][data-window-chrome='true'] .sidebar-brand__name) {
-  font-size: var(--font-size-md);
+:global(html[data-runtime-platform='macos'][data-window-chrome='true'] .sidebar-header) {
+  padding-left: var(--satchel-traffic-light-inset);
 }
 
 .drag-region {

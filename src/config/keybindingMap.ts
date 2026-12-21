@@ -7,6 +7,7 @@ export const DEFAULT_KEYBINDINGS: Readonly<Record<string, string>> = Object.free
   help: '?',
   compose: 'n',
   undo: 'z',
+  toggleSidebar: 'mod+b',
   nextThread: 'j',
   prevThread: 'k',
   openItem: 'l',

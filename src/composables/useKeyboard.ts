@@ -361,6 +361,12 @@ export function installKeyboard(options: { router: Router; pinia?: Pinia }) {
   function handleBoundKeys(event: KeyboardEvent): boolean {
     if (handleNavigationSequence(event)) return true;
 
+    // A phone has no sidebar to fold; its mailboxes live in a sheet.
+    if (!ui.isMobile && matches(event, 'toggleSidebar')) {
+      ui.toggleSidebar();
+      return true;
+    }
+
     if (matchesRangeNavigation(event, 'nextThread')) {
       if (router.currentRoute.value.name === 'thread') {
         if (event.shiftKey) moveThread(1);

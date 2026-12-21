@@ -4,6 +4,7 @@ const UI_STORAGE_KEYS = {
   sidebarWidth: 'satchel.ui.sidebarWidth',
   threadListWidth: 'satchel.ui.threadListWidth',
   newSendersExpanded: 'satchel.ui.newSendersExpanded',
+  sidebarCollapsed: 'satchel.ui.sidebarCollapsed',
 } as const;
 
 function widthSlot(key: string, fallback: number) {
@@ -26,6 +27,12 @@ const newSendersExpandedSlot = createPersistedSlot<boolean>(UI_STORAGE_KEYS.newS
   encode: (value) => String(value),
 });
 
+const sidebarCollapsedSlot = createPersistedSlot<boolean>(UI_STORAGE_KEYS.sidebarCollapsed, {
+  fallback: () => false,
+  decode: (raw) => raw === 'true',
+  encode: (value) => String(value),
+});
+
 export const uiPersistence = {
   sidebarWidth: {
     read: () => persistence.read(sidebarWidthSlot),
@@ -43,6 +50,12 @@ export const uiPersistence = {
     read: () => persistence.read(newSendersExpandedSlot),
     write: (value: boolean) => {
       persistence.write(newSendersExpandedSlot, value);
+    },
+  },
+  sidebarCollapsed: {
+    read: () => persistence.read(sidebarCollapsedSlot),
+    write: (value: boolean) => {
+      persistence.write(sidebarCollapsedSlot, value);
     },
   },
 };

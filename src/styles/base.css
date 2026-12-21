@@ -10,6 +10,8 @@
     --satchel-safe-area-bottom: env(safe-area-inset-bottom, 0px);
     --satchel-safe-area-left: env(safe-area-inset-left, 0px);
     --satchel-window-chrome-height: 38px;
+    /* Clear of the three macOS traffic lights, which share that row. */
+    --satchel-traffic-light-inset: calc(2 * var(--space-2xl) + var(--space-xl) + var(--space-xs));
     --scrollbar-size: 6px;
   }
 

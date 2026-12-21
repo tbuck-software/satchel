@@ -23,7 +23,8 @@ describe('safe-area shell contract', () => {
       'utf8',
     );
 
-    expect(app).toContain('window-drag-strip desktop-window-chrome');
+    // Native chrome only, except as the folded sidebar's way back.
+    expect(app).toContain("'window-drag-strip', sidebarFolded ? 'window-drag-strip--folded' : 'desktop-window-chrome'");
     expect(app).not.toContain('mobile-titlebar');
     expect(app).not.toContain('safe-area-inset-top, 38px');
     expect(sidebar).toContain('desktop-titlebar desktop-window-chrome');

@@ -53,6 +53,7 @@ const KEYBINDING_SPEC_BASES: readonly KeybindingSpecBase[] = [
   { action: 'help', context: 'global' },
   { action: 'compose', context: 'global' },
   { action: 'undo', context: 'global' },
+  { action: 'toggleSidebar', context: 'global' },
   { action: 'nextThread', context: 'mailbox' },
   { action: 'prevThread', context: 'mailbox' },
   { action: 'openItem', context: 'mailbox' },

@@ -39,9 +39,11 @@ test('sync activity keeps the sidebar geometry stable', async ({ page }) => {
   const sidebar = page.locator('aside').first();
   const footer = sidebar.locator('.sidebar-footer');
   await expect(footer.getByRole('button', { name: 'Calendar', exact: true })).toHaveAttribute('aria-current', 'page');
-  const button = sidebar.locator('.sidebar-brand .sync-button');
+  const button = sidebar.locator('.sidebar-header .sync-button');
+  const fold = sidebar.locator('[data-sidebar-collapse]');
   await expect(button).toBeVisible();
   const restingButton = await button.boundingBox();
+  const restingFold = await fold.boundingBox();
   const restingFooter = await footer.boundingBox();
   const restingContent = await sidebar.locator('.sidebar-scroll').boundingBox();
 
@@ -63,7 +65,12 @@ test('sync activity keeps the sidebar geometry stable', async ({ page }) => {
     expect(await footer.boundingBox()).toEqual(restingFooter);
     expect(await sidebar.locator('.sidebar-scroll').boundingBox()).toEqual(restingContent);
     expect(await button.boundingBox()).toEqual(restingButton);
+    expect(await fold.boundingBox()).toEqual(restingFold);
     await expect(button).toHaveAttribute('aria-busy', String(state.syncing));
+    // An automatic run neither turns the icon nor tints the button.
+    await expect(button.locator('svg')).not.toHaveClass(/sync-button__icon--spinning/);
+    // Failures are standing, so it stays in their colour, never the accent.
+    await expect(button).toHaveClass(/icon-button--warning/);
     // Existing failures stay reachable while a sync runs or the app is offline.
     await expect(button).toBeEnabled();
   }
@@ -74,22 +81,53 @@ test('sync activity keeps the sidebar geometry stable', async ({ page }) => {
   await expect(page.getByRole('status')).toContainText(['Sync finished.']);
 });
 
-test('sync button fits beside the logo in the narrow native macOS header', async ({ page }) => {
+test('sync and fold sit clear of the traffic lights in the narrow native macOS header', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('satchel.ui.sidebarWidth', '220'));
   await page.goto('/settings');
-  const header = page.locator('.sidebar-brand');
-  const button = header.locator('.sync-button');
-  await expect(button).toBeVisible();
+  const header = page.locator('.sidebar-header');
+  const sync = header.locator('.sync-button');
+  const fold = header.locator('[data-sidebar-collapse]');
+  await expect(sync).toBeVisible();
   await page.evaluate(() => {
     document.documentElement.dataset.runtimePlatform = 'macos';
     document.documentElement.dataset.windowChrome = 'true';
   });
-  const brand = await header.boundingBox();
-  const sync = await button.boundingBox();
-  const name = await header.locator('h1').boundingBox();
-  expect(sync!.x + sync!.width).toBeLessThanOrEqual(brand!.x + brand!.width);
-  expect(name!.x + name!.width).toBeLessThanOrEqual(sync!.x);
+  // No branding is left in the row: only the two controls.
+  await expect(header.locator('h1')).toHaveCount(0);
+  const row = (await header.boundingBox())!;
+  const syncBox = (await sync.boundingBox())!;
+  const foldBox = (await fold.boundingBox())!;
+  // The traffic lights end at about 70px; both controls stay right of them.
+  expect(syncBox.x).toBeGreaterThanOrEqual(row.x + 80);
+  expect(syncBox.x + syncBox.width).toBeLessThanOrEqual(foldBox.x);
+  expect(foldBox.x + foldBox.width).toBeLessThanOrEqual(row.x + row.width);
   expect(await header.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+});
+
+test('the sidebar folds away and comes back by button and by Ctrl+B, and stays as left', async ({ page }) => {
+  await page.goto('/');
+  const sidebar = page.locator('aside').first();
+  const list = page.locator('.list-pane').first();
+  await expect(sidebar).toBeVisible();
+  await page.getByRole('button', { name: 'Hide sidebar' }).click();
+  await expect(sidebar).toBeHidden();
+  // The panes take the room, and the way back is in sight.
+  expect((await list.boundingBox())!.x).toBeLessThan(20);
+  const expand = page.getByRole('button', { name: 'Show sidebar' });
+  await expect(expand).toBeVisible();
+  await expect(page.locator('.window-drag-strip--folded .sync-button')).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Show sidebar' })).toBeVisible();
+  await expect(sidebar).toBeHidden();
+  await page.getByRole('button', { name: 'Show sidebar' }).click();
+  await expect(sidebar).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Show sidebar' })).toHaveCount(0);
+
+  await page.locator('body').press('Control+b');
+  await expect(sidebar).toBeHidden();
+  await page.locator('body').press('Control+b');
+  await expect(sidebar).toBeVisible();
 });
 
 test('the phone list searches and filters above itself', async ({ page }) => {

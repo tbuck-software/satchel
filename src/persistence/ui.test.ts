@@ -6,6 +6,7 @@ const UI_STORAGE_KEYS = {
   sidebarWidth: 'satchel.ui.sidebarWidth',
   threadListWidth: 'satchel.ui.threadListWidth',
   newSendersExpanded: 'satchel.ui.newSendersExpanded',
+  sidebarCollapsed: 'satchel.ui.sidebarCollapsed',
 } as const;
 
 function memoryStorage(initial: Record<string, string> = {}): StorageLike & {
@@ -26,6 +27,18 @@ describe('ui persistence', () => {
   afterEach(() => {
     restoreProvider?.();
     restoreProvider = undefined;
+  });
+
+  it('keeps the sidebar open unless it was folded away', () => {
+    const storage = memoryStorage();
+    restoreProvider = setPersistenceStorageProvider(() => storage);
+
+    expect(uiPersistence.sidebarCollapsed.read()).toBe(false);
+    uiPersistence.sidebarCollapsed.write(true);
+    expect(storage.values.get(UI_STORAGE_KEYS.sidebarCollapsed)).toBe('true');
+    expect(uiPersistence.sidebarCollapsed.read()).toBe(true);
+    storage.values.set(UI_STORAGE_KEYS.sidebarCollapsed, 'yes');
+    expect(uiPersistence.sidebarCollapsed.read()).toBe(false);
   });
 
   it('keeps stable keys, defaults, and finite persisted values', () => {
