@@ -22,7 +22,7 @@ keine Statusquelle.
 | 0013 | Doppelt geführte Spalten im Mail-Modell | angenommen |
 | 0014 | Ausnahmen für abgelaufene Server-Zertifikate | angenommen |
 | 0015 | Sync-Transport für den Hub: iroh, verschlüsseltes Ereignis-Log, vertrauter und blinder Hub | angenommen |
-| 0016 | KI-Anbieter und KI-Funktionen | teilweise ersetzt durch 0024 |
+| 0016 | KI-Anbieter und KI-Funktionen | teilweise ersetzt durch 0024, 0035 |
 | 0017 | Der Katalog des Hauptfensters wird nach Ladezeitpunkt geteilt | angenommen |
 | 0018 | Bereinigtes HTML an Übersetzungs-Engines ohne Sprachmodell | ersetzt durch 0024 |
 | 0019 | Regeln verschieben und leiten weiter, lokal und auf dem Server | vorgeschlagen |
@@ -41,3 +41,5 @@ keine Statusquelle.
 | 0032 | Zertifikate lokaler Mailserver pinnen | angenommen |
 | 0033 | Beenden: eigenes Quit-Event, offene Dialoge, Anhänge in der lokalen Kopie | angenommen |
 | 0034 | Eigene Intl-i18n-Engine und Backend-Fehler-Chunk für den Start | angenommen |
+| 0035 | Entscheidungen: eine gerankte Ansicht über den Posteingang | vorgeschlagen |
+| 0036 | Übergabe an T3 Code und Sprachbefehl mit gehaltener Leertaste | vorgeschlagen |
