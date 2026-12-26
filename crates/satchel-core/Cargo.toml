@@ -44,7 +44,7 @@ postroom-imap = { git = "https://github.com/tbuck-software/postroom.git", rev = 
 # binary to shell out to, and vendoring pins the library so the crypto does not
 # change with whatever OpenSSL a desktop happens to have installed. This does
 # not touch TLS — reqwest, sqlx and lettre stay rustls-only.
-openssl = { version = "=0.10.82", features = ["vendored"] }
+openssl = { version = "=0.10.83", features = ["vendored"] }
 pgp = "0.21"
 rand = "0.10"
 # pgp 0.21 is built on rand_core 0.6; its RNG arguments come from here.
