@@ -93,7 +93,7 @@ jobs:
       # The OAuth release regression test compiles the actual Rust build script.
       # Install its toolchain before Vitest starts its per-test timeout.
       - name: Install the pinned Rust toolchain for build-script tests
-        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           cache: false
           build-warnings: ''
@@ -225,7 +225,7 @@ jobs:
             libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev libdbus-1-dev
       - name: Install the pinned Rust toolchain (Linux)
         if: matrix.platform == 'Linux'
-        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           cache: false
           build-warnings: ''
@@ -248,7 +248,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           cache: false
           build-warnings: ''
